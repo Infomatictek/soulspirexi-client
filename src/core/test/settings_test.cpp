@@ -1182,6 +1182,61 @@ int main()
               "reset_session clears active Echoes on zone/disconnect");
     }
 
+    // ART-ICON-001: Native Party Soul Icon Resolution for Players (Local + Peer) & Soul Echoes
+    {
+        using namespace vanacore::soulspire;
+        EngineState st;
+        st.set_enabled(true);
+        const char* id_json = R"({
+            "registryHash": "test_hash",
+            "souls": [
+                {"jobId": 1, "branchId": 2, "key": "berserker", "displayName": "Berserker", "abbreviation": "BRZ"},
+                {"jobId": 1, "branchId": 3, "key": "spartan", "displayName": "Spartan", "abbreviation": "SPT"},
+                {"jobId": 7, "branchId": 2, "key": "defender", "displayName": "Martyr", "abbreviation": "MRT"}
+            ]
+        })";
+        check(st.load_identities_json(id_json, "unit_test"), "load_identities_json loads test Souls");
+
+        std::string icon;
+        // Local player Lv 75 WAR Berserker -> berserker.png
+        st.set_active_soul(1001u, 1, 2, 75, true, "packet_1ff", 100);
+        check(st.resolve_party_member_icon_asset(1001u, icon) && icon == "assets/crystals/berserker.png",
+              "local player Lv75 WAR Berserker resolves to assets/crystals/berserker.png");
+
+        // Dynamic Soul switch -> immediately updates to spartan.png without relog
+        st.set_active_soul(1001u, 1, 3, 75, true, "packet_1ff", 200);
+        check(st.resolve_party_member_icon_asset(1001u, icon) && icon == "assets/crystals/spartan.png",
+              "local player Soul switch immediately updates icon to spartan.png");
+
+        // Local player below Lv 10 -> no icon (never wrong fallback)
+        st.set_active_soul(1001u, 1, 2, 9, true, "packet_1ff", 300);
+        check(!st.resolve_party_member_icon_asset(1001u, icon),
+              "local player below Lv10 displays no party Soul icon");
+
+        // Local player with no assigned Soul (branch 0) -> no icon
+        st.set_active_soul(1001u, 1, 0, 75, true, "packet_1ff", 400);
+        check(!st.resolve_party_member_icon_asset(1001u, icon),
+              "local player without assigned Soul displays no party Soul icon");
+
+        // Peer party member PLD defender (Martyr) -> aegistemplar.png
+        st.upsert_peer_soul(2002u, 7, 2, 75, 500);
+        check(st.resolve_party_member_icon_asset(2002u, icon) && icon == "assets/crystals/aegistemplar.png",
+              "peer party player PLD defender resolves to canonical assets/crystals/aegistemplar.png");
+
+        // Peer party member below Lv 10 -> no icon
+        st.upsert_peer_soul(2003u, 1, 2, 5, 600);
+        check(!st.resolve_party_member_icon_asset(2003u, icon),
+              "peer party player below Lv10 displays no party Soul icon");
+
+        // Unknown player entity ID -> no icon (never echo_neutral)
+        check(!st.resolve_party_member_icon_asset(9999u, icon),
+              "unknown player entity ID never resolves to echo_neutral or fallback Soul");
+
+        // Unknown Echo entity ID -> echo_neutral.png
+        check(st.resolve_party_member_icon_asset(0x00F00009u, icon) && icon == kNeutralEchoIconAsset,
+              "unknown Echo entity ID resolves to echo_neutral.png");
+    }
+
     printf("\n%s (%d failed)\n", g_failed == 0 ? "PASS" : "FAIL", g_failed);
     return g_failed == 0 ? 0 : 1;
 }

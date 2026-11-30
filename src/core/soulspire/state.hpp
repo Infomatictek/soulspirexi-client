@@ -313,6 +313,7 @@ public:
     bool lookup_active_echo_by_id(std::uint32_t entity_id, ActiveEchoIdentity& out) const;
     void reconcile_party_roster(const std::uint32_t* member_ids, std::size_t count);
     bool resolve_soul_icon_asset(std::string_view soul_key, std::string& out_asset) const;
+    bool resolve_party_member_icon_asset(std::uint32_t entity_id, std::string& out_asset) const;
 
     // Identity queries & updates.
     bool resolve_label(std::uint8_t job, std::uint8_t branch, bool full, std::string& out) const;

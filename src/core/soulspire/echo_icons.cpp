@@ -24,7 +24,7 @@ namespace {
 
 // Entity server ID / UniqueNo offset in retail FFXiMain.dll (matches game.cpp entity_field::kServerId).
 constexpr std::ptrdiff_t kEntityServerId = 0x78;
-constexpr int kMipSizes = 4;
+constexpr int kMipSizes = 5;
 constexpr std::size_t kMaxPartyRows = 6;
 
 // Native party list emblem slot geometry (UI units):
@@ -49,6 +49,7 @@ struct CachedIcon {
 struct PartyIconDraw {
     int x = 0;
     int y = 0;
+    bool allow_echo_fallback = false;
     std::string icon_asset;
 };
 
@@ -231,7 +232,7 @@ text::Sprite* get_cached_file_sprite_locked(const std::string& icon_asset, float
     return pick_mip_and_upload(icon, pixels, device);
 }
 
-text::Sprite* get_sized_sprite(const std::string& icon_asset, float pixels, void* device)
+text::Sprite* get_sized_sprite(const std::string& icon_asset, float pixels, void* device, bool allow_echo_fallback = true)
 {
     if (device == nullptr)
         return nullptr;
@@ -244,6 +245,10 @@ text::Sprite* get_sized_sprite(const std::string& icon_asset, float pixels, void
 
     if (text::Sprite* sprite = get_cached_file_sprite_locked(icon_asset, pixels, device); sprite != nullptr)
         return sprite;
+
+    // Never fall back to echo_neutral on human player characters (avoids Echo identification conflicts).
+    if (!allow_echo_fallback)
+        return nullptr;
 
     // Fallback 1: neutral Echo icon PNG on disk (`assets/crystals/echo_neutral.png`).
     if (icon_asset != kNeutralEchoIconAsset) {
@@ -418,9 +423,10 @@ void queue_party_echo_icon(std::uint32_t member_id, int x, int y) noexcept
     if (member_id == 0 || g_party_draw_count >= kMaxPartyRows || !engine().enabled())
         return;
     std::string icon_asset;
-    if (!resolve_echo_icon_for_entity(member_id, icon_asset))
+    if (!engine().resolve_party_member_icon_asset(member_id, icon_asset))
         return;
-    g_party_draws[g_party_draw_count++] = PartyIconDraw{x, y, std::move(icon_asset)};
+    const bool is_echo = is_echo_entity_id(member_id) || icon_asset == kNeutralEchoIconAsset;
+    g_party_draws[g_party_draw_count++] = PartyIconDraw{x, y, is_echo, std::move(icon_asset)};
 }
 
 void draw_party_icons(void* device, unsigned width, unsigned height) noexcept
@@ -446,7 +452,7 @@ void draw_party_icons(void* device, unsigned width, unsigned height) noexcept
         const float tall = bottom - top;
         if (!(tall > 1.0f))
             continue;
-        const text::Sprite* const sprite = get_sized_sprite(row.icon_asset, tall, device);
+        const text::Sprite* const sprite = get_sized_sprite(row.icon_asset, tall, device, row.allow_echo_fallback);
         if (sprite == nullptr)
             continue;
         const float times = tall / static_cast<float>(sprite->height());
