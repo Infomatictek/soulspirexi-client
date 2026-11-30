@@ -1237,10 +1237,72 @@ bool EngineState::resolve_soul_icon_asset(std::string_view soul_key, std::string
         return false;
     std::lock_guard lock(mutex_);
     const auto it = soul_key_to_icon_asset_.find(norm);
-    if (it == soul_key_to_icon_asset_.end())
+    if (it != soul_key_to_icon_asset_.end()) {
+        out_asset = it->second;
+        return true;
+    }
+    if (norm == "defender") {
+        out_asset = "assets/crystals/aegistemplar.png";
+        return true;
+    }
+    if (norm == "gladiator") {
+        out_asset = "assets/crystals/spartan.png";
+        return true;
+    }
+    return false;
+}
+
+bool EngineState::resolve_party_member_icon_asset(std::uint32_t entity_id, std::string& out_asset) const
+{
+    if (entity_id == 0)
         return false;
-    out_asset = it->second;
-    return true;
+
+    std::lock_guard lock(mutex_);
+
+    // 1. Active Soul Echoes: authoritative Soul icon when known, neutral Echo fallback otherwise.
+    if (const auto echo_it = active_echoes_by_id_.find(entity_id); echo_it != active_echoes_by_id_.end()) {
+        out_asset = echo_it->second.icon_asset.empty() ? std::string(kNeutralEchoIconAsset) : echo_it->second.icon_asset;
+        return true;
+    }
+    if (is_echo_entity_id(entity_id)) {
+        out_asset = kNeutralEchoIconAsset;
+        return true;
+    }
+
+    auto resolve_job_branch_locked = [&](std::uint8_t job, std::uint8_t branch, std::uint8_t effective_level) -> bool {
+        if (job < 1 || job > 22 || branch < 1 || branch > 3)
+            return false;
+        // Characters below level 10 have not unlocked Souls; never show a fallback Soul icon.
+        if (effective_level > 0 && effective_level < 10)
+            return false;
+        const SoulIdentityEntry& entry = identities_[job][branch];
+        if (!entry.present || entry.key.empty())
+            return false;
+        const std::string norm = normalize_soul_key(entry.key);
+        if (norm.empty())
+            return false;
+        if (const auto icon_it = soul_key_to_icon_asset_.find(norm); icon_it != soul_key_to_icon_asset_.end()) {
+            out_asset = icon_it->second;
+            return true;
+        }
+        if (norm == "defender") {
+            out_asset = "assets/crystals/aegistemplar.png";
+            return true;
+        }
+        out_asset = "assets/crystals/" + norm + ".png";
+        return true;
+    };
+
+    // 2. Local player character (authoritative ActiveSoul from 0x1FF / 0x1FC).
+    if (active_.known && active_.character_id == entity_id)
+        return resolve_job_branch_locked(active_.job, active_.branch, active_.effective_level);
+
+    // 3. Peer party players (authoritative PeerSoulRecord from 0x1FF / peer broadcast).
+    if (const auto peer_it = peers_.find(entity_id); peer_it != peers_.end()) {
+        return resolve_job_branch_locked(peer_it->second.job, peer_it->second.branch, peer_it->second.effective_level);
+    }
+
+    return false;
 }
 
 void EngineState::set_companions_enabled(bool on) noexcept
