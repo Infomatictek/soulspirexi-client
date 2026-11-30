@@ -17,9 +17,7 @@ rem                                     and the 64-bit C++ runtime the helper ne
 rem                                     beside it: a player may not have it installed)
 rem   vanacore.example.ini              the launcher makes vanacore.ini from it
 rem   scripts\boot.txt                  the default (the launcher never replaces a player's)
-rem   addons\                           VanaCore's own addons (Ashita's are mirrored in by the launcher)
-rem   plugins\vanacore\                 Ashita plugins a distribution ships with VanaCore, loaded before plugins\ashita's:
-rem                                     whatever is in plugins\vanacore here (not in the repository; see its README.md)
+rem   addons\                           VanaCore addons and libraries, excluding the Ashita compatibility libraries
 rem   fonts\                            Material Symbols, and fonts\imgui\ (ImGui's); not fonts\game\
 rem   docs\addons\                      the addon API docs (docs\addons in the repository: the series, its examples)
 rem   docs\html\index.html              the same series as one page that opens from disk (docs\html, tools\gen_docs_html.py)
@@ -135,11 +133,7 @@ copy /y "%FSR%\license.md" "%STAGE%\licenses\LICENSE-AMD-FSR-SDK.md" >nul || exi
 copy /y "%ROOT%third_party\ashita-sdk\LICENSE-*.md" "%STAGE%\licenses\" >nul || exit /b 1
 copy /y "%ROOT%vanacore.example.ini" "%STAGE%\" >nul || exit /b 1
 copy /y "%ROOT%scripts\boot.txt" "%STAGE%\scripts\" >nul || exit /b 1
-robocopy "%ROOT%addons" "%STAGE%\addons" /E /NFL /NDL /NJH /NJS /NP >nul
-if errorlevel 8 exit /b 1
-rem Ashita plugins a distribution ships with VanaCore: VanaCore loads them from plugins\vanacore before plugins\ashita,
-rem and the launcher's Ashita mirror never touches that folder. Only what's there besides the folder's README.
-robocopy "%ROOT%plugins\vanacore" "%STAGE%\plugins\vanacore" /E /XF README.md /NFL /NDL /NJH /NJS /NP >nul
+robocopy "%ROOT%addons\vanacore" "%STAGE%\addons\vanacore" /E /XD "%ROOT%addons\vanacore\libs\ashita" "%ROOT%addons\vanacore\libs\ashita-4.16" "%ROOT%addons\vanacore\libs\ashita-4.30" /NFL /NDL /NJH /NJS /NP >nul
 if errorlevel 8 exit /b 1
 robocopy "%ROOT%fonts" "%STAGE%\fonts" /E /XD "%ROOT%fonts\game" /NFL /NDL /NJH /NJS /NP >nul
 if errorlevel 8 exit /b 1

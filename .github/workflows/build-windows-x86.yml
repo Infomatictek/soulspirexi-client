@@ -162,6 +162,18 @@ jobs:
           if (Test-Path -LiteralPath (Join-Path $stage 'dlss\nvngx_dlssnr.dll')) {
             throw "Forbidden NVIDIA DLSS 5 binary (nvngx_dlssnr.dll) found in package"
           }
+          $legacyPaths = Get-ChildItem -LiteralPath $stage -Recurse -Force | Where-Object {
+            $_.Name -match '^(ashita(?:-[\d.]+)?|ashita.*\.(dll|exe)|soulspire_native\.dll|crystaljobs\.dll)$'
+          }
+          if ($legacyPaths) {
+            throw "Native package contains legacy runtime files: $($legacyPaths.FullName -join ', ')"
+          }
+          foreach ($ini in @('vanacore.example.ini', 'vanacore.soulspire-minimal.ini')) {
+            $settings = Get-Content -LiteralPath (Join-Path $stage $ini) -Raw
+            if ($settings -notmatch '(?m)^ashita\.enabled=0\s*$' -or $settings -match '(?m)^ashita\.enabled=1\s*$') {
+              throw "Native package must default to disabled Ashita hosting in $ini"
+            }
+          }
           if (Test-Path -LiteralPath 'vanacore.soulspire-minimal.ini') {
             $settingsHpp = Get-Content -LiteralPath 'src\launcher\settings.hpp' -Raw
             if ($settingsHpp -match 'server\.catseyexi\.com') {
@@ -269,6 +281,7 @@ jobs:
           $provenance = [ordered]@{
             schema_version = "1.0"
             channel = "experimental"
+            client_profile = "native"
             runtime_certified = $false
             runtime_certification_note = "CI compilation and unit tests only; Windows live runtime playtest against play.soulspirexi.com is required before promotion (DEC-002 / BLK-005)."
             built_utc = $builtUtc
