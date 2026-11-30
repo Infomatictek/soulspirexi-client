@@ -137,6 +137,33 @@ DWORD WINAPI plain_echo_server(void* p)
 
 int main()
 {
+    {
+        using namespace vanacore::soulspire;
+        EngineState st;
+        st.set_enabled(true);
+        check(st.load_weapon_config_json(R"({"rules":[{"jobId":1,"branch":2,"minEffectiveLevel":10,"mode":"dual_2h","mainSkillMask":64,"subSkillMask":64}]})"), "Load great axe rules");
+        const std::uint32_t cid = 0x12345678;
+        std::uint8_t zone[12]{};
+        std::memcpy(zone + 4, &cid, sizeof(cid));
+        packets::on_incoming(st, 0x00A, zone, sizeof(zone), 100);
+        std::uint8_t crys[64]{};
+        std::memcpy(crys + 4, "CRYS", 4);
+        crys[8] = 1;
+        crys[12] = 1;
+        crys[13] = 24;
+        crys[14] = 75;
+        crys[19] = 2;
+        packets::on_incoming(st, 0x1FF, crys, sizeof(crys), 110);
+        check(st.allows_2h_main_with_sub(6, 18294, 6, 16705), "Equip accepts the two great axes");
+        st.record_local_equipped_weapons(18294, 6, 16705, 6);
+        check(st.authorizes_sub_main_namespace(cid, 0x005F, 120), "Zone-in actor resolves its equipped Sub model");
+        check(!st.authorizes_sub_main_namespace(cid + 1, 0x005F, 120), "Unidentified peer retains stock model resolution");
+        packets::on_incoming(st, 0x00B, zone, sizeof(zone), 130);
+        check(st.active_soul().character_id == 0, "Zone-out clears the local actor ID");
+        packets::on_incoming(st, 0x00A, zone, 7, 140);
+        check(st.active_soul().character_id == 0, "Truncated zone-in cannot supply an actor ID");
+    }
+
     namespace settings = vanacore::settings;
     namespace ini = vanacore::ini;
 

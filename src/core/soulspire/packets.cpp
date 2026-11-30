@@ -49,7 +49,9 @@ void on_incoming(EngineState& st, std::uint16_t id, const std::uint8_t* data, st
 
     // 0x00A (Zone-In) / 0x00B (Zone-Out): clear stale per-zone Soul & mob state and release UI capture.
     if (id == 0x00A || id == 0x00B) {
-        st.reset_session();
+        // Production Soul replies carry job and branch. Zone-in supplies the local actor ID.
+        const auto character_id = (id == 0x00A && length >= 8) ? read_u32_le(data + 4) : 0u;
+        st.reset_session(character_id);
         input_ownership().release_all(id == 0x00A ? "zone_in" : "zone_out", now_ms);
         return;
     }
