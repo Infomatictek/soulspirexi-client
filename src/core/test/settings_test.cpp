@@ -831,11 +831,38 @@ int main()
         check(rebrand_echoes_text("We entrust this trusted item without distrust.") ==
                   "We entrust this trusted item without distrust.",
               "unrelated words containing trust substring remain untouched");
-        check(!is_system_rebrand_chat_mode(1) && !is_system_rebrand_chat_mode(5) &&
-                  !is_system_rebrand_chat_mode(12) && !is_system_rebrand_chat_mode(212),
-              "player chat channels are never rebranded");
-        check(is_system_rebrand_chat_mode(121) && is_system_rebrand_chat_mode(206),
-              "system/game message channels are eligible for Soul Echoes rebranding");
+        check(rebrand_echoes_text("He trusts you with your trust and the trust of the realm.") ==
+                  "He trusts you with your trust and the trust of the realm.",
+              "lowercase English trust/trusts in dialogue remain untouched");
+        check(rebrand_echoes_text("\x1E\x43Trust magic\x1E\x01 cannot be used while having gained enmity.") ==
+                  "\x1E\x43Soul Echoes\x1E\x01 cannot be used while having gained enmity.",
+              "FFXI alphanumeric color-code prefix 0x1E 0x43 does not block Trust magic rebranding");
+        check(rebrand_echoes_text("You have called forth your maximum number of \x1E\x31alter egos\x1E\x01.") ==
+                  "You have called forth your maximum number of \x1E\x31Soul Echoes\x1E\x01.",
+              "FFXI alphanumeric color-code prefix 0x1E 0x31 does not block alter egos rebranding");
+        check(rebrand_echoes_text("\x1F\x79Trust\x1E\x01: Commander joins the party.") ==
+                  "\x1F\x79Soul Echoes\x1E\x01: Commander joins the party.",
+              "FFXI 0x1F alphanumeric color-code prefix does not block standalone Trust rebranding");
+        check(rebrand_echoes_text("Trust: Commander joins the party.") == "Echo: Commander joins the party.",
+              "Trust: prefix rebrands cleanly to Echo: while preserving Echo character name");
+        check(rebrand_echoes_text("An alter ego has joined your party.") == "A Soul Echo has joined your party.",
+              "sentence-initial An alter ego preserves capitalization");
+        check(rebrand_echoes_text("Your Trust was defeated by Goblin.") == "Your Soul Echo was defeated by Goblin.",
+              "singular Your Trust rebrands cleanly to Your Soul Echo");
+        check(rebrand_echoes_text("Trust's HP fell to 0.") == "Soul Echo's HP fell to 0.",
+              "possessive Trust's rebrands cleanly to Soul Echo's");
+        check(rebrand_echoes_text("Commander hits Goblin for 120 points of damage.") ==
+                  "Commander hits Goblin for 120 points of damage.",
+              "Echo character names in combat log messages are preserved verbatim");
+        check(!is_system_rebrand_chat_mode(1) && !is_system_rebrand_chat_mode(3) &&
+                  !is_system_rebrand_chat_mode(5) && !is_system_rebrand_chat_mode(12) &&
+                  !is_system_rebrand_chat_mode(211) && !is_system_rebrand_chat_mode(212) &&
+                  !is_system_rebrand_chat_mode(217) && !is_system_rebrand_chat_mode(219),
+              "player chat channels (Say/Shout/Yell/Tell/Party/LS/LS2/Unity/Assist) are never rebranded");
+        check(is_system_rebrand_chat_mode(26) && is_system_rebrand_chat_mode(27) &&
+                  is_system_rebrand_chat_mode(28) && is_system_rebrand_chat_mode(121) &&
+                  is_system_rebrand_chat_mode(206),
+              "combat/battle (26/27/28) and system (121/206) message channels are eligible for Soul Echoes rebranding");
 
         // Native FFXI CYySprite button decode, zero-clipping fit & synthesis round-trip (88x16 pill)
         const int echoes_px = measure_font_text_px("Echoes");
