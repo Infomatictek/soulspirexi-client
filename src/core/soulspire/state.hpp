@@ -281,7 +281,7 @@ public:
     EngineState() = default;
 
     void reset_all();
-    void reset_session();
+    void reset_session(std::uint32_t local_character_id = 0);
 
     void set_enabled(bool on) noexcept { enabled_.store(on, std::memory_order_release); }
     bool enabled() const noexcept { return enabled_.load(std::memory_order_acquire); }

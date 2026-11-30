@@ -349,10 +349,11 @@ void EngineState::reset_all()
     pending_core_opens_.store(0, std::memory_order_release);
 }
 
-void EngineState::reset_session()
+void EngineState::reset_session(std::uint32_t local_character_id)
 {
     std::lock_guard lock(mutex_);
     active_ = {};
+    active_.character_id = local_character_id;
     peers_.clear();
     local_equip_main_item_id_ = 0;
     local_equip_main_skill_ = 0;
