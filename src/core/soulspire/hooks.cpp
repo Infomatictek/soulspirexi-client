@@ -61,6 +61,7 @@ constexpr char kPatPcSubModelResolve[]     = "8D 4C 6D 00 C1 E1 04 8B 04 95 ?? ?
 constexpr char kPatAttachEquipModel[]      = "8A 44 24 10 53 8B 5C 24 0C 55 C1 FB 0C 83 E3 0F 56 84 C0 57 8B F1 0F 84";
 constexpr char kPatModelPartAddMesh[]      = "E8 ?? ?? ?? ?? 8B 0E E8 ?? ?? ?? ?? 6A 00 8D 4C 24 14 E8 ?? ?? ?? ?? 8B";
 constexpr char kPatModelPartMarkSubBone[]  = "6A 7F 8B CB E8 ?? ?? ?? ?? 85 C0 74 04 C6 04 38 80 6A 7E 8B CB E8";
+constexpr char kPatMeshVfn28[]             = "8B 41 08 85 C0 74 49 8B 0D ?? ?? ?? ?? 50 E8 ?? ?? ?? ?? 85 C0 74 39 33 C9 66 39 48 40";
 constexpr char kPatModelMeshDraw[]         = "8B 54 24 24 55 52 8B 54 24 34 53 52 FF 50 1C 8B 3F 83 C7 04 8B 37 85 F6";
 
 // Disambiguators for magic vs ability row name/desc/icon (both share similar surrounding code):
@@ -150,6 +151,7 @@ using CanEquipItemInSlotFn   = std::uint8_t(__fastcall*)(void*, void*, const std
 using AttachEquipModelFn     = void(__fastcall*)(void*, void*, void*, std::uint32_t, std::uint32_t, std::uint8_t);
 using ModelPartAddMeshFn     = void*(__fastcall*)(void*, void*, void*);
 using LookupBoneIndexFn      = std::uint32_t(__fastcall*)(void*, void*, std::int32_t);
+using ResolveResourceFn      = void*(__fastcall*)(void*, void*, void*);
 
 // Saved originals & call patches
 CallPatch g_magic_row_patch{};
@@ -243,14 +245,18 @@ bool g_flintlock_pair_assets = false;
 AttachEquipModelFn     g_orig_attach_equip_model = nullptr;
 ModelPartAddMeshFn     g_orig_model_part_add_mesh = nullptr;
 LookupBoneIndexFn      g_orig_lookup_bone_index = nullptr;
+void**                 g_res_mgr_slot = nullptr;
+ResolveResourceFn      g_orig_resolve_resource = nullptr;
 std::uintptr_t         g_model_mesh_draw_resume = 0;
 
-// Verified FFXI SK2 weapon mesh skinning bone tags (consistent across all 7 playable race skeletons / 8 models):
-//   0x72 = Main weapon mesh bone (wep0, e.g. Hume F bone 95, Hume M 6, Elvaan M 80, Elvaan F 34, Taru 53, Mithra 106, Galka 83)
-//   0x7A = Sub weapon mesh bone  (wep1, e.g. Hume F bone 96, Hume M 20, Elvaan M 94, Elvaan F 48, Taru 67, Mithra 107, Galka 97)
-// Note: 0x7E / 0x7F are hand attachment locators (e.g. Hume F 52 / 67), not the bones consumed by OS2::SkinVertices.
+// Verified FFXI SK2 weapon bone tags (consistent across all 7 playable race skeletons / 8 models):
+//   0x72 = 1H Main weapon bone (wep0); 2H weapons can reference another bone in os2_res->boneTable,
+//          so we read the exact bone index(es) directly from os2_res->boneTable at draw time.
+//   0x7A = Sub weapon bone (wep1: e.g. Hume F bone 96, Hume M 20, Elvaan M 94, Elvaan F 48, Taru 67, Mithra 107, Galka 97)
+//   0x7F = Left-hand attachment locator (diagnostic reference)
 constexpr std::int32_t kSk2TagMainWeaponBone = 0x72;
 constexpr std::int32_t kSk2TagSubWeaponBone  = 0x7A;
+constexpr std::int32_t kSk2TagLeftHandBone   = 0x7F;
 
 struct SubOffhandMeshEntry {
     void* actor = nullptr;
@@ -261,15 +267,20 @@ constexpr std::size_t kMaxSubOffhandMeshes = 64u;
 std::mutex g_sub_offhand_mesh_mutex;
 SubOffhandMeshEntry g_sub_offhand_meshes[kMaxSubOffhandMeshes]{};
 std::atomic<std::uint32_t> g_sub_offhand_mesh_count{0};
-std::atomic<bool> g_logged_berserker_sub_swap{false};
+std::atomic<std::uint32_t> g_berserker_sub_swap_log_count{0};
+float g_berserker_sub_swap_last_t[3]{};
 
 thread_local bool  g_tls_sub_offhand_attach_active = false;
 thread_local void* g_tls_sub_offhand_attach_actor = nullptr;
 
-struct SavedBoneMatrixState {
-    bool   active = false;
+constexpr std::size_t kMaxSavedWeaponBones = 8u;
+struct SavedBoneMatrixEntry {
     float* target = nullptr;
     float  saved[16]{};
+};
+struct SavedBoneMatrixState {
+    std::size_t          count = 0;
+    SavedBoneMatrixEntry entries[kMaxSavedWeaponBones]{};
 };
 thread_local SavedBoneMatrixState g_tls_saved_main_weapon_bone{};
 
@@ -1591,16 +1602,14 @@ void* __fastcall hook_model_part_add_mesh(void* model_part, void* edx, void* os2
 
 void soul_pre_mesh_draw_swap_impl(void* model_part, void* mesh) noexcept
 {
-    g_tls_saved_main_weapon_bone.active = false;
-    g_tls_saved_main_weapon_bone.target = nullptr;
+    g_tls_saved_main_weapon_bone.count = 0;
     if (!engine().enabled() || g_orig_lookup_bone_index == nullptr)
         return;
     if (!is_registered_sub_offhand_mesh(model_part, mesh))
         return;
 
-    const std::uint32_t idx_main = g_orig_lookup_bone_index(model_part, nullptr, kSk2TagMainWeaponBone) & 0xFFu;
-    const std::uint32_t idx_sub  = g_orig_lookup_bone_index(model_part, nullptr, kSk2TagSubWeaponBone) & 0xFFu;
-    if (idx_main == 0u || idx_sub == 0u || idx_main == idx_sub || idx_main >= 256u || idx_sub >= 256u)
+    const std::uint32_t idx_sub = g_orig_lookup_bone_index(model_part, nullptr, kSk2TagSubWeaponBone) & 0xFFu;
+    if (idx_sub == 0u || idx_sub >= 256u)
         return;
 
     // Ensure 0x7A remains marked active for CXiModelPart::UpdateSkeleton even if no vanilla
@@ -1615,19 +1624,97 @@ void soul_pre_mesh_draw_swap_impl(void* model_part, void* mesh) noexcept
     if (matrices == nullptr)
         return;
 
-    float* main_mat = matrices + (static_cast<std::size_t>(idx_main) * 16u);
-    float* sub_mat  = matrices + (static_cast<std::size_t>(idx_sub) * 16u);
-    if (!g_logged_berserker_sub_swap.exchange(true, std::memory_order_acq_rel)) {
-        const int distinct = (std::memcmp(main_mat, sub_mat, sizeof(g_tls_saved_main_weapon_bone.saved)) != 0) ? 1 : 0;
-        log::write(L"Soulspire: Berserker sub-weapon bone swap active (0x72=%u <- 0x7A=%u, distinct=%d, main_t=(%.3f,%.3f,%.3f), sub_t=(%.3f,%.3f,%.3f))",
-                   idx_main, idx_sub, distinct,
-                   main_mat[12], main_mat[13], main_mat[14],
-                   sub_mat[12], sub_mat[13], sub_mat[14]);
+    // Read the exact skeleton bone index(es) consumed by this mesh's OS2 resource (os2_res->boneTable).
+    // 1H weapons reference 0x72, whereas 2H Great Axes can reference a different weapon bone in boneTable.
+    std::uint32_t target_bones[kMaxSavedWeaponBones]{};
+    std::size_t target_count = 0;
+    std::uint16_t os2_num_bones = 0;
+    std::uint16_t os2_flags = 0;
+    if (g_res_mgr_slot != nullptr && g_orig_resolve_resource != nullptr) {
+        void* os2_handle = nullptr;
+        std::memcpy(&os2_handle, reinterpret_cast<const std::uint8_t*>(mesh) + 0x08u, sizeof(os2_handle));
+        void* res_mgr = *g_res_mgr_slot;
+        if (os2_handle != nullptr && res_mgr != nullptr) {
+            void* os2_res = g_orig_resolve_resource(res_mgr, nullptr, os2_handle);
+            if (os2_res != nullptr) {
+                std::uint16_t* bone_tbl = nullptr;
+                std::memcpy(&os2_flags, reinterpret_cast<const std::uint8_t*>(os2_res) + 0x32u, sizeof(os2_flags));
+                std::memcpy(&bone_tbl, reinterpret_cast<const std::uint8_t*>(os2_res) + 0x3Cu, sizeof(bone_tbl));
+                std::memcpy(&os2_num_bones, reinterpret_cast<const std::uint8_t*>(os2_res) + 0x40u, sizeof(os2_num_bones));
+                if (bone_tbl != nullptr && os2_num_bones > 0u) {
+                    const std::size_t limit = os2_num_bones < kMaxSavedWeaponBones ? os2_num_bones : kMaxSavedWeaponBones;
+                    for (std::size_t i = 0; i < limit; ++i) {
+                        const std::uint32_t b = bone_tbl[i];
+                        if (b == 0u || b >= 256u || b == idx_sub)
+                            continue;
+                        bool dup = false;
+                        for (std::size_t j = 0; j < target_count; ++j) {
+                            if (target_bones[j] == b) {
+                                dup = true;
+                                break;
+                            }
+                        }
+                        if (!dup)
+                            target_bones[target_count++] = b;
+                    }
+                }
+            }
+        }
     }
-    std::memcpy(g_tls_saved_main_weapon_bone.saved, main_mat, sizeof(g_tls_saved_main_weapon_bone.saved));
-    std::memcpy(main_mat, sub_mat, sizeof(g_tls_saved_main_weapon_bone.saved));
-    g_tls_saved_main_weapon_bone.target = main_mat;
-    g_tls_saved_main_weapon_bone.active = true;
+
+    if (target_count == 0u) {
+        const std::uint32_t idx_main = g_orig_lookup_bone_index(model_part, nullptr, kSk2TagMainWeaponBone) & 0xFFu;
+        if (idx_main == 0u || idx_main == idx_sub || idx_main >= 256u)
+            return;
+        target_bones[target_count++] = idx_main;
+    }
+
+    float* sub_mat = matrices + (static_cast<std::size_t>(idx_sub) * 16u);
+    float* first_src_mat = matrices + (static_cast<std::size_t>(target_bones[0]) * 16u);
+
+    std::uint32_t logged = g_berserker_sub_swap_log_count.load(std::memory_order_relaxed);
+    if (logged < 2u) {
+        const float dx = first_src_mat[12] - g_berserker_sub_swap_last_t[0];
+        const float dy = first_src_mat[13] - g_berserker_sub_swap_last_t[1];
+        const float dz = first_src_mat[14] - g_berserker_sub_swap_last_t[2];
+        if (logged == 0u || (dx * dx + dy * dy + dz * dz) > 0.0025f) {
+            const std::uint32_t next_log = logged + 1u;
+            if (g_berserker_sub_swap_log_count.compare_exchange_strong(
+                    logged, next_log, std::memory_order_acq_rel)) {
+                g_berserker_sub_swap_last_t[0] = first_src_mat[12];
+                g_berserker_sub_swap_last_t[1] = first_src_mat[13];
+                g_berserker_sub_swap_last_t[2] = first_src_mat[14];
+                const std::uint32_t idx_lhand = g_orig_lookup_bone_index(model_part, nullptr, kSk2TagLeftHandBone) & 0xFFu;
+                float lhand_t[3]{};
+                if (idx_lhand > 0u && idx_lhand < 256u) {
+                    const float* lh = matrices + (static_cast<std::size_t>(idx_lhand) * 16u);
+                    lhand_t[0] = lh[12];
+                    lhand_t[1] = lh[13];
+                    lhand_t[2] = lh[14];
+                }
+                const int distinct = (std::memcmp(first_src_mat, sub_mat, sizeof(g_tls_saved_main_weapon_bone.entries[0].saved)) != 0) ? 1 : 0;
+                log::write(
+                    L"Soulspire: Berserker sub-weapon swap #%u (mesh_bones=[%u,%u] num=%u flags=0x%04X <- 0x7A=%u, distinct=%d, "
+                    L"src_t=(%.3f,%.3f,%.3f), sub7a_t=(%.3f,%.3f,%.3f), lhand7f_t=(%.3f,%.3f,%.3f))",
+                    next_log,
+                    target_bones[0], target_count > 1u ? target_bones[1] : 0u,
+                    static_cast<unsigned>(os2_num_bones), static_cast<unsigned>(os2_flags),
+                    idx_sub, distinct,
+                    first_src_mat[12], first_src_mat[13], first_src_mat[14],
+                    sub_mat[12], sub_mat[13], sub_mat[14],
+                    lhand_t[0], lhand_t[1], lhand_t[2]);
+            }
+        }
+    }
+
+    for (std::size_t i = 0; i < target_count; ++i) {
+        float* dst_mat = matrices + (static_cast<std::size_t>(target_bones[i]) * 16u);
+        auto& slot = g_tls_saved_main_weapon_bone.entries[i];
+        std::memcpy(slot.saved, dst_mat, sizeof(slot.saved));
+        std::memcpy(dst_mat, sub_mat, sizeof(slot.saved));
+        slot.target = dst_mat;
+    }
+    g_tls_saved_main_weapon_bone.count = target_count;
     engine().increment_hook_hit("model_mesh_draw");
 }
 
@@ -1636,19 +1723,20 @@ void __stdcall soul_pre_mesh_draw_swap(void* model_part, void* mesh) noexcept
     __try {
         soul_pre_mesh_draw_swap_impl(model_part, mesh);
     } __except (EXCEPTION_EXECUTE_HANDLER) {
-        g_tls_saved_main_weapon_bone.active = false;
-        g_tls_saved_main_weapon_bone.target = nullptr;
+        g_tls_saved_main_weapon_bone.count = 0;
     }
 }
 
 void __stdcall soul_post_mesh_draw_restore() noexcept
 {
-    if (g_tls_saved_main_weapon_bone.active && g_tls_saved_main_weapon_bone.target != nullptr) {
-        std::memcpy(g_tls_saved_main_weapon_bone.target, g_tls_saved_main_weapon_bone.saved,
-                    sizeof(g_tls_saved_main_weapon_bone.saved));
+    for (std::size_t i = 0; i < g_tls_saved_main_weapon_bone.count && i < kMaxSavedWeaponBones; ++i) {
+        auto& slot = g_tls_saved_main_weapon_bone.entries[i];
+        if (slot.target != nullptr) {
+            std::memcpy(slot.target, slot.saved, sizeof(slot.saved));
+            slot.target = nullptr;
+        }
     }
-    g_tls_saved_main_weapon_bone.active = false;
-    g_tls_saved_main_weapon_bone.target = nullptr;
+    g_tls_saved_main_weapon_bone.count = 0;
 }
 
 __declspec(naked) void thunk_model_mesh_draw()
@@ -2027,6 +2115,22 @@ void install_if_ready()
         g_orig_lookup_bone_index = resolved_lookup_bone;
     }
 
+    const std::uintptr_t mesh_vfn28_at = scan::find(ffxi, kPatMeshVfn28);
+    if (mesh_vfn28_at != 0) {
+        const auto* p = reinterpret_cast<const std::uint8_t*>(mesh_vfn28_at);
+        g_res_mgr_slot = reinterpret_cast<void**>(static_cast<std::uintptr_t>(read_u32_le(p + 9u)));
+        std::int32_t rel = 0;
+        std::memcpy(&rel, p + 15u, sizeof(rel));
+        g_orig_resolve_resource = reinterpret_cast<ResolveResourceFn>(
+            mesh_vfn28_at + 19u + static_cast<std::intptr_t>(rel));
+        log::write(L"Soulspire: resolved OS2 resource resolver via mesh_vfn28 +0x%X (res_mgr=+0x%X, resolve=+0x%X)",
+                   static_cast<unsigned>(mesh_vfn28_at - base),
+                   static_cast<unsigned>(reinterpret_cast<std::uintptr_t>(g_res_mgr_slot) - base),
+                   static_cast<unsigned>(reinterpret_cast<std::uintptr_t>(g_orig_resolve_resource) - base));
+    } else {
+        log::write(L"Soulspire: mesh_vfn28 signature not found; falling back to 0x72 sub-weapon bone swap");
+    }
+
     std::uintptr_t mesh_draw_at = scan::find(ffxi, kPatModelMeshDraw);
     if (mesh_draw_at != 0)
         g_model_mesh_draw_resume = mesh_draw_at + 15u;
@@ -2071,6 +2175,9 @@ void uninstall()
     g_can_equip_in_slot_patch.uninstall();
     g_model_part_add_mesh_patch.uninstall();
     g_model_part_mark_sub_bone_patch.uninstall();
+    g_res_mgr_slot = nullptr;
+    g_orig_resolve_resource = nullptr;
+    g_berserker_sub_swap_log_count.store(0u, std::memory_order_relaxed);
     restore_dynamic_spell_res_table();
     clear_all_sub_offhand_meshes();
 }
