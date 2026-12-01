@@ -1,4 +1,5 @@
 #include "flintlock_slots.hpp"
+#include "flintlock_models.hpp"
 #include "hooks.hpp"
 
 #include <windows.h>
@@ -15,6 +16,7 @@
 #include <vector>
 
 #include "../imports.hpp"
+#include "../dats.hpp"
 #include "../log.hpp"
 #include "../scan.hpp"
 #include "commands_menu.hpp"
@@ -235,6 +237,9 @@ std::uintptr_t         g_sub_menu_skip_resume = 0;
 std::uintptr_t         g_sub_2h_main_allow_resume = 0;
 std::uintptr_t         g_sub_2h_main_deny_resume = 0;
 std::uintptr_t         g_pc_sub_model_resume = 0;
+const flintlock::ModelGroups* const* g_pc_look_tables = nullptr;
+const flintlock::PairTables g_flintlock_tables{};
+bool g_flintlock_pair_assets = false;
 AttachEquipModelFn     g_orig_attach_equip_model = nullptr;
 ModelPartAddMeshFn     g_orig_model_part_add_mesh = nullptr;
 LookupBoneIndexFn      g_orig_lookup_bone_index = nullptr;
@@ -1469,9 +1474,39 @@ std::uint32_t __stdcall soul_resolve_pc_sub_model_table_slot(const std::uint8_t*
     return 7u;
 }
 
+std::uintptr_t __stdcall flintlock_ranged_table_offset(std::uint32_t race, std::uint32_t look_word) noexcept
+{
+    constexpr std::uintptr_t ranged_offset = 8u * sizeof(flintlock::ModelGroups);
+    const auto model = look_word & 0x0fffu;
+    if (!g_pc_look_tables || race > 8 || model < flintlock::first_pair ||
+        model >= flintlock::first_pair + flintlock::pair_count)
+        return ranged_offset;
+    const auto* stock = g_pc_look_tables[race];
+    if (!stock || stock[8][0].count != flintlock::first_pair)
+        return ranged_offset;
+    const auto* groups = g_flintlock_tables.select(stock[8][0].base, model, g_flintlock_pair_assets);
+    return groups ? reinterpret_cast<std::uintptr_t>(groups) - reinterpret_cast<std::uintptr_t>(stock) : ranged_offset;
+}
+
 __declspec(naked) void thunk_pc_sub_model_resolve()
 {
     __asm {
+        cmp ebp, 8
+        jne check_sub
+        lea ecx, [ebp + ebp*2]
+        shl ecx, 4
+        pushfd
+        push eax
+        push edx
+        push ebx
+        push edx
+        call flintlock_ranged_table_offset
+        mov ecx, eax
+        pop edx
+        pop eax
+        popfd
+        jmp dword ptr [g_pc_sub_model_resume]
+    check_sub:
         cmp ebp, 7
         jne stock
         pushfd
@@ -1941,8 +1976,13 @@ void install_if_ready()
         caps |= kCapSub2HRules;
 
     std::uintptr_t pc_sub_at = scan::find(ffxi, kPatPcSubModelResolve);
-    if (pc_sub_at != 0)
+    if (pc_sub_at != 0) {
         g_pc_sub_model_resume = pc_sub_at + 7u;
+        g_pc_look_tables = reinterpret_cast<const flintlock::ModelGroups* const*>(scan::operand(pc_sub_at, 10));
+        const auto first = flintlock::first_file + 1;
+        g_flintlock_pair_assets = dats::rom_path(first) == L"ROM\\448\\1.DAT" &&
+                                  GetFileAttributesW(dats::path(first).c_str()) != INVALID_FILE_ATTRIBUTES;
+    }
     const bool w_pc_sub = install_jump("pc_sub_model_resolve", "weapons", kPatPcSubModelResolve,
                                        reinterpret_cast<void*>(&thunk_pc_sub_model_resolve), pc_sub_at);
     if (w_pc_sub)
