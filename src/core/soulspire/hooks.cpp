@@ -1516,12 +1516,19 @@ void maybe_log_weapon_trace_sample(
         return;
 
     if (!g_weapon_trace_code_logged.exchange(true, std::memory_order_acq_rel)) {
-        if (g_model_mesh_draw_at > 0x40u)
-            log_code_window_once("model_part_draw", g_model_mesh_draw_at - 0x40u, 128u);
-        if (g_ffxi_base != 0)
-            log_code_window_once("lookup_bone_index", g_ffxi_base + 0x02A9B0u, 96u);
-        if (draw_fn != nullptr)
-            log_code_window_once("mesh_draw_vfn", reinterpret_cast<std::uintptr_t>(draw_fn), 256u);
+        if (g_ffxi_base != 0) {
+            log_code_window_once("os2_draw_0", g_ffxi_base + 0x02DC10u, 256u);
+            log_code_window_once("os2_draw_1", g_ffxi_base + 0x02DD10u, 256u);
+            log_code_window_once("os2_draw_2", g_ffxi_base + 0x02DE10u, 256u);
+            log_code_window_once("model_part_update_tail", g_ffxi_base + 0x02A0F7u, 128u);
+        }
+        std::uintptr_t vtable_ptr = 0;
+        if (safe_read_bytes(mesh, &vtable_ptr, sizeof(vtable_ptr)) && vtable_ptr != 0) {
+            std::uintptr_t vfn28 = 0;
+            if (safe_read_bytes(reinterpret_cast<const void*>(vtable_ptr + 0x28u), &vfn28, sizeof(vfn28)) && vfn28 != 0) {
+                log_code_window_once("mesh_vfn_28", vfn28, 256u);
+            }
+        }
     }
 
     const char* kind = (snap.slot == 6u) ? "MAIN" : (snap.is_berserker_sub ? "BERSERKER_SUB" : "STOCK_SUB");
@@ -1531,39 +1538,37 @@ void maybe_log_weapon_trace_sample(
         : 0u;
     const int distinct = (have_7e && have_7f && std::memcmp(m7e, m7f, sizeof(m7e)) != 0) ? 1 : 0;
 
-    std::uint32_t mp_dw[12]{};
-    std::uint32_t mesh_dw[16]{};
-    std::uint32_t os2_dw[12]{};
-    safe_read_bytes(model_part, mp_dw, sizeof(mp_dw));
-    safe_read_bytes(mesh, mesh_dw, sizeof(mesh_dw));
-    if (snap.os2_res != nullptr)
-        safe_read_bytes(snap.os2_res, os2_dw, sizeof(os2_dw));
+    void* os2_obj = nullptr;
+    {
+        std::uintptr_t vtable_ptr = 0;
+        std::uintptr_t vfn2c = 0;
+        if (safe_read_bytes(mesh, &vtable_ptr, sizeof(vtable_ptr)) && vtable_ptr != 0 &&
+            safe_read_bytes(reinterpret_cast<const void*>(vtable_ptr + 0x2Cu), &vfn2c, sizeof(vfn2c)) && vfn2c != 0) {
+            using GetOs2Fn = void*(__fastcall*)(void*, void*);
+            os2_obj = reinterpret_cast<GetOs2Fn>(vfn2c)(mesh, nullptr);
+        }
+    }
+    std::uint32_t os2_obj_dw[20]{};
+    if (os2_obj != nullptr)
+        safe_read_bytes(os2_obj, os2_obj_dw, sizeof(os2_obj_dw));
 
     log::write(
         L"Soulspire weapon-trace #%u [%hs] sample=%u slot=%u model=0x%03X draw_rva=+0x%X "
         L"idx=(%u,%u,%u,%u) distinct=%d "
-        L"m7e_t=(%.3f,%.3f,%.3f) m7e_r0=(%.3f,%.3f,%.3f) "
-        L"m7f_t=(%.3f,%.3f,%.3f) m7f_r0=(%.3f,%.3f,%.3f)",
+        L"m7e_t=(%.3f,%.3f,%.3f) m7f_t=(%.3f,%.3f,%.3f) os2_obj=%p",
         sample_idx, kind, static_cast<unsigned>(snap.samples_logged), snap.slot, snap.model_id, draw_rva,
         idx_7c, idx_7d, idx_7e, idx_7f, distinct,
-        m7e[12], m7e[13], m7e[14], m7e[0], m7e[1], m7e[2],
-        m7f[12], m7f[13], m7f[14], m7f[0], m7f[1], m7f[2]);
+        m7e[12], m7e[13], m7e[14],
+        m7f[12], m7f[13], m7f[14], os2_obj);
 
     log::write(
-        L"Soulspire weapon-trace #%u ptrs mp=%p mesh=%p os2=%p arg1=%p arg2=%p arg4=%p "
-        L"mp_dw=[%08X %08X %08X %08X %08X %08X %08X %08X %08X %08X %08X %08X]",
-        sample_idx, model_part, mesh, snap.os2_res, arg1, arg2, arg4,
-        mp_dw[0], mp_dw[1], mp_dw[2], mp_dw[3], mp_dw[4], mp_dw[5],
-        mp_dw[6], mp_dw[7], mp_dw[8], mp_dw[9], mp_dw[10], mp_dw[11]);
-
-    log::write(
-        L"Soulspire weapon-trace #%u mesh_dw=[%08X %08X %08X %08X %08X %08X %08X %08X %08X %08X %08X %08X %08X %08X %08X %08X] "
-        L"os2_dw=[%08X %08X %08X %08X %08X %08X %08X %08X %08X %08X %08X %08X]",
+        L"Soulspire weapon-trace #%u os2_obj_dw=[%08X %08X %08X %08X %08X %08X %08X %08X %08X %08X "
+        L"%08X %08X %08X %08X %08X %08X %08X %08X %08X %08X]",
         sample_idx,
-        mesh_dw[0], mesh_dw[1], mesh_dw[2], mesh_dw[3], mesh_dw[4], mesh_dw[5], mesh_dw[6], mesh_dw[7],
-        mesh_dw[8], mesh_dw[9], mesh_dw[10], mesh_dw[11], mesh_dw[12], mesh_dw[13], mesh_dw[14], mesh_dw[15],
-        os2_dw[0], os2_dw[1], os2_dw[2], os2_dw[3], os2_dw[4], os2_dw[5],
-        os2_dw[6], os2_dw[7], os2_dw[8], os2_dw[9], os2_dw[10], os2_dw[11]);
+        os2_obj_dw[0], os2_obj_dw[1], os2_obj_dw[2], os2_obj_dw[3], os2_obj_dw[4],
+        os2_obj_dw[5], os2_obj_dw[6], os2_obj_dw[7], os2_obj_dw[8], os2_obj_dw[9],
+        os2_obj_dw[10], os2_obj_dw[11], os2_obj_dw[12], os2_obj_dw[13], os2_obj_dw[14],
+        os2_obj_dw[15], os2_obj_dw[16], os2_obj_dw[17], os2_obj_dw[18], os2_obj_dw[19]);
 }
 
 void register_sub_offhand_mesh(void* actor, void* model_part, void* mesh) noexcept
