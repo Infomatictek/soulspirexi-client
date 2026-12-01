@@ -1,3 +1,4 @@
+#include "flintlock_slots.hpp"
 #include "hooks.hpp"
 
 #include <windows.h>
@@ -1118,10 +1119,21 @@ __declspec(naked) void thunk_menuwind_key_item()
 // Phase D — Native Weapon Equipment & 3D Presentation Hooks (#22, #25-#27, #32-#35)
 // ============================================================================
 
+int flintlock_source_slot(std::uint16_t item, std::uint32_t slot) noexcept
+{
+    const auto source = flintlock::source_slot(item, slot);
+    if (source < 0 || !engine().enabled())
+        return -1;
+    const auto soul = engine().active_soul();
+    return soul.known && soul.job == 17 && soul.branch == 1 && soul.effective_level >= 10 ? source : -1;
+}
+
 std::uint8_t __stdcall soul_allows_sub_weapon(const std::uint8_t* sub_item_res, const std::uint8_t* stack_frame) noexcept
 {
     if (!engine().enabled() || sub_item_res == nullptr || stack_frame == nullptr)
         return 0;
+    if (flintlock_source_slot(read_u16_le(sub_item_res), 1) == 2)
+        return 1;
     if (g_orig_get_inv_item == nullptr || g_orig_get_item_res == nullptr || g_item_res_mgr_slot == nullptr)
         return 0;
     if (!engine().has_weapon_rules_for_active())
@@ -1198,11 +1210,33 @@ std::uint8_t __stdcall soul_allows_dual_2h_menu_item(std::uint32_t item_id) noex
     return 0;
 }
 
+std::uint8_t __stdcall soul_allows_pistol_menu_item(std::uint32_t item_id, std::uint32_t mask) noexcept
+{
+    if (mask != 1 && mask != 2 && mask != 4)
+        return 0;
+    const auto slot = mask == 1 ? 0u : mask == 2 ? 1u : 2u;
+    return flintlock_source_slot(static_cast<std::uint16_t>(item_id), slot) >= 0;
+}
+
 __declspec(naked) void thunk_sub_menu_filter()
 {
     __asm {
         test [esi - 0x0C], eax
         jnz allow_item
+        pushfd
+        pushad
+        push eax
+        movzx ecx, di
+        push ecx
+        call soul_allows_pistol_menu_item
+        test al, al
+        jz check_sub_filter
+        popad
+        popfd
+        jmp allow_item
+    check_sub_filter:
+        popad
+        popfd
         cmp eax, 2
         jne skip_item
         test dword ptr [esi - 0x0C], 1
@@ -1270,6 +1304,11 @@ std::uint8_t __fastcall hook_can_equip_in_slot(
         return 0;
     if (g_orig_can_equip_in_slot(self, nullptr, parsed_item, equip_slot) != 0)
         return 1;
+    if (parsed_item != nullptr) {
+        const auto source = flintlock_source_slot(read_u16_le(parsed_item + 0x14B0), equip_slot);
+        if (source >= 0)
+            return g_orig_can_equip_in_slot(self, nullptr, parsed_item, static_cast<std::uint32_t>(source));
+    }
     if (!engine().enabled() || equip_slot != 1u || parsed_item == nullptr)
         return 0;
     if (g_orig_can_equip_in_slot(self, nullptr, parsed_item, 0u) == 0)

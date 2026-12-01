@@ -17,6 +17,7 @@
 #include "../registry_policy.hpp"
 #include "../settings.hpp"
 #include "../soulspire/echoes_rebrand.hpp"
+#include "../soulspire/flintlock_slots.hpp"
 #include "../soulspire/input_ownership.hpp"
 #include "../soulspire/packets.hpp"
 #include "../soulspire/state.hpp"
@@ -551,6 +552,10 @@ int main()
         st.set_active_soul(cid, 1, 3, 75, true, "unit_test", 257);
         check(!st.allows_sub_weapon(6, 18000, 6, 18001) && !st.authorizes_sub_main_namespace(cid, 0x0120u, 257),
               "WAR Spartan denied Berserker Dual Great Axe & model remap");
+        check(flintlock::source_slot(19221, 0) == 2 && flintlock::source_slot(17257, 1) == 2 &&
+              flintlock::source_slot(17343, 2) == 3, "Flintlock offers guns in both hands and bullets in Ranged");
+        check(flintlock::source_slot(17216, 0) < 0 && flintlock::source_slot(17336, 2) < 0 &&
+              flintlock::source_slot(17343, 1) < 0, "Crossbows, bolts, and bullets in Sub fail the Flintlock filter");
         // Flintlock (COR branch 1) hides Main/Sub melee models and sets rangedOnly; other COR Souls do NOT
         st.set_active_soul(cid, 17, 1, 75, true, "unit_test", 258);
         check(st.is_ranged_only_active() && st.should_hide_weapon_slot(cid, 6u, 258) && st.should_hide_weapon_slot(cid, 7u, 258),
