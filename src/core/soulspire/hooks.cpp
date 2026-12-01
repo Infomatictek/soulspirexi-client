@@ -1453,6 +1453,9 @@ void log_code_window_once(const char* label, std::uintptr_t addr, std::size_t le
 void maybe_log_weapon_trace_sample(
     void* model_part, void* mesh, void* arg1, void* arg2, void* arg4, void* draw_fn) noexcept
 {
+    (void)arg1;
+    (void)arg4;
+    (void)draw_fn;
     if (model_part == nullptr || mesh == nullptr)
         return;
     if (g_weapon_trace_samples_logged.load(std::memory_order_relaxed) >= kMaxWeaponTraceSamplesPerSession)
@@ -1517,58 +1520,78 @@ void maybe_log_weapon_trace_sample(
 
     if (!g_weapon_trace_code_logged.exchange(true, std::memory_order_acq_rel)) {
         if (g_ffxi_base != 0) {
-            log_code_window_once("os2_draw_0", g_ffxi_base + 0x02DC10u, 256u);
-            log_code_window_once("os2_draw_1", g_ffxi_base + 0x02DD10u, 256u);
-            log_code_window_once("os2_draw_2", g_ffxi_base + 0x02DE10u, 256u);
-            log_code_window_once("model_part_update_tail", g_ffxi_base + 0x02A0F7u, 128u);
-        }
-        std::uintptr_t vtable_ptr = 0;
-        if (safe_read_bytes(mesh, &vtable_ptr, sizeof(vtable_ptr)) && vtable_ptr != 0) {
-            std::uintptr_t vfn28 = 0;
-            if (safe_read_bytes(reinterpret_cast<const void*>(vtable_ptr + 0x28u), &vfn28, sizeof(vfn28)) && vfn28 != 0) {
-                log_code_window_once("mesh_vfn_28", vfn28, 256u);
-            }
+            log_code_window_once("os2_skin_0", g_ffxi_base + 0x02F1C0u, 256u);
+            log_code_window_once("os2_skin_1", g_ffxi_base + 0x02F2C0u, 256u);
+            log_code_window_once("os2_skin_2", g_ffxi_base + 0x02F3C0u, 256u);
+            log_code_window_once("os2_skin_3", g_ffxi_base + 0x02F4C0u, 256u);
         }
     }
 
     const char* kind = (snap.slot == 6u) ? "MAIN" : (snap.is_berserker_sub ? "BERSERKER_SUB" : "STOCK_SUB");
-    const auto draw_addr = reinterpret_cast<std::uintptr_t>(draw_fn);
-    const std::uint32_t draw_rva = (g_ffxi_base != 0 && draw_addr >= g_ffxi_base)
-        ? static_cast<std::uint32_t>(draw_addr - g_ffxi_base)
-        : 0u;
-    const int distinct = (have_7e && have_7f && std::memcmp(m7e, m7f, sizeof(m7e)) != 0) ? 1 : 0;
+    void* g_45fdd0 = nullptr;
+    std::uint8_t g_458610 = 0;
+    std::uint8_t arg2_b8 = 0;
+    if (g_ffxi_base != 0) {
+        safe_read_bytes(reinterpret_cast<const void*>(g_ffxi_base + 0x45FDD0u), &g_45fdd0, sizeof(g_45fdd0));
+        safe_read_bytes(reinterpret_cast<const void*>(g_ffxi_base + 0x458610u), &g_458610, sizeof(g_458610));
+    }
+    if (arg2 != nullptr)
+        safe_read_bytes(reinterpret_cast<const std::uint8_t*>(arg2) + 0xB8u, &arg2_b8, sizeof(arg2_b8));
 
-    void* os2_obj = nullptr;
-    {
-        std::uintptr_t vtable_ptr = 0;
-        std::uintptr_t vfn2c = 0;
-        if (safe_read_bytes(mesh, &vtable_ptr, sizeof(vtable_ptr)) && vtable_ptr != 0 &&
-            safe_read_bytes(reinterpret_cast<const void*>(vtable_ptr + 0x2Cu), &vfn2c, sizeof(vfn2c)) && vfn2c != 0) {
-            using GetOs2Fn = void*(__fastcall*)(void*, void*);
-            os2_obj = reinterpret_cast<GetOs2Fn>(vfn2c)(mesh, nullptr);
+    void* os2_res = nullptr;
+    std::uint16_t num_bones = 0;
+    std::uint16_t bones[8]{};
+    if (g_ffxi_base != 0) {
+        void* os2_handle = nullptr;
+        void* res_mgr = nullptr;
+        if (safe_read_bytes(reinterpret_cast<const std::uint8_t*>(mesh) + 0x08u, &os2_handle, sizeof(os2_handle)) &&
+            os2_handle != nullptr &&
+            safe_read_bytes(reinterpret_cast<const void*>(g_ffxi_base + 0x47E2D8u), &res_mgr, sizeof(res_mgr)) &&
+            res_mgr != nullptr) {
+            using ResolveResFn = void*(__fastcall*)(void*, void*, void*);
+            os2_res = reinterpret_cast<ResolveResFn>(g_ffxi_base + 0x072FB0u)(res_mgr, nullptr, os2_handle);
         }
     }
-    std::uint32_t os2_obj_dw[20]{};
-    if (os2_obj != nullptr)
-        safe_read_bytes(os2_obj, os2_obj_dw, sizeof(os2_obj_dw));
+    if (os2_res != nullptr) {
+        std::uint16_t* bone_tbl = nullptr;
+        safe_read_bytes(reinterpret_cast<const std::uint8_t*>(os2_res) + 0x40u, &num_bones, sizeof(num_bones));
+        safe_read_bytes(reinterpret_cast<const std::uint8_t*>(os2_res) + 0x3Cu, &bone_tbl, sizeof(bone_tbl));
+        if (bone_tbl != nullptr && num_bones > 0u) {
+            const std::size_t n = num_bones < 8u ? num_bones : 8u;
+            safe_read_bytes(bone_tbl, bones, n * sizeof(std::uint16_t));
+        }
+    }
+
+    float mb0[16]{};
+    float gb0[16]{};
+    if (num_bones > 0u && bones[0] < 256u) {
+        if (matrices != nullptr)
+            safe_read_bytes(matrices + static_cast<std::size_t>(bones[0]) * 16u, mb0, sizeof(mb0));
+        if (g_45fdd0 != nullptr) {
+            const auto* gm = reinterpret_cast<const float*>(g_45fdd0);
+            safe_read_bytes(gm + static_cast<std::size_t>(bones[0]) * 16u, gb0, sizeof(gb0));
+        }
+    }
 
     log::write(
-        L"Soulspire weapon-trace #%u [%hs] sample=%u slot=%u model=0x%03X draw_rva=+0x%X "
-        L"idx=(%u,%u,%u,%u) distinct=%d "
-        L"m7e_t=(%.3f,%.3f,%.3f) m7f_t=(%.3f,%.3f,%.3f) os2_obj=%p",
-        sample_idx, kind, static_cast<unsigned>(snap.samples_logged), snap.slot, snap.model_id, draw_rva,
-        idx_7c, idx_7d, idx_7e, idx_7f, distinct,
-        m7e[12], m7e[13], m7e[14],
-        m7f[12], m7f[13], m7f[14], os2_obj);
+        L"Soulspire weapon-trace #%u [%hs] sample=%u slot=%u model=0x%03X "
+        L"mp14=%p g45fdd0=%p g458610=%u arg2_b8=%u os2_res=%p numBones=%u "
+        L"bones=[%u,%u,%u,%u,%u,%u,%u,%u]",
+        sample_idx, kind, static_cast<unsigned>(snap.samples_logged), snap.slot, snap.model_id,
+        matrices, g_45fdd0, static_cast<unsigned>(g_458610), static_cast<unsigned>(arg2_b8),
+        os2_res, static_cast<unsigned>(num_bones),
+        static_cast<unsigned>(bones[0]), static_cast<unsigned>(bones[1]),
+        static_cast<unsigned>(bones[2]), static_cast<unsigned>(bones[3]),
+        static_cast<unsigned>(bones[4]), static_cast<unsigned>(bones[5]),
+        static_cast<unsigned>(bones[6]), static_cast<unsigned>(bones[7]));
 
     log::write(
-        L"Soulspire weapon-trace #%u os2_obj_dw=[%08X %08X %08X %08X %08X %08X %08X %08X %08X %08X "
-        L"%08X %08X %08X %08X %08X %08X %08X %08X %08X %08X]",
-        sample_idx,
-        os2_obj_dw[0], os2_obj_dw[1], os2_obj_dw[2], os2_obj_dw[3], os2_obj_dw[4],
-        os2_obj_dw[5], os2_obj_dw[6], os2_obj_dw[7], os2_obj_dw[8], os2_obj_dw[9],
-        os2_obj_dw[10], os2_obj_dw[11], os2_obj_dw[12], os2_obj_dw[13], os2_obj_dw[14],
-        os2_obj_dw[15], os2_obj_dw[16], os2_obj_dw[17], os2_obj_dw[18], os2_obj_dw[19]);
+        L"Soulspire weapon-trace #%u idx=(%u,%u,%u,%u) "
+        L"m7e_t=(%.3f,%.3f,%.3f) m7f_t=(%.3f,%.3f,%.3f) "
+        L"mb0_t=(%.3f,%.3f,%.3f) gb0_t=(%.3f,%.3f,%.3f)",
+        sample_idx, idx_7c, idx_7d, idx_7e, idx_7f,
+        m7e[12], m7e[13], m7e[14], m7f[12], m7f[13], m7f[14],
+        mb0[12], mb0[13], mb0[14], gb0[12], gb0[13], gb0[14]);
 }
 
 void register_sub_offhand_mesh(void* actor, void* model_part, void* mesh) noexcept
