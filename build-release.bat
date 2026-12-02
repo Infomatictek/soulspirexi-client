@@ -4,8 +4,8 @@ rem afresh each time from the build and the repository, never from build\Release
 rem Debug symbols go to build\package\symbols.
 rem
 rem   VanaCore.exe, VanaCore.Core.dll   the build (x86 Release)
-rem   VanaCore.Core.map                 the linker's map of the DLL, beside it: /vana stats names VanaCore's own
-rem                                     functions from it (a tester's report says where the time went)
+rem   VanaCore.Core.map                 kept with the separate tester symbols. An authorized tester can install it beside
+rem                                     the DLL for detailed /vana stats profiling.
 rem   dlss\                             VanaCore.Dlss.exe (the 64-bit DLSS helper, x64 Release), NVIDIA's DLSS and
 rem                                     frame generation DLLs (third_party\dlss\fetch-dlss.ps1 fetches and checks them;
 rem                                     those two by name, never another DLL in third_party\dlss\bin: DLSS 5's
@@ -119,7 +119,7 @@ mkdir "%STAGE%" "%STAGE%\scripts" "%STAGE%\licenses" "%STAGE%\dlss" "%SYMBOLS%" 
 copy /y "%OUT%\VanaCore.exe" "%STAGE%\" >nul || exit /b 1
 copy /y "%OUT%\VanaCore.Core.dll" "%STAGE%\" >nul || exit /b 1
 if exist "%OUT%\VanaCore.Core.map" (
-    copy /y "%OUT%\VanaCore.Core.map" "%STAGE%\" >nul || exit /b 1
+    copy /y "%OUT%\VanaCore.Core.map" "%SYMBOLS%\" >nul || exit /b 1
 ) else (
     echo build-release: VanaCore.Core.map isn't in %OUT%: the package goes without it
 )

@@ -313,7 +313,7 @@ jobs:
             Remove-Item -LiteralPath $smokeLog
           }
           $privateFiles = Get-ChildItem -LiteralPath $stage -Force -Recurse -File | Where-Object {
-            $_.Extension -in '.log', '.pdb', '.dmp', '.pfx', '.key', '.sqlite' -or $_.Name -eq '.env'
+            $_.Extension -in '.log', '.pdb', '.map', '.dmp', '.pfx', '.key', '.sqlite' -or $_.Name -eq '.env'
           }
           if ($privateFiles) { throw "Unapproved files in staged native client" }
 
@@ -379,6 +379,7 @@ jobs:
           if-no-files-found: error
 
       - name: Upload debug symbols artifact
+        if: github.event.repository.private == true
         uses: actions/upload-artifact@v4
         with:
           name: soulspirexi-client-symbols-win32-${{ steps.toolchain.outputs.short_sha }}
