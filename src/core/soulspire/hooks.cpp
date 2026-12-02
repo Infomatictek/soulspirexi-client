@@ -1,3 +1,5 @@
+#include "flintlock_slots.hpp"
+#include "flintlock_models.hpp"
 #include "hooks.hpp"
 
 #include <windows.h>
@@ -14,6 +16,7 @@
 #include <vector>
 
 #include "../imports.hpp"
+#include "../dats.hpp"
 #include "../log.hpp"
 #include "../scan.hpp"
 #include "commands_menu.hpp"
@@ -236,6 +239,9 @@ std::uintptr_t         g_sub_menu_skip_resume = 0;
 std::uintptr_t         g_sub_2h_main_allow_resume = 0;
 std::uintptr_t         g_sub_2h_main_deny_resume = 0;
 std::uintptr_t         g_pc_sub_model_resume = 0;
+const flintlock::ModelGroups* const* g_pc_look_tables = nullptr;
+const flintlock::PairTables g_flintlock_tables{};
+bool g_flintlock_pair_assets = false;
 AttachEquipModelFn     g_orig_attach_equip_model = nullptr;
 ModelPartAddMeshFn     g_orig_model_part_add_mesh = nullptr;
 LookupBoneIndexFn      g_orig_lookup_bone_index = nullptr;
@@ -1134,10 +1140,21 @@ __declspec(naked) void thunk_menuwind_key_item()
 // Phase D — Native Weapon Equipment & 3D Presentation Hooks (#22, #25-#27, #32-#35)
 // ============================================================================
 
+int flintlock_source_slot(std::uint16_t item, std::uint32_t slot) noexcept
+{
+    const auto source = flintlock::source_slot(item, slot);
+    if (source < 0 || !engine().enabled())
+        return -1;
+    const auto soul = engine().active_soul();
+    return soul.known && soul.job == 17 && soul.branch == 1 && soul.effective_level >= 10 ? source : -1;
+}
+
 std::uint8_t __stdcall soul_allows_sub_weapon(const std::uint8_t* sub_item_res, const std::uint8_t* stack_frame) noexcept
 {
     if (!engine().enabled() || sub_item_res == nullptr || stack_frame == nullptr)
         return 0;
+    if (flintlock_source_slot(read_u16_le(sub_item_res), 1) == 2)
+        return 1;
     if (g_orig_get_inv_item == nullptr || g_orig_get_item_res == nullptr || g_item_res_mgr_slot == nullptr)
         return 0;
     if (!engine().has_weapon_rules_for_active())
@@ -1214,11 +1231,33 @@ std::uint8_t __stdcall soul_allows_dual_2h_menu_item(std::uint32_t item_id) noex
     return 0;
 }
 
+std::uint8_t __stdcall soul_allows_pistol_menu_item(std::uint32_t item_id, std::uint32_t mask) noexcept
+{
+    if (mask != 1 && mask != 2 && mask != 4)
+        return 0;
+    const auto slot = mask == 1 ? 0u : mask == 2 ? 1u : 2u;
+    return flintlock_source_slot(static_cast<std::uint16_t>(item_id), slot) >= 0;
+}
+
 __declspec(naked) void thunk_sub_menu_filter()
 {
     __asm {
         test [esi - 0x0C], eax
         jnz allow_item
+        pushfd
+        pushad
+        push eax
+        movzx ecx, di
+        push ecx
+        call soul_allows_pistol_menu_item
+        test al, al
+        jz check_sub_filter
+        popad
+        popfd
+        jmp allow_item
+    check_sub_filter:
+        popad
+        popfd
         cmp eax, 2
         jne skip_item
         test dword ptr [esi - 0x0C], 1
@@ -1286,6 +1325,11 @@ std::uint8_t __fastcall hook_can_equip_in_slot(
         return 0;
     if (g_orig_can_equip_in_slot(self, nullptr, parsed_item, equip_slot) != 0)
         return 1;
+    if (parsed_item != nullptr) {
+        const auto source = flintlock_source_slot(read_u16_le(parsed_item + 0x14B0), equip_slot);
+        if (source >= 0)
+            return g_orig_can_equip_in_slot(self, nullptr, parsed_item, static_cast<std::uint32_t>(source));
+    }
     if (!engine().enabled() || equip_slot != 1u || parsed_item == nullptr)
         return 0;
     if (g_orig_can_equip_in_slot(self, nullptr, parsed_item, 0u) == 0)
@@ -1470,9 +1514,39 @@ std::uint32_t __stdcall soul_resolve_pc_sub_model_table_slot(const std::uint8_t*
     return 7u;
 }
 
+std::uintptr_t __stdcall flintlock_ranged_table_offset(std::uint32_t race, std::uint32_t look_word) noexcept
+{
+    constexpr std::uintptr_t ranged_offset = 8u * sizeof(flintlock::ModelGroups);
+    const auto model = look_word & 0x0fffu;
+    if (!g_pc_look_tables || race > 8 || model < flintlock::first_pair ||
+        model >= flintlock::first_pair + flintlock::pair_count)
+        return ranged_offset;
+    const auto* stock = g_pc_look_tables[race];
+    if (!stock || stock[8][0].count != flintlock::first_pair)
+        return ranged_offset;
+    const auto* groups = g_flintlock_tables.select(stock[8][0].base, model, g_flintlock_pair_assets);
+    return groups ? reinterpret_cast<std::uintptr_t>(groups) - reinterpret_cast<std::uintptr_t>(stock) : ranged_offset;
+}
+
 __declspec(naked) void thunk_pc_sub_model_resolve()
 {
     __asm {
+        cmp ebp, 8
+        jne check_sub
+        lea ecx, [ebp + ebp*2]
+        shl ecx, 4
+        pushfd
+        push eax
+        push edx
+        push ebx
+        push edx
+        call flintlock_ranged_table_offset
+        mov ecx, eax
+        pop edx
+        pop eax
+        popfd
+        jmp dword ptr [g_pc_sub_model_resume]
+    check_sub:
         cmp ebp, 7
         jne stock
         pushfd
@@ -2079,8 +2153,13 @@ void install_if_ready()
         caps |= kCapSub2HRules;
 
     std::uintptr_t pc_sub_at = scan::find(ffxi, kPatPcSubModelResolve);
-    if (pc_sub_at != 0)
+    if (pc_sub_at != 0) {
         g_pc_sub_model_resume = pc_sub_at + 7u;
+        g_pc_look_tables = reinterpret_cast<const flintlock::ModelGroups* const*>(scan::operand(pc_sub_at, 10));
+        const auto first = flintlock::first_file + 1;
+        g_flintlock_pair_assets = dats::rom_path(first) == L"ROM\\448\\1.DAT" &&
+                                  GetFileAttributesW(dats::path(first).c_str()) != INVALID_FILE_ATTRIBUTES;
+    }
     const bool w_pc_sub = install_jump("pc_sub_model_resolve", "weapons", kPatPcSubModelResolve,
                                        reinterpret_cast<void*>(&thunk_pc_sub_model_resolve), pc_sub_at);
     if (w_pc_sub)

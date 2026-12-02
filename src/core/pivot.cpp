@@ -27,7 +27,9 @@ namespace {
 
 constexpr int kDepth = 16;     // folder levels listed under an overlay
 constexpr size_t kLogged = 20; // files logged as they're served, unless [pivot] log=1 (all of them)
-constexpr const wchar_t* kServerOverlays[] = {L"soulspirexi", L"flintlock-akimbo-compact"}; // mandatory server overlays (server_first())
+constexpr const wchar_t* kServerOverlays[] = {
+    L"flintlock-independent-models", L"soulspirexi", L"flintlock-akimbo-compact"
+}; // The pair overlay extends the effective file tables from the other overlays.
 constexpr DWORD kPoll = 500;       // ms between watch()'s looks at the ini
 constexpr ULONGLONG kQuiet = 1500; // ms the root folder is left alone before its overlays are listed again
 constexpr ULONGLONG kSettle = 300; // ms after the ini changes: the /vana Pivot tab writes [pivot.order] a key at a time
