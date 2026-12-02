@@ -1280,25 +1280,29 @@ int main()
                    m[2] * (m[4] * m[9] - m[5] * m[8]);
         };
 
-        // World-rotated spine matching runtime FFXiMain.dll SK2 tag 0x01 layout:
-        //   row0 = Forward/Back, row1 = Up/Down spine axis, row2 = Left/Right
+        // World-rotated non-swiveling character basis (root b0 / SK2 tag 0x01 runtime layout):
+        //   row0 = +Right, row1 = +Down, row2 = +Back
         const float yaw = 35.0f * 3.14159265f / 180.0f;
         const float cy = std::cos(yaw), sy = std::sin(yaw);
         const float right_w[3] = {  cy, 0.0f,  sy };
         const float down_w[3]  = { 0.0f, 1.0f, 0.0f };
         const float back_w[3]  = { -sy, 0.0f,  cy };
-        const float spine[16] = {
-            back_w[0],  back_w[1],  back_w[2],  0.0f, // row0 = Forward/Back
-            down_w[0],  down_w[1],  down_w[2],  0.0f, // row1 = Up/Down
-            right_w[0], right_w[1], right_w[2], 0.0f, // row2 = Left/Right
-            10.0f, -1.0f, -5.0f, 1.0f,
+        const float root_m[16] = {
+            right_w[0], right_w[1], right_w[2], 0.0f, // row0 = +Right
+            down_w[0],  down_w[1],  down_w[2],  0.0f, // row1 = +Down
+            back_w[0],  back_w[1],  back_w[2],  0.0f, // row2 = +Back
+            9.5f, -0.1f, -5.2f, 1.0f,
         };
-        // Local weapon on back (in logical Right/Down/Back frame): tilted 38 deg diagonal
-        const float roll = 38.0f * 3.14159265f / 180.0f;
+        const float spine_t[3] = { 10.0f, -1.0f, -5.0f };
+
+        // Local weapon on back (in logical Right/Down/Back frame): 38 deg diagonal roll + 20 deg running lean
+        const float roll  = 38.0f * 3.14159265f / 180.0f;
+        const float pitch = 20.0f * 3.14159265f / 180.0f;
         const float cr = std::cos(roll), sr = std::sin(roll);
-        const float lx[3] = {  cr, sr, 0.0f };
-        const float ly[3] = { -sr, cr, 0.0f };
-        const float lz[3] = { 0.0f, 0.0f, 1.0f };
+        const float cp = std::cos(pitch), sp = std::sin(pitch);
+        const float lx[3] = {  cr,  sr * cp,  sr * sp };
+        const float ly[3] = { -sr,  cr * cp,  cr * sp };
+        const float lz[3] = { 0.0f,    -sp,       cp  };
         const float lp[3] = { -0.04f, 0.055f, 0.135f }; // left of spine, slightly down, behind back (+Back)
         auto to_world_dir = [&](const float v[3], float out[4]) {
             out[0] = v[0] * right_w[0] + v[1] * down_w[0] + v[2] * back_w[0];
@@ -1310,14 +1314,14 @@ int main()
         to_world_dir(lx, main_m + 0);
         to_world_dir(ly, main_m + 4);
         to_world_dir(lz, main_m + 8);
-        main_m[12] = spine[12] + lp[0] * right_w[0] + lp[1] * down_w[0] + lp[2] * back_w[0];
-        main_m[13] = spine[13] + lp[0] * right_w[1] + lp[1] * down_w[1] + lp[2] * back_w[1];
-        main_m[14] = spine[14] + lp[0] * right_w[2] + lp[1] * down_w[2] + lp[2] * back_w[2];
+        main_m[12] = spine_t[0] + lp[0] * right_w[0] + lp[1] * down_w[0] + lp[2] * back_w[0];
+        main_m[13] = spine_t[1] + lp[0] * right_w[1] + lp[1] * down_w[1] + lp[2] * back_w[1];
+        main_m[14] = spine_t[2] + lp[0] * right_w[2] + lp[1] * down_w[2] + lp[2] * back_w[2];
         main_m[15] = 1.0f;
 
         float sub_m[16]{};
-        check(compute_crossed_back_weapon_matrix(main_m, spine, 0.036f, sub_m),
-              "compute_crossed_back_weapon_matrix succeeds on runtime spine layout (row0=Back, row1=Down, row2=Right)");
+        check(compute_crossed_back_weapon_matrix(main_m, root_m, spine_t, 0.036f, sub_m),
+              "compute_crossed_back_weapon_matrix succeeds on runtime basis (row0=Right, row1=Down, row2=Back)");
         check(approx(det3(sub_m), 1.0f, 1e-3f),
               "crossed-back sub matrix preserves det=+1 (no inverted triangle winding)");
 
@@ -1326,19 +1330,36 @@ int main()
             out[1] = v[0] * down_w[0]  + v[1] * down_w[1]  + v[2] * down_w[2];
             out[2] = v[0] * back_w[0]  + v[1] * back_w[1]  + v[2] * back_w[2];
         };
-        const float rel_sub[3] = { sub_m[12] - spine[12], sub_m[13] - spine[13], sub_m[14] - spine[14] };
+        const float rel_sub[3] = { sub_m[12] - spine_t[0], sub_m[13] - spine_t[1], sub_m[14] - spine_t[2] };
         float lp_sub[3]{}, ly_sub[3]{};
         proj_logical(rel_sub, lp_sub);
         proj_logical(sub_m + 4, ly_sub);
 
         check(approx(lp_sub[0], -lp[0]) && approx(lp_sub[1], lp[1]) && approx(lp_sub[2], lp[2] + 0.036f),
-              "crossed-back sub origin mirrors Left<->Right across row2, preserves Y, and adds +0.036m Back depth along row0");
-        check(approx(ly_sub[0], -ly[0]) && approx(ly_sub[1], ly[1]) && approx(ly_sub[2], -ly[2]),
-              "crossed-back sub shaft mirrors Left<->Right diagonal cleanly around spine axis row1");
+              "crossed-back sub origin mirrors Left<->Right across row0, stays behind back, and adds +0.036m Back depth along row2");
+        check(approx(ly_sub[0], -ly[0]) && approx(ly_sub[1], ly[1]) && approx(ly_sub[2], ly[2]),
+              "crossed-back sub shaft mirrors Left<->Right diagonal while preserving Down and Forward/Back lean");
 
-        const float zero_spine[16]{};
-        check(!compute_crossed_back_weapon_matrix(main_m, zero_spine, 0.036f, sub_m),
-              "compute_crossed_back_weapon_matrix fails closed on degenerate zero spine matrix");
+        const float root_neg_back[16] = {
+             right_w[0],  right_w[1],  right_w[2], 0.0f,
+             down_w[0],   down_w[1],   down_w[2],  0.0f,
+            -back_w[0],  -back_w[1],  -back_w[2],  0.0f,
+            root_m[12], root_m[13], root_m[14], 1.0f,
+        };
+        float sub_neg_back[16]{};
+        check(compute_crossed_back_weapon_matrix(main_m, root_neg_back, spine_t, 0.036f, sub_neg_back),
+              "compute_crossed_back_weapon_matrix handles negated row2 (-Back) consistently");
+        const float rel_neg[3] = {
+            sub_neg_back[12] - spine_t[0], sub_neg_back[13] - spine_t[1], sub_neg_back[14] - spine_t[2]
+        };
+        float lp_neg[3]{};
+        proj_logical(rel_neg, lp_neg);
+        check(approx(lp_neg[0], -lp[0]) && approx(lp_neg[1], lp[1]) && approx(lp_neg[2], lp[2] + 0.036f),
+              "crossed-back sub origin still offsets +0.036m behind back even when row2 points forward");
+
+        const float zero_basis[16]{};
+        check(!compute_crossed_back_weapon_matrix(main_m, zero_basis, spine_t, 0.036f, sub_m),
+              "compute_crossed_back_weapon_matrix fails closed on degenerate zero basis matrix");
     }
 
     printf("\n%s (%d failed)\n", g_failed == 0 ? "PASS" : "FAIL", g_failed);

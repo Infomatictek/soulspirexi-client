@@ -1958,10 +1958,11 @@ DiagnosticsSnapshot EngineState::diagnostics() const
     return snap;
 }
 
-bool compute_crossed_back_weapon_matrix(const float* main_mat, const float* spine_mat,
-                                        float back_depth_sep, float* out_mat) noexcept
+bool compute_crossed_back_weapon_matrix(const float* main_mat, const float* basis_mat,
+                                        const float* origin_t, float back_depth_sep,
+                                        float* out_mat) noexcept
 {
-    if (main_mat == nullptr || spine_mat == nullptr || out_mat == nullptr)
+    if (main_mat == nullptr || basis_mat == nullptr || out_mat == nullptr)
         return false;
     if (!std::isfinite(back_depth_sep))
         return false;
@@ -1982,26 +1983,20 @@ bool compute_crossed_back_weapon_matrix(const float* main_mat, const float* spin
         return true;
     };
 
-    // Runtime FFXiMain.dll SK2 tag 0x01 spine bone basis (verified identical across all 7 playable
-    // race skeletons / 8 models):
-    //   row0 (+0) = Character Forward/Back axis (uz)
-    //   row1 (+4) = Character Up/Down spine axis (uy)
-    //   row2 (+8) = Character Left/Right axis (ux)
-    float uz[3]{}, uy[3]{}, ux[3]{};
-    if (!normalize3(spine_mat + 0, uz) || !normalize3(spine_mat + 4, uy) || !normalize3(spine_mat + 8, ux))
+    // Runtime FFXiMain.dll character basis (root b0 / SK2 tag 0x01; verified identical across
+    // all 7 playable race skeletons / 8 models):
+    //   row0 (+0) = Character Right (+ux)
+    //   row1 (+4) = Character Down (+uy)
+    //   row2 (+8) = Character Back (+uz)
+    float ux[3]{}, uy[3]{}, uz[3]{};
+    if (!normalize3(basis_mat + 0, ux) || !normalize3(basis_mat + 4, uy) || !normalize3(basis_mat + 8, uz))
         return false;
 
     const float* t = main_mat + 12;
-    const float* o = spine_mat + 12;
+    const float* o = (origin_t != nullptr) ? origin_t : (basis_mat + 12);
     if (!std::isfinite(t[0]) || !std::isfinite(t[1]) || !std::isfinite(t[2]) ||
         !std::isfinite(o[0]) || !std::isfinite(o[1]) || !std::isfinite(o[2]))
         return false;
-
-    for (int r = 0; r < 3; ++r) {
-        const float* row = main_mat + (r * 4);
-        if (!std::isfinite(row[0]) || !std::isfinite(row[1]) || !std::isfinite(row[2]))
-            return false;
-    }
 
     // Orient uz strictly outward from the back (toward the holstered main weapon on the back).
     const float rel[3] = {t[0] - o[0], t[1] - o[1], t[2] - o[2]};
@@ -2011,19 +2006,48 @@ bool compute_crossed_back_weapon_matrix(const float* main_mat, const float* spin
         uz[2] = -uz[2];
     }
 
-    // Smooth, branchless 180-degree rigid rotation around the spine axis `uy` (det = +1):
-    // mirrors Left<->Right diagonal cleanly without ever switching axes during run strides.
+    // Pick the weapon bone basis row most aligned with the vertical spine axis (the diagonal shaft).
+    int shaft_idx = 0;
+    float best_abs_y = -1.0f;
+    for (int r = 0; r < 3; ++r) {
+        const float* row = main_mat + (r * 4);
+        if (!std::isfinite(row[0]) || !std::isfinite(row[1]) || !std::isfinite(row[2]))
+            return false;
+        const float abs_y = std::fabs(dot3(row, uy));
+        if (abs_y > best_abs_y) {
+            best_abs_y = abs_y;
+            shaft_idx = r;
+        }
+    }
+
+    // Project the shaft axis onto the sagittal (Down-Back) plane and rotate 180 deg around `u`
+    // (det = +1): mirrors Left<->Right while preserving both vertical orientation and lean pitch.
+    const float* shaft = main_mat + (shaft_idx * 4);
+    const float sy = dot3(shaft, uy);
+    const float sz = dot3(shaft, uz);
+    const float u_raw[3] = {
+        sy * uy[0] + sz * uz[0],
+        sy * uy[1] + sz * uz[1],
+        sy * uy[2] + sz * uz[2],
+    };
+    float u[3]{};
+    if (!normalize3(u_raw, u)) {
+        u[0] = uy[0];
+        u[1] = uy[1];
+        u[2] = uy[2];
+    }
+
     for (int r = 0; r < 3; ++r) {
         const float* row = main_mat + (r * 4);
         float* dst = out_mat + (r * 4);
-        const float two_proj = 2.0f * dot3(row, uy);
-        dst[0] = two_proj * uy[0] - row[0];
-        dst[1] = two_proj * uy[1] - row[1];
-        dst[2] = two_proj * uy[2] - row[2];
+        const float two_proj = 2.0f * dot3(row, u);
+        dst[0] = two_proj * u[0] - row[0];
+        dst[1] = two_proj * u[1] - row[1];
+        dst[2] = two_proj * u[2] - row[2];
         dst[3] = 0.0f;
     }
 
-    // Mirror translation Left<->Right across ux (spine sagittal plane) and offset outward along +uz.
+    // Mirror translation Left<->Right across ux (sagittal plane) and offset outward along +uz.
     const float dx = dot3(rel, ux);
     out_mat[12] = t[0] - (2.0f * dx) * ux[0] + back_depth_sep * uz[0];
     out_mat[13] = t[1] - (2.0f * dx) * ux[1] + back_depth_sep * uz[1];

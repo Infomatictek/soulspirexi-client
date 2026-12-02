@@ -249,8 +249,9 @@ void**                 g_res_mgr_slot = nullptr;
 ResolveResourceFn      g_orig_resolve_resource = nullptr;
 std::uintptr_t         g_model_mesh_draw_resume = 0;
 
-// Verified FFXI SK2 weapon & spine bone tags (consistent across all 7 playable race skeletons / 8 models):
-//   0x01 = Upper torso/spine bone (row0=Right, row1=Down, row2=Back) for holstered crossed-back X mirroring
+// Verified FFXI SK2 weapon & character basis bones (consistent across all 7 playable race skeletons / 8 models):
+//   0x00 = Root bone b0 (matrices[0], rotAnim=false across all 7 races; row0=+Right, row1=+Down, row2=+Back)
+//   0x01 = Upper torso/spine bone (centerline origin o for holstered crossed-back X mirroring)
 //   0x72 = 1H Main weapon bone (wep0); 2H weapons can reference another bone in os2_res->boneTable,
 //          so we read the exact bone index(es) directly from os2_res->boneTable at draw time.
 //   0x7A = Sub weapon bone (wep1: e.g. Hume F bone 96, Hume M 20, Elvaan M 94, Elvaan F 48, Taru 67, Mithra 107, Galka 97)
@@ -1429,6 +1430,8 @@ void safe_mark_sub_weapon_bone_active(void* model_part) noexcept
         std::memcpy(&active_bones, reinterpret_cast<const std::uint8_t*>(model_part) + 0x1Cu, sizeof(active_bones));
         if (active_bones == nullptr)
             return;
+        if ((active_bones[0] & 0x80u) == 0u)
+            active_bones[0] = 0x80u;
         const std::uint32_t idx_sub = g_orig_lookup_bone_index(model_part, nullptr, kSk2TagSubWeaponBone) & 0xFFu;
         if (idx_sub > 0u && idx_sub < 256u)
             active_bones[idx_sub] = 0x80u;
@@ -1644,11 +1647,13 @@ void soul_pre_mesh_draw_swap_impl(void* model_part, void* mesh) noexcept
 
     const std::uint32_t idx_spine = g_orig_lookup_bone_index(model_part, nullptr, kSk2TagSpineBone) & 0xFFu;
 
-    // Ensure 0x7A and 0x01 remain marked active for CXiModelPart::UpdateSkeleton even if no vanilla
-    // sub-namespace OS2 mesh is attached to this model_part.
+    // Ensure b0, 0x7A, and 0x01 remain marked active for CXiModelPart::UpdateSkeleton even if no
+    // vanilla sub-namespace OS2 mesh is attached to this model_part.
     std::uint8_t* active_bones = nullptr;
     std::memcpy(&active_bones, reinterpret_cast<const std::uint8_t*>(model_part) + 0x1Cu, sizeof(active_bones));
     if (active_bones != nullptr) {
+        if ((active_bones[0] & 0x80u) == 0u)
+            active_bones[0] = 0x80u;
         if ((active_bones[idx_sub] & 0x80u) == 0u)
             active_bones[idx_sub] = 0x80u;
         if (idx_spine > 0u && idx_spine < 256u && (active_bones[idx_spine] & 0x80u) == 0u)
@@ -1713,12 +1718,16 @@ void soul_pre_mesh_draw_swap_impl(void* model_part, void* mesh) noexcept
     const bool is_engaged = !have_status || (actor_status == 1u);
 
     if (!is_engaged && idx_spine > 0u && idx_spine < 256u) {
+        const float* root_mat = matrices;
         const float* spine_mat = matrices + (static_cast<std::size_t>(idx_spine) * 16u);
         float crossed_mats[kMaxSavedWeaponBones][16]{};
         bool all_ok = true;
         for (std::size_t i = 0; i < target_count; ++i) {
             const float* src_mat = matrices + (static_cast<std::size_t>(target_bones[i]) * 16u);
-            if (!compute_crossed_back_weapon_matrix(src_mat, spine_mat, kHolsteredBackDepthSep, crossed_mats[i])) {
+            if (!compute_crossed_back_weapon_matrix(src_mat, root_mat, spine_mat + 12u,
+                                                    kHolsteredBackDepthSep, crossed_mats[i]) &&
+                !compute_crossed_back_weapon_matrix(src_mat, spine_mat, spine_mat + 12u,
+                                                    kHolsteredBackDepthSep, crossed_mats[i])) {
                 all_ok = false;
                 break;
             }
@@ -1738,13 +1747,16 @@ void soul_pre_mesh_draw_swap_impl(void* model_part, void* mesh) noexcept
                         g_berserker_sub_holstered_last_t[2] = first_src_mat[14];
                         log::write(
                             L"Soulspire: Berserker sub-weapon holstered X #%u (status=%u mesh_bones=[%u,%u] num=%u spine=0x01=%u, "
-                            L"src_t=(%.3f,%.3f,%.3f), out_t=(%.3f,%.3f,%.3f), spine_t=(%.3f,%.3f,%.3f))",
+                            L"src_t=(%.3f,%.3f,%.3f), out_t=(%.3f,%.3f,%.3f), spine_t=(%.3f,%.3f,%.3f), "
+                            L"root_r0=(%.2f,%.2f,%.2f), root_r2=(%.2f,%.2f,%.2f))",
                             next_log, actor_status,
                             target_bones[0], target_count > 1u ? target_bones[1] : 0u,
                             static_cast<unsigned>(os2_num_bones), idx_spine,
                             first_src_mat[12], first_src_mat[13], first_src_mat[14],
                             crossed_mats[0][12], crossed_mats[0][13], crossed_mats[0][14],
-                            spine_mat[12], spine_mat[13], spine_mat[14]);
+                            spine_mat[12], spine_mat[13], spine_mat[14],
+                            root_mat[0], root_mat[1], root_mat[2],
+                            root_mat[8], root_mat[9], root_mat[10]);
                     }
                 }
             }
