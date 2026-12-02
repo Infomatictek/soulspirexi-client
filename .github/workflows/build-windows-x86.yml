@@ -365,7 +365,7 @@ jobs:
             build/package/ARTIFACT_SHA256SUMS.txt
             build/package/build-provenance.json
             build/package/dependency-inventory.json
-          retention-days: 30
+          retention-days: 5
           if-no-files-found: error
 
       - name: Upload debug symbols artifact
@@ -375,7 +375,7 @@ jobs:
           path: |
             build/package/${{ steps.package.outputs.sym_zip_name }}
             build/package/ARTIFACT_SHA256SUMS.txt
-          retention-days: 14
+          retention-days: 3
           if-no-files-found: error
 
   publish-experimental-release:
@@ -383,6 +383,7 @@ jobs:
     needs: build-windows-x86
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     permissions:
       contents: write
     steps:
