@@ -1970,6 +1970,11 @@ bool compute_crossed_back_weapon_matrix(const float* main_mat, const float* basi
     auto dot3 = [](const float a[3], const float b[3]) noexcept -> float {
         return a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
     };
+    auto cross3 = [](const float a[3], const float b[3], float out[3]) noexcept {
+        out[0] = a[1] * b[2] - a[2] * b[1];
+        out[1] = a[2] * b[0] - a[0] * b[2];
+        out[2] = a[0] * b[1] - a[1] * b[0];
+    };
     auto normalize3 = [](const float in[3], float out[3]) noexcept -> bool {
         if (!std::isfinite(in[0]) || !std::isfinite(in[1]) || !std::isfinite(in[2]))
             return false;
@@ -2006,6 +2011,12 @@ bool compute_crossed_back_weapon_matrix(const float* main_mat, const float* basi
         uz[2] = -uz[2];
     }
 
+    // Guaranteed right-handed in-plane rotation axis `k = normalize(ux x uy)` (character Back normal).
+    float k_raw[3]{}, k[3]{};
+    cross3(ux, uy, k_raw);
+    if (!normalize3(k_raw, k))
+        return false;
+
     // Pick the weapon bone basis row most aligned with the vertical spine axis (the diagonal shaft).
     int shaft_idx = 0;
     float best_abs_y = -1.0f;
@@ -2020,30 +2031,38 @@ bool compute_crossed_back_weapon_matrix(const float* main_mat, const float* basi
         }
     }
 
-    // Project the shaft axis onto the sagittal (Down-Back) plane and rotate 180 deg around `u`
-    // (det = +1): mirrors Left<->Right while preserving both vertical orientation and lean pitch.
-    const float* shaft = main_mat + (shaft_idx * 4);
-    const float sy = dot3(shaft, uy);
-    const float sz = dot3(shaft, uz);
-    const float u_raw[3] = {
-        sy * uy[0] + sz * uz[0],
-        sy * uy[1] + sz * uz[1],
-        sy * uy[2] + sz * uz[2],
-    };
-    float u[3]{};
-    if (!normalize3(u_raw, u)) {
-        u[0] = uy[0];
-        u[1] = uy[1];
-        u[2] = uy[2];
+    // Measure the in-plane diagonal angle `alpha = atan2(sx, sy)` of the downward-oriented shaft
+    // and rotate ALL 3 weapon basis rows strictly in-plane around `k` by `theta = clamp(2*alpha, +-70 deg)`.
+    // Because the rotation axis is `k` (Back normal), the Back-depth component of ALL 3 rows is
+    // 100% preserved — eliminating side-view V-flare and forward head-clipping across weapon models.
+    const float* shaft_row = main_mat + (shaft_idx * 4);
+    float s[3] = {shaft_row[0], shaft_row[1], shaft_row[2]};
+    if (dot3(s, uy) < 0.0f) {
+        s[0] = -s[0];
+        s[1] = -s[1];
+        s[2] = -s[2];
     }
+    const float sx = dot3(s, ux);
+    const float sy = dot3(s, uy);
+    constexpr float kMaxCrossAngleRad = 70.0f * 3.14159265358979323846f / 180.0f;
+    float theta = 2.0f * std::atan2(sx, sy);
+    if (theta > kMaxCrossAngleRad)
+        theta = kMaxCrossAngleRad;
+    else if (theta < -kMaxCrossAngleRad)
+        theta = -kMaxCrossAngleRad;
+    const float cos_t = std::cos(theta);
+    const float sin_t = std::sin(theta);
+    const float one_minus_c = 1.0f - cos_t;
 
     for (int r = 0; r < 3; ++r) {
         const float* row = main_mat + (r * 4);
         float* dst = out_mat + (r * 4);
-        const float two_proj = 2.0f * dot3(row, u);
-        dst[0] = two_proj * u[0] - row[0];
-        dst[1] = two_proj * u[1] - row[1];
-        dst[2] = two_proj * u[2] - row[2];
+        float kxv[3]{};
+        cross3(k, row, kxv);
+        const float kdv = dot3(k, row);
+        dst[0] = row[0] * cos_t + kxv[0] * sin_t + k[0] * (kdv * one_minus_c);
+        dst[1] = row[1] * cos_t + kxv[1] * sin_t + k[1] * (kdv * one_minus_c);
+        dst[2] = row[2] * cos_t + kxv[2] * sin_t + k[2] * (kdv * one_minus_c);
         dst[3] = 0.0f;
     }
 
@@ -2053,6 +2072,66 @@ bool compute_crossed_back_weapon_matrix(const float* main_mat, const float* basi
     out_mat[13] = t[1] - (2.0f * dx) * ux[1] + back_depth_sep * uz[1];
     out_mat[14] = t[2] - (2.0f * dx) * ux[2] + back_depth_sep * uz[2];
     out_mat[15] = 1.0f;
+    return true;
+}
+
+bool compute_local_rigid_delta(const float* target_mat, const float* ref_mat,
+                               float* out_delta) noexcept
+{
+    if (target_mat == nullptr || ref_mat == nullptr || out_delta == nullptr)
+        return false;
+
+    for (int i = 0; i < 16; ++i) {
+        if (!std::isfinite(target_mat[i]) || !std::isfinite(ref_mat[i]))
+            return false;
+    }
+
+    // Invert ref_mat assuming orthogonal (possibly uniformly scaled) 3x3 rows + row3 translation.
+    float inv_ref[16]{};
+    for (int r = 0; r < 3; ++r) {
+        const float* row = ref_mat + (r * 4);
+        const float len2 = row[0] * row[0] + row[1] * row[1] + row[2] * row[2];
+        if (len2 < 1e-8f || !std::isfinite(len2))
+            return false;
+        const float inv_len2 = 1.0f / len2;
+        inv_ref[0 * 4 + r] = row[0] * inv_len2;
+        inv_ref[1 * 4 + r] = row[1] * inv_len2;
+        inv_ref[2 * 4 + r] = row[2] * inv_len2;
+    }
+    const float* t = ref_mat + 12;
+    for (int c = 0; c < 3; ++c) {
+        inv_ref[12 + c] = -(t[0] * inv_ref[0 * 4 + c] +
+                            t[1] * inv_ref[1 * 4 + c] +
+                            t[2] * inv_ref[2 * 4 + c]);
+    }
+    inv_ref[15] = 1.0f;
+
+    return apply_local_rigid_delta(target_mat, inv_ref, out_delta);
+}
+
+bool apply_local_rigid_delta(const float* delta_mat, const float* ref_mat,
+                             float* out_mat) noexcept
+{
+    if (delta_mat == nullptr || ref_mat == nullptr || out_mat == nullptr)
+        return false;
+
+    float tmp[16]{};
+    for (int r = 0; r < 4; ++r) {
+        for (int c = 0; c < 4; ++c) {
+            float sum = 0.0f;
+            for (int k = 0; k < 4; ++k) {
+                sum += delta_mat[r * 4 + k] * ref_mat[k * 4 + c];
+            }
+            if (!std::isfinite(sum))
+                return false;
+            tmp[r * 4 + c] = sum;
+        }
+    }
+    tmp[3] = 0.0f;
+    tmp[7] = 0.0f;
+    tmp[11] = 0.0f;
+    tmp[15] = 1.0f;
+    std::memcpy(out_mat, tmp, sizeof(tmp));
     return true;
 }
 
