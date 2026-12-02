@@ -256,10 +256,12 @@ std::uintptr_t         g_model_mesh_draw_resume = 0;
 //   0x7A = Sub weapon bone (wep1: e.g. Hume F bone 96, Hume M 20, Elvaan M 94, Elvaan F 48, Taru 67, Mithra 107, Galka 97)
 //   0x7F = Left-hand attachment locator (diagnostic reference)
 constexpr std::int32_t kSk2TagSpineBone      = 0x01;
+constexpr std::int32_t kSk2TagNeckBone       = 0x07;
 constexpr std::int32_t kSk2TagMainWeaponBone = 0x72;
 constexpr std::int32_t kSk2TagSubWeaponBone  = 0x7A;
+constexpr std::int32_t kSk2TagRightHandBone  = 0x7E;
 constexpr std::int32_t kSk2TagLeftHandBone   = 0x7F;
-constexpr float        kHolsteredBackDepthSep = 0.040f; // 4.0 cm separation along +Back so crossed shafts never Z-fight
+constexpr float        kHolsteredBackDepthSep = 0.036f; // 3.6 cm separation along +Back so crossed shafts never Z-fight
 
 struct SubOffhandMeshEntry {
     void* actor = nullptr;
@@ -1435,6 +1437,9 @@ void safe_mark_sub_weapon_bone_active(void* model_part) noexcept
         const std::uint32_t idx_spine = g_orig_lookup_bone_index(model_part, nullptr, kSk2TagSpineBone) & 0xFFu;
         if (idx_spine > 0u && idx_spine < 256u)
             active_bones[idx_spine] = 0x80u;
+        const std::uint32_t idx_neck = g_orig_lookup_bone_index(model_part, nullptr, kSk2TagNeckBone) & 0xFFu;
+        if (idx_neck > 0u && idx_neck < 256u)
+            active_bones[idx_neck] = 0x80u;
     } __except (EXCEPTION_EXECUTE_HANDLER) {
     }
 }
@@ -1714,11 +1719,20 @@ void soul_pre_mesh_draw_swap_impl(void* model_part, void* mesh) noexcept
 
     if (!is_engaged && idx_spine > 0u && idx_spine < 256u) {
         const float* spine_mat = matrices + (static_cast<std::size_t>(idx_spine) * 16u);
+        const std::uint32_t idx_neck  = g_orig_lookup_bone_index(model_part, nullptr, kSk2TagNeckBone) & 0xFFu;
+        const std::uint32_t idx_rhand = g_orig_lookup_bone_index(model_part, nullptr, kSk2TagRightHandBone) & 0xFFu;
+        const std::uint32_t idx_lhand = g_orig_lookup_bone_index(model_part, nullptr, kSk2TagLeftHandBone) & 0xFFu;
+        if (active_bones != nullptr && idx_neck > 0u && idx_neck < 256u && (active_bones[idx_neck] & 0x80u) == 0u)
+            active_bones[idx_neck] = 0x80u;
+        const float* neck_t  = (idx_neck  > 0u && idx_neck  < 256u) ? (matrices + (static_cast<std::size_t>(idx_neck)  * 16u) + 12u) : nullptr;
+        const float* rhand_t = (idx_rhand > 0u && idx_rhand < 256u) ? (matrices + (static_cast<std::size_t>(idx_rhand) * 16u) + 12u) : nullptr;
+        const float* lhand_t = (idx_lhand > 0u && idx_lhand < 256u) ? (matrices + (static_cast<std::size_t>(idx_lhand) * 16u) + 12u) : nullptr;
         float crossed_mats[kMaxSavedWeaponBones][16]{};
         bool all_ok = true;
         for (std::size_t i = 0; i < target_count; ++i) {
             const float* src_mat = matrices + (static_cast<std::size_t>(target_bones[i]) * 16u);
-            if (!compute_crossed_back_weapon_matrix(src_mat, spine_mat, kHolsteredBackDepthSep, crossed_mats[i])) {
+            if (!compute_crossed_back_weapon_matrix(src_mat, spine_mat, neck_t, rhand_t, lhand_t,
+                                                    kHolsteredBackDepthSep, crossed_mats[i])) {
                 all_ok = false;
                 break;
             }
