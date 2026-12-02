@@ -307,6 +307,16 @@ jobs:
           $provenancePath = Join-Path $stage "build-provenance.json"
           $provenance | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $provenancePath -Encoding utf8
 
+          # The CLI refusal smoke test may create a runtime log inside the package.
+          $smokeLog = Join-Path $stage "logs/vanacore.log"
+          if (Test-Path -LiteralPath $smokeLog -PathType Leaf) {
+            Remove-Item -LiteralPath $smokeLog
+          }
+          $privateFiles = Get-ChildItem -LiteralPath $stage -Force -Recurse -File | Where-Object {
+            $_.Extension -in '.log', '.pdb', '.dmp', '.pfx', '.key', '.sqlite' -or $_.Name -eq '.env'
+          }
+          if ($privateFiles) { throw "Unapproved files in staged native client" }
+
           # 3. Deterministic SHA256SUMS.txt covering every file in the runnable package
           $files = Get-ChildItem -LiteralPath $stage -Recurse -File | Sort-Object FullName
           $lines = New-Object System.Collections.Generic.List[string]
