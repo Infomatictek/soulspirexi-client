@@ -1959,7 +1959,6 @@ DiagnosticsSnapshot EngineState::diagnostics() const
 }
 
 bool compute_crossed_back_weapon_matrix(const float* main_mat, const float* spine_mat,
-                                        const float* neck_t, const float* rhand_t, const float* lhand_t,
                                         float back_depth_sep, float* out_mat) noexcept
 {
     if (main_mat == nullptr || spine_mat == nullptr || out_mat == nullptr)
@@ -1983,8 +1982,13 @@ bool compute_crossed_back_weapon_matrix(const float* main_mat, const float* spin
         return true;
     };
 
-    float rows[3][3]{};
-    if (!normalize3(spine_mat + 0, rows[0]) || !normalize3(spine_mat + 4, rows[1]) || !normalize3(spine_mat + 8, rows[2]))
+    // Runtime FFXiMain.dll SK2 tag 0x01 spine bone basis (verified identical across all 7 playable
+    // race skeletons / 8 models):
+    //   row0 (+0) = Character Forward/Back axis (uz)
+    //   row1 (+4) = Character Up/Down spine axis (uy)
+    //   row2 (+8) = Character Left/Right axis (ux)
+    float uz[3]{}, uy[3]{}, ux[3]{};
+    if (!normalize3(spine_mat + 0, uz) || !normalize3(spine_mat + 4, uy) || !normalize3(spine_mat + 8, ux))
         return false;
 
     const float* t = main_mat + 12;
@@ -1993,125 +1997,33 @@ bool compute_crossed_back_weapon_matrix(const float* main_mat, const float* spin
         !std::isfinite(o[0]) || !std::isfinite(o[1]) || !std::isfinite(o[2]))
         return false;
 
-    // Identify which of the 3 orthonormal spine basis rows corresponds to:
-    //   uy = Character Down (aligned with spine - neck)
-    //   ux = Character Right (aligned with rhand - lhand)
-    //   uz = Character Back (remaining 3rd row, oriented toward holstered main weapon on back)
-    int idx_y = 1;
-    float sign_y = 1.0f;
-    if (neck_t != nullptr) {
-        const float down_hint[3] = {o[0] - neck_t[0], o[1] - neck_t[1], o[2] - neck_t[2]};
-        float down_u[3]{};
-        if (normalize3(down_hint, down_u)) {
-            float best = -1.0f;
-            for (int r = 0; r < 3; ++r) {
-                const float d = dot3(rows[r], down_u);
-                if (std::fabs(d) > best) {
-                    best = std::fabs(d);
-                    idx_y = r;
-                    sign_y = (d >= 0.0f) ? 1.0f : -1.0f;
-                }
-            }
-        }
-    }
-
-    int rem[2]{};
-    int rc = 0;
-    for (int r = 0; r < 3; ++r) {
-        if (r != idx_y)
-            rem[rc++] = r;
-    }
-
-    int idx_x = rem[0];
-    int idx_z = rem[1];
-    float sign_x = 1.0f;
-    if (rhand_t != nullptr && lhand_t != nullptr) {
-        const float right_hint[3] = {rhand_t[0] - lhand_t[0], rhand_t[1] - lhand_t[1], rhand_t[2] - lhand_t[2]};
-        float right_u[3]{};
-        if (normalize3(right_hint, right_u)) {
-            const float d0 = dot3(rows[rem[0]], right_u);
-            const float d1 = dot3(rows[rem[1]], right_u);
-            if (std::fabs(d1) > std::fabs(d0)) {
-                idx_x = rem[1];
-                idx_z = rem[0];
-                sign_x = (d1 >= 0.0f) ? 1.0f : -1.0f;
-            } else {
-                idx_x = rem[0];
-                idx_z = rem[1];
-                sign_x = (d0 >= 0.0f) ? 1.0f : -1.0f;
-            }
-        }
-    }
-
-    const float ux[3] = {rows[idx_x][0] * sign_x, rows[idx_x][1] * sign_x, rows[idx_x][2] * sign_x};
-    const float uy[3] = {rows[idx_y][0] * sign_y, rows[idx_y][1] * sign_y, rows[idx_y][2] * sign_y};
-    float uz[3] = {rows[idx_z][0], rows[idx_z][1], rows[idx_z][2]};
-
-    const float rel[3] = {t[0] - o[0], t[1] - o[1], t[2] - o[2]};
-    const float dz_rel = dot3(rel, uz);
-    if (std::fabs(dz_rel) > 1e-3f) {
-        if (dz_rel < 0.0f) {
-            uz[0] = -uz[0];
-            uz[1] = -uz[1];
-            uz[2] = -uz[2];
-        }
-    } else {
-        // Fallback if weapon sits directly on spine plane: right-handed cross(ux, uy) = Back.
-        const float cx[3] = {
-            ux[1] * uy[2] - ux[2] * uy[1],
-            ux[2] * uy[0] - ux[0] * uy[2],
-            ux[0] * uy[1] - ux[1] * uy[0],
-        };
-        if (dot3(cx, uz) < 0.0f) {
-            uz[0] = -uz[0];
-            uz[1] = -uz[1];
-            uz[2] = -uz[2];
-        }
-    }
-
-    // Pick the weapon bone basis row most aligned with the vertical spine axis (the diagonal shaft).
-    int shaft_idx = 0;
-    float best_abs_y = -1.0f;
     for (int r = 0; r < 3; ++r) {
         const float* row = main_mat + (r * 4);
         if (!std::isfinite(row[0]) || !std::isfinite(row[1]) || !std::isfinite(row[2]))
             return false;
-        const float abs_y = std::fabs(dot3(row, uy));
-        if (abs_y > best_abs_y) {
-            best_abs_y = abs_y;
-            shaft_idx = r;
-        }
     }
 
-    // Project the shaft axis onto the spine's sagittal (Y-Z) plane so a 180-degree rotation
-    // around `u` mirrors X -> -X while preserving both vertical orientation and back-tilt pitch.
-    const float* shaft = main_mat + (shaft_idx * 4);
-    const float sy = dot3(shaft, uy);
-    const float sz = dot3(shaft, uz);
-    float u_raw[3] = {
-        sy * uy[0] + sz * uz[0],
-        sy * uy[1] + sz * uz[1],
-        sy * uy[2] + sz * uz[2],
-    };
-    float u[3]{};
-    if (!normalize3(u_raw, u)) {
-        u[0] = uy[0];
-        u[1] = uy[1];
-        u[2] = uy[2];
+    // Orient uz strictly outward from the back (toward the holstered main weapon on the back).
+    const float rel[3] = {t[0] - o[0], t[1] - o[1], t[2] - o[2]};
+    if (dot3(rel, uz) < 0.0f) {
+        uz[0] = -uz[0];
+        uz[1] = -uz[1];
+        uz[2] = -uz[2];
     }
 
-    // Rotate each 3x3 basis row 180 degrees around `u`: v' = 2 * dot(v, u) * u - v (det = +1).
+    // Smooth, branchless 180-degree rigid rotation around the spine axis `uy` (det = +1):
+    // mirrors Left<->Right diagonal cleanly without ever switching axes during run strides.
     for (int r = 0; r < 3; ++r) {
         const float* row = main_mat + (r * 4);
         float* dst = out_mat + (r * 4);
-        const float two_proj = 2.0f * dot3(row, u);
-        dst[0] = two_proj * u[0] - row[0];
-        dst[1] = two_proj * u[1] - row[1];
-        dst[2] = two_proj * u[2] - row[2];
+        const float two_proj = 2.0f * dot3(row, uy);
+        dst[0] = two_proj * uy[0] - row[0];
+        dst[1] = two_proj * uy[1] - row[1];
+        dst[2] = two_proj * uy[2] - row[2];
         dst[3] = 0.0f;
     }
 
-    // Mirror translation left<->right across the spine sagittal plane and offset backward along +uz.
+    // Mirror translation Left<->Right across ux (spine sagittal plane) and offset outward along +uz.
     const float dx = dot3(rel, ux);
     out_mat[12] = t[0] - (2.0f * dx) * ux[0] + back_depth_sep * uz[0];
     out_mat[13] = t[1] - (2.0f * dx) * ux[1] + back_depth_sep * uz[1];

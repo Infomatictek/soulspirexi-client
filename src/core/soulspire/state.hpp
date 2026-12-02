@@ -276,13 +276,12 @@ std::string sanitize_ascii(std::string_view src, std::size_t max_len);
 std::string compact_action_row_name(std::string_view full, std::size_t max_chars);
 std::string format_action_description(std::string_view full, std::size_t max_chars);
 
-// Computes a proper rigid-body (det = +1) crossed-back holstered sub-weapon 4x4 row-major
-// D3D8 matrix by identifying the exact Character Right / Down / Back basis rows of `spine_mat`
-// (SK2 tag 0x01) using `neck_t` (0x07), `rhand_t` (0x7E), and `lhand_t` (0x7F) (handling any
-// SK2/runtime row permutation), rotating `main_mat` 180 deg around its sagittal-plane shaft
-// projection, mirroring X across the spine centerline, and offsetting along +Back by `back_depth_sep`.
+// Computes a continuous, proper rigid-body (det = +1) crossed-back holstered sub-weapon 4x4
+// row-major D3D8 matrix in `spine_mat` (SK2 tag 0x01; verified across all 7 playable race
+// skeletons: row0=Forward/Back, row1=Up/Down spine axis, row2=Left/Right) by rotating
+// `main_mat` 180 deg around the spine axis (row1), mirroring translation Left<->Right across
+// row2, and offsetting outward along Back (row0 oriented toward the holstered main weapon).
 bool compute_crossed_back_weapon_matrix(const float* main_mat, const float* spine_mat,
-                                        const float* neck_t, const float* rhand_t, const float* lhand_t,
                                         float back_depth_sep, float* out_mat) noexcept;
 
 class EngineState {
