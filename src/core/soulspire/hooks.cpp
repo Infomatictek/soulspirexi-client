@@ -5,6 +5,7 @@
 #include <windows.h>
 
 #include <atomic>
+#include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -260,12 +261,25 @@ constexpr std::int32_t kSk2TagSpineBone      = 0x01;
 constexpr std::int32_t kSk2TagMainWeaponBone = 0x72;
 constexpr std::int32_t kSk2TagSubWeaponBone  = 0x7A;
 constexpr std::int32_t kSk2TagLeftHandBone   = 0x7F;
-constexpr float        kHolsteredBackDepthSep = 0.036f; // 3.6 cm separation along +Back so crossed shafts never Z-fight
+constexpr float        kHolsteredBackDepthSep = 0.038f; // 3.8 cm uniform parallel separation along Back normal
+
+constexpr std::size_t kMaxSavedWeaponBones = 8u;
+struct HolsteredCrossCache {
+    bool          has_x = false;
+    bool          locked = false;
+    std::uint8_t  settle_frames = 0;
+    std::size_t   bone_count = 0;
+    std::uint32_t bones[kMaxSavedWeaponBones]{};
+    float         x_cross[kMaxSavedWeaponBones][16]{}; // M_sub = x_cross * M_main
+    float         last_rel_b0[3]{};
+    float         last_shaft_b0[3]{};
+};
 
 struct SubOffhandMeshEntry {
-    void* actor = nullptr;
-    void* model_part = nullptr;
-    void* mesh = nullptr;
+    void*               actor = nullptr;
+    void*               model_part = nullptr;
+    void*               mesh = nullptr;
+    HolsteredCrossCache holstered_cache{};
 };
 constexpr std::size_t kMaxSubOffhandMeshes = 64u;
 std::mutex g_sub_offhand_mesh_mutex;
@@ -279,7 +293,6 @@ float g_berserker_sub_holstered_last_t[3]{};
 thread_local bool  g_tls_sub_offhand_attach_active = false;
 thread_local void* g_tls_sub_offhand_attach_actor = nullptr;
 
-constexpr std::size_t kMaxSavedWeaponBones = 8u;
 struct SavedBoneMatrixEntry {
     float* target = nullptr;
     float  saved[16]{};
@@ -1389,6 +1402,126 @@ void clear_all_sub_offhand_meshes() noexcept
     g_sub_offhand_mesh_count.store(0u, std::memory_order_release);
 }
 
+void invalidate_sub_offhand_holstered_cache_for_actor(void* actor) noexcept
+{
+    if (actor == nullptr)
+        return;
+    if (g_sub_offhand_mesh_count.load(std::memory_order_acquire) == 0u)
+        return;
+    std::lock_guard lock(g_sub_offhand_mesh_mutex);
+    for (auto& e : g_sub_offhand_meshes) {
+        if (e.actor == actor)
+            e.holstered_cache = {};
+    }
+}
+
+void note_sub_offhand_engaged(void* model_part, void* mesh) noexcept
+{
+    if (model_part == nullptr || mesh == nullptr)
+        return;
+    if (g_sub_offhand_mesh_count.load(std::memory_order_acquire) == 0u)
+        return;
+    std::lock_guard lock(g_sub_offhand_mesh_mutex);
+    for (auto& e : g_sub_offhand_meshes) {
+        if (e.model_part == model_part && e.mesh == mesh) {
+            e.holstered_cache.settle_frames = 0u;
+            return;
+        }
+    }
+}
+
+bool load_sub_offhand_holstered_cache(void* model_part, void* mesh, HolsteredCrossCache& out_cache) noexcept
+{
+    if (model_part == nullptr || mesh == nullptr)
+        return false;
+    std::lock_guard lock(g_sub_offhand_mesh_mutex);
+    for (const auto& e : g_sub_offhand_meshes) {
+        if (e.model_part == model_part && e.mesh == mesh) {
+            out_cache = e.holstered_cache;
+            return true;
+        }
+    }
+    return false;
+}
+
+void store_sub_offhand_holstered_cache(void* model_part, void* mesh, const HolsteredCrossCache& cache) noexcept
+{
+    if (model_part == nullptr || mesh == nullptr)
+        return;
+    std::lock_guard lock(g_sub_offhand_mesh_mutex);
+    for (auto& e : g_sub_offhand_meshes) {
+        if (e.model_part == model_part && e.mesh == mesh) {
+            e.holstered_cache = cache;
+            return;
+        }
+    }
+}
+
+bool compute_weapon_pose_in_basis(const float* src_mat, const float* basis_mat, const float* origin_t,
+                                  float out_rel[3], float out_shaft[3]) noexcept
+{
+    if (src_mat == nullptr || basis_mat == nullptr || origin_t == nullptr)
+        return false;
+    auto dot3 = [](const float a[3], const float b[3]) noexcept -> float {
+        return a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+    };
+    auto norm3 = [](const float in[3], float out[3]) noexcept -> bool {
+        if (!std::isfinite(in[0]) || !std::isfinite(in[1]) || !std::isfinite(in[2]))
+            return false;
+        const float l2 = in[0] * in[0] + in[1] * in[1] + in[2] * in[2];
+        if (l2 < 1e-8f || !std::isfinite(l2))
+            return false;
+        const float inv = 1.0f / std::sqrt(l2);
+        out[0] = in[0] * inv;
+        out[1] = in[1] * inv;
+        out[2] = in[2] * inv;
+        return true;
+    };
+    float ux[3]{}, uy[3]{}, uz_raw[3]{}, uz[3]{};
+    if (!norm3(basis_mat + 0, ux) || !norm3(basis_mat + 4, uy))
+        return false;
+    uz_raw[0] = ux[1] * uy[2] - ux[2] * uy[1];
+    uz_raw[1] = ux[2] * uy[0] - ux[0] * uy[2];
+    uz_raw[2] = ux[0] * uy[1] - ux[1] * uy[0];
+    if (!norm3(uz_raw, uz))
+        return false;
+
+    const float* t = src_mat + 12;
+    if (!std::isfinite(t[0]) || !std::isfinite(t[1]) || !std::isfinite(t[2]) ||
+        !std::isfinite(origin_t[0]) || !std::isfinite(origin_t[1]) || !std::isfinite(origin_t[2]))
+        return false;
+    const float rel[3] = {t[0] - origin_t[0], t[1] - origin_t[1], t[2] - origin_t[2]};
+    out_rel[0] = dot3(rel, ux);
+    out_rel[1] = dot3(rel, uy);
+    out_rel[2] = dot3(rel, uz);
+
+    int shaft_idx = 0;
+    float best_y = -1.0f;
+    for (int r = 0; r < 3; ++r) {
+        const float* row = src_mat + (r * 4);
+        if (!std::isfinite(row[0]) || !std::isfinite(row[1]) || !std::isfinite(row[2]))
+            return false;
+        const float ay = std::fabs(dot3(row, uy));
+        if (ay > best_y) {
+            best_y = ay;
+            shaft_idx = r;
+        }
+    }
+    const float* sr = src_mat + (shaft_idx * 4);
+    float s[3]{};
+    if (!norm3(sr, s))
+        return false;
+    if (dot3(s, uy) < 0.0f) {
+        s[0] = -s[0];
+        s[1] = -s[1];
+        s[2] = -s[2];
+    }
+    out_shaft[0] = dot3(s, ux);
+    out_shaft[1] = dot3(s, uy);
+    out_shaft[2] = dot3(s, uz);
+    return true;
+}
+
 bool has_registered_sub_offhand_mesh_for_model_part(void* model_part) noexcept
 {
     if (model_part == nullptr)
@@ -1595,6 +1728,11 @@ void __fastcall hook_attach_equip_model(
             return;
         }
 
+        // Main weapon model swap changes holstered weapon stance/orientation; recalibrate cached X delta.
+        if (slot == 6u) {
+            invalidate_sub_offhand_holstered_cache_for_actor(actor);
+        }
+
         // Berserker Dual-2H Sub-slot offhand weapon bone (0x7A) attachment registration.
         if (slot == 7u) {
             clear_sub_offhand_meshes_for_actor(actor);
@@ -1717,19 +1855,113 @@ void soul_pre_mesh_draw_swap_impl(void* model_part, void* mesh) noexcept
     const bool have_status = safe_read_actor_status(static_cast<const std::uint8_t*>(actor), actor_status);
     const bool is_engaged = !have_status || (actor_status == 1u);
 
+    if (is_engaged) {
+        note_sub_offhand_engaged(model_part, mesh);
+    }
+
     if (!is_engaged && idx_spine > 0u && idx_spine < 256u) {
         const float* root_mat = matrices;
         const float* spine_mat = matrices + (static_cast<std::size_t>(idx_spine) * 16u);
+        const float* basis_mat = root_mat;
+        float rel_b0[3]{}, shaft_b0[3]{};
+        bool have_pose = compute_weapon_pose_in_basis(first_src_mat, root_mat, spine_mat + 12u, rel_b0, shaft_b0);
+        if (!have_pose) {
+            basis_mat = spine_mat;
+            have_pose = compute_weapon_pose_in_basis(first_src_mat, spine_mat, spine_mat + 12u, rel_b0, shaft_b0);
+        }
+
+        HolsteredCrossCache cache{};
+        const bool have_cache_entry = load_sub_offhand_holstered_cache(model_part, mesh, cache);
+        bool cache_dirty = false;
+        if (have_cache_entry) {
+            bool bones_match = (cache.bone_count == target_count);
+            for (std::size_t i = 0; bones_match && i < target_count; ++i) {
+                if (cache.bones[i] != target_bones[i])
+                    bones_match = false;
+            }
+            if (!bones_match) {
+                cache = {};
+                cache.bone_count = target_count;
+                for (std::size_t i = 0; i < target_count; ++i)
+                    cache.bones[i] = target_bones[i];
+                cache_dirty = true;
+            }
+
+            if (!cache.locked && have_pose) {
+                const bool on_back = (rel_b0[2] > 0.03f && std::fabs(shaft_b0[1]) > 0.55f);
+                if (on_back) {
+                    float inst_x[kMaxSavedWeaponBones][16]{};
+                    bool inst_ok = true;
+                    for (std::size_t i = 0; i < target_count; ++i) {
+                        const float* src_mat = matrices + (static_cast<std::size_t>(target_bones[i]) * 16u);
+                        float inst_sub[16]{};
+                        if (!compute_crossed_back_weapon_matrix(src_mat, basis_mat, spine_mat + 12u,
+                                                                kHolsteredBackDepthSep, inst_sub) ||
+                            !compute_local_rigid_delta(inst_sub, src_mat, inst_x[i])) {
+                            inst_ok = false;
+                            break;
+                        }
+                    }
+                    if (inst_ok) {
+                        if (!cache.has_x) {
+                            for (std::size_t i = 0; i < target_count; ++i)
+                                std::memcpy(cache.x_cross[i], inst_x[i], sizeof(inst_x[i]));
+                            cache.has_x = true;
+                            cache.settle_frames = 1u;
+                        } else {
+                            const float dr0 = rel_b0[0] - cache.last_rel_b0[0];
+                            const float dr1 = rel_b0[1] - cache.last_rel_b0[1];
+                            const float dr2 = rel_b0[2] - cache.last_rel_b0[2];
+                            const float ds0 = shaft_b0[0] - cache.last_shaft_b0[0];
+                            const float ds1 = shaft_b0[1] - cache.last_shaft_b0[1];
+                            const float ds2 = shaft_b0[2] - cache.last_shaft_b0[2];
+                            const float drel2 = dr0 * dr0 + dr1 * dr1 + dr2 * dr2;
+                            const float dshaft2 = ds0 * ds0 + ds1 * ds1 + ds2 * ds2;
+                            if (drel2 < (0.008f * 0.008f) && dshaft2 < (0.03f * 0.03f)) {
+                                if (cache.settle_frames < 255u)
+                                    ++cache.settle_frames;
+                                if (cache.settle_frames >= 6u) {
+                                    for (std::size_t i = 0; i < target_count; ++i)
+                                        std::memcpy(cache.x_cross[i], inst_x[i], sizeof(inst_x[i]));
+                                    cache.locked = true;
+                                }
+                            } else {
+                                cache.settle_frames = 0u;
+                            }
+                        }
+                        std::memcpy(cache.last_rel_b0, rel_b0, sizeof(rel_b0));
+                        std::memcpy(cache.last_shaft_b0, shaft_b0, sizeof(shaft_b0));
+                        cache_dirty = true;
+                    }
+                } else {
+                    if (cache.settle_frames != 0u) {
+                        cache.settle_frames = 0u;
+                        cache_dirty = true;
+                    }
+                }
+            }
+            if (cache_dirty)
+                store_sub_offhand_holstered_cache(model_part, mesh, cache);
+        }
+
         float crossed_mats[kMaxSavedWeaponBones][16]{};
         bool all_ok = true;
-        for (std::size_t i = 0; i < target_count; ++i) {
-            const float* src_mat = matrices + (static_cast<std::size_t>(target_bones[i]) * 16u);
-            if (!compute_crossed_back_weapon_matrix(src_mat, root_mat, spine_mat + 12u,
-                                                    kHolsteredBackDepthSep, crossed_mats[i]) &&
-                !compute_crossed_back_weapon_matrix(src_mat, spine_mat, spine_mat + 12u,
-                                                    kHolsteredBackDepthSep, crossed_mats[i])) {
-                all_ok = false;
-                break;
+        if (have_cache_entry && cache.has_x) {
+            for (std::size_t i = 0; i < target_count; ++i) {
+                const float* src_mat = matrices + (static_cast<std::size_t>(target_bones[i]) * 16u);
+                if (!apply_local_rigid_delta(cache.x_cross[i], src_mat, crossed_mats[i])) {
+                    all_ok = false;
+                    break;
+                }
+            }
+        } else {
+            for (std::size_t i = 0; i < target_count; ++i) {
+                const float* src_mat = matrices + (static_cast<std::size_t>(target_bones[i]) * 16u);
+                if (!compute_crossed_back_weapon_matrix(src_mat, basis_mat, spine_mat + 12u,
+                                                        kHolsteredBackDepthSep, crossed_mats[i])) {
+                    all_ok = false;
+                    break;
+                }
             }
         }
         if (all_ok) {
@@ -1746,17 +1978,15 @@ void soul_pre_mesh_draw_swap_impl(void* model_part, void* mesh) noexcept
                         g_berserker_sub_holstered_last_t[1] = first_src_mat[13];
                         g_berserker_sub_holstered_last_t[2] = first_src_mat[14];
                         log::write(
-                            L"Soulspire: Berserker sub-weapon holstered X #%u (status=%u mesh_bones=[%u,%u] num=%u spine=0x01=%u, "
-                            L"src_t=(%.3f,%.3f,%.3f), out_t=(%.3f,%.3f,%.3f), spine_t=(%.3f,%.3f,%.3f), "
-                            L"root_r0=(%.2f,%.2f,%.2f), root_r2=(%.2f,%.2f,%.2f))",
+                            L"Soulspire: Berserker sub-weapon holstered X #%u (status=%u locked=%u cached=%u mesh_bones=[%u,%u] spine=0x01=%u, "
+                            L"src_t=(%.3f,%.3f,%.3f), out_t=(%.3f,%.3f,%.3f), spine_t=(%.3f,%.3f,%.3f))",
                             next_log, actor_status,
+                            cache.locked ? 1u : 0u, cache.has_x ? 1u : 0u,
                             target_bones[0], target_count > 1u ? target_bones[1] : 0u,
-                            static_cast<unsigned>(os2_num_bones), idx_spine,
+                            idx_spine,
                             first_src_mat[12], first_src_mat[13], first_src_mat[14],
                             crossed_mats[0][12], crossed_mats[0][13], crossed_mats[0][14],
-                            spine_mat[12], spine_mat[13], spine_mat[14],
-                            root_mat[0], root_mat[1], root_mat[2],
-                            root_mat[8], root_mat[9], root_mat[10]);
+                            spine_mat[12], spine_mat[13], spine_mat[14]);
                     }
                 }
             }

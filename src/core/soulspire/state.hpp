@@ -276,17 +276,28 @@ std::string sanitize_ascii(std::string_view src, std::size_t max_len);
 std::string compact_action_row_name(std::string_view full, std::size_t max_chars);
 std::string format_action_description(std::string_view full, std::size_t max_chars);
 
-// Computes a continuous, proper rigid-body (det = +1) crossed-back holstered sub-weapon 4x4
-// row-major D3D8 matrix using a non-swiveling character basis `basis_mat` (root bone b0;
-// verified across all 7 playable race skeletons: row0=+Right, row1=+Down, row2=+Back) and
-// torso centerline `origin_t` (SK2 tag 0x01 spine translation, or `basis_mat + 12` if null).
-// Projects the weapon's shaft row onto the sagittal (Down-Back) plane and rotates 180 deg
-// around it (det = +1), mirroring Left<->Right while preserving both vertical orientation
-// and forward/back lean, then mirrors translation Left<->Right across row0 and offsets
-// outward along Back (row2 oriented toward the holstered main weapon).
+// Computes a proper rigid-body (det = +1) crossed-back holstered sub-weapon 4x4 row-major
+// D3D8 matrix using a non-swiveling character basis `basis_mat` (root bone b0; verified across
+// all 7 playable race skeletons: row0=+Right, row1=+Down, row2=+Back) and torso centerline
+// `origin_t` (SK2 tag 0x01 spine translation, or `basis_mat + 12` if null).
+// Rotates all 3 weapon basis rows in-plane around the character's Back normal `k = ux x uy`
+// by `clamp(2 * atan2(sx, sy), -70 deg, +70 deg)` — mirroring the diagonal Left<->Right into
+// a symmetric X while leaving the Back-depth component of ALL 3 basis rows unchanged (preventing
+// side-view V-flare and forward head-clipping across Great Axes, Great Swords, and other 2H models) —
+// then mirrors translation Left<->Right across row0 and offsets outward along Back.
 bool compute_crossed_back_weapon_matrix(const float* main_mat, const float* basis_mat,
                                         const float* origin_t, float back_depth_sep,
                                         float* out_mat) noexcept;
+
+// Computes the constant local-space rigid delta `out_delta = target_mat * inv(ref_mat)` (4x4
+// row-major D3D matrices) so `apply_local_rigid_delta(out_delta, ref_mat_frame, out_mat)` keeps
+// the holstered sub weapon rigidly bolted to the main weapon during walk/run sway and twist.
+bool compute_local_rigid_delta(const float* target_mat, const float* ref_mat,
+                               float* out_delta) noexcept;
+
+// Applies a cached local-space rigid delta: `out_mat = delta_mat * ref_mat` (4x4 row-major).
+bool apply_local_rigid_delta(const float* delta_mat, const float* ref_mat,
+                             float* out_mat) noexcept;
 
 class EngineState {
 public:
