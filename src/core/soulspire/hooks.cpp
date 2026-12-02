@@ -243,14 +243,17 @@ void**                 g_res_mgr_slot = nullptr;
 ResolveResourceFn      g_orig_resolve_resource = nullptr;
 std::uintptr_t         g_model_mesh_draw_resume = 0;
 
-// Verified FFXI SK2 weapon bone tags (consistent across all 7 playable race skeletons / 8 models):
+// Verified FFXI SK2 weapon & spine bone tags (consistent across all 7 playable race skeletons / 8 models):
+//   0x01 = Upper torso/spine bone (row0=Right, row1=Down, row2=Back) for holstered crossed-back X mirroring
 //   0x72 = 1H Main weapon bone (wep0); 2H weapons can reference another bone in os2_res->boneTable,
 //          so we read the exact bone index(es) directly from os2_res->boneTable at draw time.
 //   0x7A = Sub weapon bone (wep1: e.g. Hume F bone 96, Hume M 20, Elvaan M 94, Elvaan F 48, Taru 67, Mithra 107, Galka 97)
 //   0x7F = Left-hand attachment locator (diagnostic reference)
+constexpr std::int32_t kSk2TagSpineBone      = 0x01;
 constexpr std::int32_t kSk2TagMainWeaponBone = 0x72;
 constexpr std::int32_t kSk2TagSubWeaponBone  = 0x7A;
 constexpr std::int32_t kSk2TagLeftHandBone   = 0x7F;
+constexpr float        kHolsteredBackDepthSep = 0.040f; // 4.0 cm separation along +Back so crossed shafts never Z-fight
 
 struct SubOffhandMeshEntry {
     void* actor = nullptr;
@@ -263,6 +266,8 @@ SubOffhandMeshEntry g_sub_offhand_meshes[kMaxSubOffhandMeshes]{};
 std::atomic<std::uint32_t> g_sub_offhand_mesh_count{0};
 std::atomic<std::uint32_t> g_berserker_sub_swap_log_count{0};
 float g_berserker_sub_swap_last_t[3]{};
+std::atomic<std::uint32_t> g_berserker_sub_holstered_log_count{0};
+float g_berserker_sub_holstered_last_t[3]{};
 
 thread_local bool  g_tls_sub_offhand_attach_active = false;
 thread_local void* g_tls_sub_offhand_attach_actor = nullptr;
@@ -1353,18 +1358,39 @@ bool has_registered_sub_offhand_mesh_for_model_part(void* model_part) noexcept
     return false;
 }
 
+bool safe_read_actor_status(const std::uint8_t* actor, std::uint32_t& out_status) noexcept
+{
+    out_status = 0;
+    if (actor == nullptr)
+        return false;
+    __try {
+        const std::uint8_t* ent = nullptr;
+        std::memcpy(&ent, actor + 0x70, sizeof(ent));
+        if (ent == nullptr)
+            return false;
+        std::memcpy(&out_status, ent + 0x170, sizeof(out_status));
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        out_status = 0;
+        return false;
+    }
+}
+
 void safe_mark_sub_weapon_bone_active(void* model_part) noexcept
 {
     if (model_part == nullptr || g_orig_lookup_bone_index == nullptr)
         return;
     __try {
-        const std::uint32_t idx_sub = g_orig_lookup_bone_index(model_part, nullptr, kSk2TagSubWeaponBone) & 0xFFu;
-        if (idx_sub == 0u || idx_sub >= 256u)
-            return;
         std::uint8_t* active_bones = nullptr;
         std::memcpy(&active_bones, reinterpret_cast<const std::uint8_t*>(model_part) + 0x1Cu, sizeof(active_bones));
-        if (active_bones != nullptr)
+        if (active_bones == nullptr)
+            return;
+        const std::uint32_t idx_sub = g_orig_lookup_bone_index(model_part, nullptr, kSk2TagSubWeaponBone) & 0xFFu;
+        if (idx_sub > 0u && idx_sub < 256u)
             active_bones[idx_sub] = 0x80u;
+        const std::uint32_t idx_spine = g_orig_lookup_bone_index(model_part, nullptr, kSk2TagSpineBone) & 0xFFu;
+        if (idx_spine > 0u && idx_spine < 256u)
+            active_bones[idx_spine] = 0x80u;
     } __except (EXCEPTION_EXECUTE_HANDLER) {
     }
 }
@@ -1412,16 +1438,19 @@ void register_sub_offhand_mesh(void* actor, void* model_part, void* mesh) noexce
     g_sub_offhand_mesh_count.store(count, std::memory_order_release);
 }
 
-bool is_registered_sub_offhand_mesh(void* model_part, void* mesh) noexcept
+bool find_registered_sub_offhand_actor(void* model_part, void* mesh, void*& out_actor) noexcept
 {
+    out_actor = nullptr;
     if (model_part == nullptr || mesh == nullptr)
         return false;
     if (g_sub_offhand_mesh_count.load(std::memory_order_acquire) == 0u)
         return false;
     std::lock_guard lock(g_sub_offhand_mesh_mutex);
     for (const auto& e : g_sub_offhand_meshes) {
-        if (e.model_part == model_part && e.mesh == mesh)
+        if (e.model_part == model_part && e.mesh == mesh) {
+            out_actor = e.actor;
             return true;
+        }
     }
     return false;
 }
@@ -1531,19 +1560,26 @@ void soul_pre_mesh_draw_swap_impl(void* model_part, void* mesh) noexcept
     g_tls_saved_main_weapon_bone.count = 0;
     if (!engine().enabled() || g_orig_lookup_bone_index == nullptr)
         return;
-    if (!is_registered_sub_offhand_mesh(model_part, mesh))
+    void* actor = nullptr;
+    if (!find_registered_sub_offhand_actor(model_part, mesh, actor))
         return;
 
     const std::uint32_t idx_sub = g_orig_lookup_bone_index(model_part, nullptr, kSk2TagSubWeaponBone) & 0xFFu;
     if (idx_sub == 0u || idx_sub >= 256u)
         return;
 
-    // Ensure 0x7A remains marked active for CXiModelPart::UpdateSkeleton even if no vanilla
+    const std::uint32_t idx_spine = g_orig_lookup_bone_index(model_part, nullptr, kSk2TagSpineBone) & 0xFFu;
+
+    // Ensure 0x7A and 0x01 remain marked active for CXiModelPart::UpdateSkeleton even if no vanilla
     // sub-namespace OS2 mesh is attached to this model_part.
     std::uint8_t* active_bones = nullptr;
     std::memcpy(&active_bones, reinterpret_cast<const std::uint8_t*>(model_part) + 0x1Cu, sizeof(active_bones));
-    if (active_bones != nullptr && (active_bones[idx_sub] & 0x80u) == 0u)
-        active_bones[idx_sub] = 0x80u;
+    if (active_bones != nullptr) {
+        if ((active_bones[idx_sub] & 0x80u) == 0u)
+            active_bones[idx_sub] = 0x80u;
+        if (idx_spine > 0u && idx_spine < 256u && (active_bones[idx_spine] & 0x80u) == 0u)
+            active_bones[idx_spine] = 0x80u;
+    }
 
     float* matrices = nullptr;
     std::memcpy(&matrices, reinterpret_cast<const std::uint8_t*>(model_part) + 0x14u, sizeof(matrices));
@@ -1598,6 +1634,59 @@ void soul_pre_mesh_draw_swap_impl(void* model_part, void* mesh) noexcept
     float* sub_mat = matrices + (static_cast<std::size_t>(idx_sub) * 16u);
     float* first_src_mat = matrices + (static_cast<std::size_t>(target_bones[0]) * 16u);
 
+    std::uint32_t actor_status = 1u;
+    const bool have_status = safe_read_actor_status(static_cast<const std::uint8_t*>(actor), actor_status);
+    const bool is_engaged = !have_status || (actor_status == 1u);
+
+    if (!is_engaged && idx_spine > 0u && idx_spine < 256u) {
+        const float* spine_mat = matrices + (static_cast<std::size_t>(idx_spine) * 16u);
+        float crossed_mats[kMaxSavedWeaponBones][16]{};
+        bool all_ok = true;
+        for (std::size_t i = 0; i < target_count; ++i) {
+            const float* src_mat = matrices + (static_cast<std::size_t>(target_bones[i]) * 16u);
+            if (!compute_crossed_back_weapon_matrix(src_mat, spine_mat, kHolsteredBackDepthSep, crossed_mats[i])) {
+                all_ok = false;
+                break;
+            }
+        }
+        if (all_ok) {
+            std::uint32_t logged = g_berserker_sub_holstered_log_count.load(std::memory_order_relaxed);
+            if (logged < 2u) {
+                const float dx = first_src_mat[12] - g_berserker_sub_holstered_last_t[0];
+                const float dy = first_src_mat[13] - g_berserker_sub_holstered_last_t[1];
+                const float dz = first_src_mat[14] - g_berserker_sub_holstered_last_t[2];
+                if (logged == 0u || (dx * dx + dy * dy + dz * dz) > 0.0025f) {
+                    const std::uint32_t next_log = logged + 1u;
+                    if (g_berserker_sub_holstered_log_count.compare_exchange_strong(
+                            logged, next_log, std::memory_order_acq_rel)) {
+                        g_berserker_sub_holstered_last_t[0] = first_src_mat[12];
+                        g_berserker_sub_holstered_last_t[1] = first_src_mat[13];
+                        g_berserker_sub_holstered_last_t[2] = first_src_mat[14];
+                        log::write(
+                            L"Soulspire: Berserker sub-weapon holstered X #%u (status=%u mesh_bones=[%u,%u] num=%u spine=0x01=%u, "
+                            L"src_t=(%.3f,%.3f,%.3f), out_t=(%.3f,%.3f,%.3f), spine_t=(%.3f,%.3f,%.3f))",
+                            next_log, actor_status,
+                            target_bones[0], target_count > 1u ? target_bones[1] : 0u,
+                            static_cast<unsigned>(os2_num_bones), idx_spine,
+                            first_src_mat[12], first_src_mat[13], first_src_mat[14],
+                            crossed_mats[0][12], crossed_mats[0][13], crossed_mats[0][14],
+                            spine_mat[12], spine_mat[13], spine_mat[14]);
+                    }
+                }
+            }
+            for (std::size_t i = 0; i < target_count; ++i) {
+                float* dst_mat = matrices + (static_cast<std::size_t>(target_bones[i]) * 16u);
+                auto& slot = g_tls_saved_main_weapon_bone.entries[i];
+                std::memcpy(slot.saved, dst_mat, sizeof(slot.saved));
+                std::memcpy(dst_mat, crossed_mats[i], sizeof(slot.saved));
+                slot.target = dst_mat;
+            }
+            g_tls_saved_main_weapon_bone.count = target_count;
+            engine().increment_hook_hit("model_mesh_draw");
+            return;
+        }
+    }
+
     std::uint32_t logged = g_berserker_sub_swap_log_count.load(std::memory_order_relaxed);
     if (logged < 2u) {
         const float dx = first_src_mat[12] - g_berserker_sub_swap_last_t[0];
@@ -1620,9 +1709,9 @@ void soul_pre_mesh_draw_swap_impl(void* model_part, void* mesh) noexcept
                 }
                 const int distinct = (std::memcmp(first_src_mat, sub_mat, sizeof(g_tls_saved_main_weapon_bone.entries[0].saved)) != 0) ? 1 : 0;
                 log::write(
-                    L"Soulspire: Berserker sub-weapon swap #%u (mesh_bones=[%u,%u] num=%u flags=0x%04X <- 0x7A=%u, distinct=%d, "
+                    L"Soulspire: Berserker sub-weapon swap #%u (status=%u mesh_bones=[%u,%u] num=%u flags=0x%04X <- 0x7A=%u, distinct=%d, "
                     L"src_t=(%.3f,%.3f,%.3f), sub7a_t=(%.3f,%.3f,%.3f), lhand7f_t=(%.3f,%.3f,%.3f))",
-                    next_log,
+                    next_log, actor_status,
                     target_bones[0], target_count > 1u ? target_bones[1] : 0u,
                     static_cast<unsigned>(os2_num_bones), static_cast<unsigned>(os2_flags),
                     idx_sub, distinct,
@@ -2099,6 +2188,7 @@ void uninstall()
     g_res_mgr_slot = nullptr;
     g_orig_resolve_resource = nullptr;
     g_berserker_sub_swap_log_count.store(0u, std::memory_order_relaxed);
+    g_berserker_sub_holstered_log_count.store(0u, std::memory_order_relaxed);
     restore_dynamic_spell_res_table();
     clear_all_sub_offhand_meshes();
 }

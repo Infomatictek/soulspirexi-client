@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cctype>
 #include <charconv>
+#include <cmath>
 #include <cstring>
 
 namespace vanacore::soulspire {
@@ -1955,6 +1956,93 @@ DiagnosticsSnapshot EngineState::diagnostics() const
             ++snap.hooks_installed;
     }
     return snap;
+}
+
+bool compute_crossed_back_weapon_matrix(const float* main_mat, const float* spine_mat,
+                                        float back_depth_sep, float* out_mat) noexcept
+{
+    if (main_mat == nullptr || spine_mat == nullptr || out_mat == nullptr)
+        return false;
+    if (!std::isfinite(back_depth_sep))
+        return false;
+
+    auto dot3 = [](const float a[3], const float b[3]) noexcept -> float {
+        return a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+    };
+    auto normalize3 = [](const float in[3], float out[3]) noexcept -> bool {
+        if (!std::isfinite(in[0]) || !std::isfinite(in[1]) || !std::isfinite(in[2]))
+            return false;
+        const float len2 = in[0] * in[0] + in[1] * in[1] + in[2] * in[2];
+        if (len2 < 1e-8f || !std::isfinite(len2))
+            return false;
+        const float inv = 1.0f / std::sqrt(len2);
+        out[0] = in[0] * inv;
+        out[1] = in[1] * inv;
+        out[2] = in[2] * inv;
+        return true;
+    };
+
+    // SK2 tag 0x01 spine bone basis (verified identical across all 7 playable race skeletons):
+    //   row0 = Character Right (+ux), row1 = Character Down (+uy), row2 = Character Back (+uz).
+    float ux[3]{}, uy[3]{}, uz[3]{};
+    if (!normalize3(spine_mat + 0, ux) || !normalize3(spine_mat + 4, uy) || !normalize3(spine_mat + 8, uz))
+        return false;
+
+    // Pick the weapon bone basis row most aligned with the vertical spine axis (the diagonal shaft).
+    int shaft_idx = 0;
+    float best_abs_y = -1.0f;
+    for (int r = 0; r < 3; ++r) {
+        const float* row = main_mat + (r * 4);
+        if (!std::isfinite(row[0]) || !std::isfinite(row[1]) || !std::isfinite(row[2]))
+            return false;
+        const float abs_y = std::fabs(dot3(row, uy));
+        if (abs_y > best_abs_y) {
+            best_abs_y = abs_y;
+            shaft_idx = r;
+        }
+    }
+
+    // Project the shaft axis onto the spine's sagittal (Y-Z) plane so a 180-degree rotation
+    // around `u` mirrors X -> -X while preserving both vertical orientation and back-tilt pitch.
+    const float* shaft = main_mat + (shaft_idx * 4);
+    const float sy = dot3(shaft, uy);
+    const float sz = dot3(shaft, uz);
+    float u_raw[3] = {
+        sy * uy[0] + sz * uz[0],
+        sy * uy[1] + sz * uz[1],
+        sy * uy[2] + sz * uz[2],
+    };
+    float u[3]{};
+    if (!normalize3(u_raw, u)) {
+        u[0] = uy[0];
+        u[1] = uy[1];
+        u[2] = uy[2];
+    }
+
+    // Rotate each 3x3 basis row 180 degrees around `u`: v' = 2 * dot(v, u) * u - v (det = +1).
+    for (int r = 0; r < 3; ++r) {
+        const float* row = main_mat + (r * 4);
+        float* dst = out_mat + (r * 4);
+        const float two_proj = 2.0f * dot3(row, u);
+        dst[0] = two_proj * u[0] - row[0];
+        dst[1] = two_proj * u[1] - row[1];
+        dst[2] = two_proj * u[2] - row[2];
+        dst[3] = 0.0f;
+    }
+
+    // Mirror translation left<->right across the spine sagittal plane and offset backward along +uz.
+    const float* t = main_mat + 12;
+    const float* o = spine_mat + 12;
+    if (!std::isfinite(t[0]) || !std::isfinite(t[1]) || !std::isfinite(t[2]) ||
+        !std::isfinite(o[0]) || !std::isfinite(o[1]) || !std::isfinite(o[2]))
+        return false;
+    const float rel[3] = {t[0] - o[0], t[1] - o[1], t[2] - o[2]};
+    const float dx = dot3(rel, ux);
+    out_mat[12] = t[0] - (2.0f * dx) * ux[0] + back_depth_sep * uz[0];
+    out_mat[13] = t[1] - (2.0f * dx) * ux[1] + back_depth_sep * uz[1];
+    out_mat[14] = t[2] - (2.0f * dx) * ux[2] + back_depth_sep * uz[2];
+    out_mat[15] = 1.0f;
+    return true;
 }
 
 EngineState& engine()

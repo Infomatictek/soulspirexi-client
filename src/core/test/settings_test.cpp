@@ -6,6 +6,7 @@
 
 #include "../../shared/vanacore/tls_client.hpp"
 
+#include <cmath>
 #include <cstdarg>
 #include <cstdio>
 #include <cstring>
@@ -1262,6 +1263,77 @@ int main()
         // Unknown Echo entity ID -> echo_neutral.png
         check(st.resolve_party_member_icon_asset(0x00F00009u, icon) && icon == kNeutralEchoIconAsset,
               "unknown Echo entity ID resolves to echo_neutral.png");
+    }
+
+    // Berserker Dual-2H holstered crossed-back X matrix math (proper det=+1 rotation + X mirror + back depth sep)
+    {
+        using namespace vanacore::soulspire;
+        auto approx = [](float a, float b, float eps = 1e-4f) { return std::fabs(a - b) <= eps; };
+        auto det3 = [](const float* m) {
+            return m[0] * (m[5] * m[10] - m[6] * m[9]) -
+                   m[1] * (m[4] * m[10] - m[6] * m[8]) +
+                   m[2] * (m[4] * m[9] - m[5] * m[8]);
+        };
+
+        // World-rotated spine (yaw 35 deg around Y): row0=Right, row1=Down, row2=Back
+        const float yaw = 35.0f * 3.14159265f / 180.0f;
+        const float cy = std::cos(yaw), sy = std::sin(yaw);
+        const float spine[16] = {
+             cy, 0.0f,  sy, 0.0f,
+            0.0f, 1.0f, 0.0f, 0.0f,
+            -sy, 0.0f,  cy, 0.0f,
+            10.0f, -1.0f, -5.0f, 1.0f,
+        };
+        // Local weapon on back: tilted 38 deg diagonal + 7 deg back-pitch
+        const float roll = 38.0f * 3.14159265f / 180.0f;
+        const float pitch = 7.0f * 3.14159265f / 180.0f;
+        const float cr = std::cos(roll), sr = std::sin(roll);
+        const float cp = std::cos(pitch), sp = std::sin(pitch);
+        // R_local = Rx(-pitch) * Rz(roll) in row-vector convention
+        const float lx[3] = { cr, sr, 0.0f };
+        const float ly[3] = { -sr * cp, cr * cp, -sp };
+        const float lz[3] = { -sr * sp, cr * sp, cp };
+        const float lp[3] = { -0.04f, 0.055f, 0.135f }; // left of spine, slightly down, behind back (+uz)
+        auto to_world_dir = [&](const float v[3], float out[4]) {
+            out[0] = v[0] * spine[0] + v[1] * spine[4] + v[2] * spine[8];
+            out[1] = v[0] * spine[1] + v[1] * spine[5] + v[2] * spine[9];
+            out[2] = v[0] * spine[2] + v[1] * spine[6] + v[2] * spine[10];
+            out[3] = 0.0f;
+        };
+        float main_m[16]{};
+        to_world_dir(lx, main_m + 0);
+        to_world_dir(ly, main_m + 4);
+        to_world_dir(lz, main_m + 8);
+        main_m[12] = spine[12] + lp[0] * spine[0] + lp[1] * spine[4] + lp[2] * spine[8];
+        main_m[13] = spine[13] + lp[0] * spine[1] + lp[1] * spine[5] + lp[2] * spine[9];
+        main_m[14] = spine[14] + lp[0] * spine[2] + lp[1] * spine[6] + lp[2] * spine[10];
+        main_m[15] = 1.0f;
+
+        float sub_m[16]{};
+        check(compute_crossed_back_weapon_matrix(main_m, spine, 0.040f, sub_m),
+              "compute_crossed_back_weapon_matrix succeeds on rotated spine frame");
+        check(approx(det3(sub_m), 1.0f, 1e-3f),
+              "crossed-back sub matrix preserves det=+1 (no inverted triangle winding)");
+
+        // Transform sub translation and shaft row back into spine local coords
+        auto proj_spine = [&](const float v[3], float out[3]) {
+            out[0] = v[0] * spine[0] + v[1] * spine[1] + v[2] * spine[2];
+            out[1] = v[0] * spine[4] + v[1] * spine[5] + v[2] * spine[6];
+            out[2] = v[0] * spine[8] + v[1] * spine[9] + v[2] * spine[10];
+        };
+        const float rel_sub[3] = { sub_m[12] - spine[12], sub_m[13] - spine[13], sub_m[14] - spine[14] };
+        float lp_sub[3]{}, ly_sub[3]{};
+        proj_spine(rel_sub, lp_sub);
+        proj_spine(sub_m + 4, ly_sub);
+
+        check(approx(lp_sub[0], -lp[0]) && approx(lp_sub[1], lp[1]) && approx(lp_sub[2], lp[2] + 0.040f),
+              "crossed-back sub origin mirrors X across spine, preserves Y, and adds +0.040m back depth separation");
+        check(approx(ly_sub[0], -ly[0]) && approx(ly_sub[1], ly[1]) && approx(ly_sub[2], ly[2]),
+              "crossed-back sub shaft mirrors X diagonal while preserving Y height and Z back-tilt pitch");
+
+        const float zero_spine[16]{};
+        check(!compute_crossed_back_weapon_matrix(main_m, zero_spine, 0.040f, sub_m),
+              "compute_crossed_back_weapon_matrix fails closed on degenerate zero spine matrix");
     }
 
     printf("\n%s (%d failed)\n", g_failed == 0 ? "PASS" : "FAIL", g_failed);
