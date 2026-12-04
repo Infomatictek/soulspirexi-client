@@ -11,6 +11,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
 #include <fstream>
 #include <functional>
 #include <map>
@@ -239,7 +240,7 @@ void load_own_map()
     const auto* dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(self);
     const auto* nt = reinterpret_cast<const IMAGE_NT_HEADERS*>(reinterpret_cast<const BYTE*>(self) + dos->e_lfanew);
     g_own_end = g_own_base + nt->OptionalHeader.SizeOfImage;
-    std::ifstream file(g_install_dir + L"VanaCore.Core.map");
+    std::ifstream file{std::filesystem::path(g_install_dir + L"VanaCore.Core.map")};
     if (!file)
         return;
     std::uint32_t preferred = 0;
@@ -312,7 +313,7 @@ void load_tables()
     if (g_data_dir.empty())
         return;
     {
-        std::ifstream file(g_data_dir + L"ffximain_functions.bin", std::ios::binary | std::ios::ate);
+        std::ifstream file(std::filesystem::path(g_data_dir + L"ffximain_functions.bin"), std::ios::binary | std::ios::ate);
         if (file) {
             const std::streamsize size = file.tellg();
             file.seekg(0);
@@ -322,7 +323,7 @@ void load_tables()
         }
     }
     {
-        std::ifstream file(g_data_dir + L"ffximain_labels.txt");
+        std::ifstream file{std::filesystem::path(g_data_dir + L"ffximain_labels.txt")};
         std::string line;
         while (std::getline(file, line)) {
             const size_t hash = line.find('#');
