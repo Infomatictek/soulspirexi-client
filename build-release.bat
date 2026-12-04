@@ -135,7 +135,8 @@ copy /y "%FSR%\license.md" "%STAGE%\licenses\LICENSE-AMD-FSR-SDK.md" >nul || exi
 copy /y "%ROOT%third_party\ashita-sdk\LICENSE-*.md" "%STAGE%\licenses\" >nul || exit /b 1
 copy /y "%ROOT%vanacore.example.ini" "%STAGE%\" >nul || exit /b 1
 copy /y "%ROOT%scripts\boot.txt" "%STAGE%\scripts\" >nul || exit /b 1
-robocopy "%ROOT%addons" "%STAGE%\addons" /E /NFL /NDL /NJH /NJS /NP >nul
+rem The optional profiler table has pending redistribution clearance. The sampler supports its absence.
+robocopy "%ROOT%addons" "%STAGE%\addons" /E /XF ffximain_functions.bin /NFL /NDL /NJH /NJS /NP >nul
 if errorlevel 8 exit /b 1
 rem Ashita plugins a distribution ships with VanaCore: VanaCore loads them from plugins\vanacore before plugins\ashita,
 rem and the launcher's Ashita mirror never touches that folder. Only what's there besides the folder's README.

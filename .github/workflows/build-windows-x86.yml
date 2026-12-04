@@ -21,6 +21,8 @@ jobs:
     name: Build & Package (Release|x86 + Dlss x64)
     runs-on: windows-latest
     timeout-minutes: 60
+    env:
+      VALIDATION_ONLY: ${{ startsWith(github.head_ref || github.ref_name, 'validate/') }}
     outputs:
       short_sha: ${{ steps.toolchain.outputs.short_sha }}
       base_version: ${{ steps.toolchain.outputs.base_version }}
@@ -314,7 +316,7 @@ jobs:
           }
           $privateFiles = Get-ChildItem -LiteralPath $stage -Force -Recurse -File | Where-Object {
             $_.Extension -in '.log', '.pdb', '.map', '.dmp', '.pfx', '.key', '.sqlite' -or
-              $_.Name -in '.env', 'dependency-inventory.json'
+              $_.Name -in '.env', 'dependency-inventory.json', 'ffximain_functions.bin'
           }
           if ($privateFiles) { throw "Unapproved files in staged native client" }
 
@@ -367,6 +369,7 @@ jobs:
           "@ >> $env:GITHUB_STEP_SUMMARY
 
       - name: Upload experimental Windows client artifact
+        if: env.VALIDATION_ONLY != 'true'
         uses: actions/upload-artifact@v4
         with:
           name: soulspirexi-client-experimental-win32-${{ steps.toolchain.outputs.short_sha }}
@@ -378,7 +381,7 @@ jobs:
           if-no-files-found: error
 
       - name: Upload debug symbols artifact
-        if: github.event.repository.private == true
+        if: github.event.repository.private == true && env.VALIDATION_ONLY != 'true'
         uses: actions/upload-artifact@v4
         with:
           name: soulspirexi-client-symbols-win32-${{ steps.toolchain.outputs.short_sha }}
