@@ -262,7 +262,7 @@ jobs:
               [ordered]@{ name = "Ashita v4 SDK ABI/headers"; path = "third_party/ashita-sdk"; license = "LGPL-3.0-or-later / GPL-3.0-or-later" }
             )
           }
-          $inventoryPath = Join-Path $stage "dependency-inventory.json"
+          $inventoryPath = Join-Path $pkgRoot "symbols/dependency-inventory.json"
           $inventory | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $inventoryPath -Encoding utf8
 
           # 2. Build provenance (written before final SHA256SUMS so provenance is hashed too)
@@ -313,7 +313,8 @@ jobs:
             Remove-Item -LiteralPath $smokeLog
           }
           $privateFiles = Get-ChildItem -LiteralPath $stage -Force -Recurse -File | Where-Object {
-            $_.Extension -in '.log', '.pdb', '.map', '.dmp', '.pfx', '.key', '.sqlite' -or $_.Name -eq '.env'
+            $_.Extension -in '.log', '.pdb', '.map', '.dmp', '.pfx', '.key', '.sqlite' -or
+              $_.Name -in '.env', 'dependency-inventory.json'
           }
           if ($privateFiles) { throw "Unapproved files in staged native client" }
 
@@ -345,7 +346,6 @@ jobs:
           )
           [IO.File]::WriteAllLines((Join-Path $pkgRoot "ARTIFACT_SHA256SUMS.txt"), $topSums, [Text.UTF8Encoding]::new($false))
           Copy-Item -LiteralPath $provenancePath -Destination (Join-Path $pkgRoot "build-provenance.json") -Force
-          Copy-Item -LiteralPath $inventoryPath -Destination (Join-Path $pkgRoot "dependency-inventory.json") -Force
 
           "zip_name=$zipName" >> $env:GITHUB_OUTPUT
           "zip_sha256=$zipHash" >> $env:GITHUB_OUTPUT
@@ -374,7 +374,6 @@ jobs:
             build/package/${{ steps.package.outputs.zip_name }}
             build/package/ARTIFACT_SHA256SUMS.txt
             build/package/build-provenance.json
-            build/package/dependency-inventory.json
           retention-days: 5
           if-no-files-found: error
 
@@ -411,7 +410,6 @@ jobs:
           cd release-assets
           sha256sum -c <(grep "${{ needs.build-windows-x86.outputs.zip_name }}" ARTIFACT_SHA256SUMS.txt)
           test -s build-provenance.json
-          test -s dependency-inventory.json
 
       - name: Publish Experimental GitHub Prerelease
         uses: softprops/action-gh-release@v2
@@ -424,4 +422,3 @@ jobs:
             release-assets/${{ needs.build-windows-x86.outputs.zip_name }}
             release-assets/ARTIFACT_SHA256SUMS.txt
             release-assets/build-provenance.json
-            release-assets/dependency-inventory.json
