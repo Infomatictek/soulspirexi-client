@@ -366,6 +366,7 @@ public:
 
     // Weapon eligibility & Phase D presentation queries.
     bool has_weapon_rules_for_active() const;
+    bool allows_equipment_slot(std::uint32_t slot, std::uint16_t item) const;
     bool allows_sub_weapon(std::uint16_t main_skill, std::uint16_t main_item_id,
                            std::uint16_t sub_skill, std::uint16_t sub_item_id) const;
     bool allows_dual_2h_menu_item(std::uint16_t sub_skill, std::uint16_t sub_item_id) const;
@@ -442,6 +443,10 @@ private:
     DynamicSpellbookRuntime dynamic_runtime_{};
 
     std::vector<WeaponRuleRecord> weapon_rules_;
+    struct SlotRule {
+        int job, branch, level, slot, selector, value;
+    };
+    std::vector<SlotRule> slot_rules_;
     std::vector<AppearanceMaskRecord> appearance_masks_;
     std::vector<RangedOnlyRecord> ranged_only_;
     std::unordered_map<std::uint32_t, PeerSoulRecord> peers_;

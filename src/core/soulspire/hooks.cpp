@@ -1253,9 +1253,27 @@ std::uint8_t __stdcall soul_allows_pistol_menu_item(std::uint32_t item_id, std::
     return flintlock_source_slot(static_cast<std::uint16_t>(item_id), slot) >= 0;
 }
 
+std::uint8_t __stdcall soul_allows_slot_candidate(std::uint32_t item_id, std::uint32_t mask) noexcept
+{
+    if (!engine().enabled() || (mask != 1 && mask != 2 && mask != 4 && mask != 8))
+        return 1;
+    const auto slot = mask == 1 ? 0u : mask == 2 ? 1u : mask == 4 ? 2u : 3u;
+    return engine().allows_equipment_slot(slot, static_cast<std::uint16_t>(item_id));
+}
+
 __declspec(naked) void thunk_sub_menu_filter()
 {
     __asm {
+        pushfd
+        pushad
+        push eax
+        movzx ecx, di
+        push ecx
+        call soul_allows_slot_candidate
+        test al, al
+        jz deny_item
+        popad
+        popfd
         test [esi - 0x0C], eax
         jnz allow_item
         pushfd
@@ -1336,6 +1354,9 @@ std::uint8_t __fastcall hook_can_equip_in_slot(
     void* self, void*, const std::uint8_t* parsed_item, std::uint32_t equip_slot) noexcept
 {
     if (g_orig_can_equip_in_slot == nullptr)
+        return 0;
+    if (parsed_item && engine().enabled() &&
+        !engine().allows_equipment_slot(equip_slot, read_u16_le(parsed_item + 0x14B0)))
         return 0;
     if (g_orig_can_equip_in_slot(self, nullptr, parsed_item, equip_slot) != 0)
         return 1;

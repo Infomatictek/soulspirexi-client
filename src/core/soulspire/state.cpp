@@ -9,6 +9,21 @@
 namespace vanacore::soulspire {
 namespace {
 
+struct ItemClassRange {
+    std::uint16_t first, last;
+    int category;
+};
+
+int equipment_class(std::uint16_t item)
+{
+    static constexpr ItemClassRange catalog[] = {
+#include "equipment_classes.inc"
+    };
+    const auto it = std::lower_bound(std::begin(catalog), std::end(catalog), item,
+        [](const ItemClassRange& row, std::uint16_t id) { return row.last < id; });
+    return it != std::end(catalog) && it->first <= item ? it->category : -11;
+}
+
 std::string to_lower_ascii(std::string_view s)
 {
     std::string out;
@@ -333,6 +348,7 @@ void EngineState::reset_all()
     dynamic_runtime_ = {};
     dynamic_spellbook_gen_.store(0, std::memory_order_release);
     weapon_rules_.clear();
+    slot_rules_.clear();
     appearance_masks_.clear();
     ranged_only_.clear();
     peers_.clear();
@@ -484,6 +500,7 @@ bool EngineState::load_weapon_config_json(std::string_view json_text)
         return false;
 
     std::vector<WeaponRuleRecord> next_rules;
+    std::vector<SlotRule> next_slots;
     std::vector<AppearanceMaskRecord> next_masks;
     std::vector<RangedOnlyRecord> next_ranged;
     std::string next_hash;
@@ -496,6 +513,22 @@ bool EngineState::load_weapon_config_json(std::string_view json_text)
             if (field == "weaponConfigHash" || field == "configHash" || field == "hash") {
                 if (!s.parse_string(next_hash))
                     return false;
+            } else if (field == "slotEligibility") {
+                if (!s.take('[')) return false;
+                if (!s.peek(']')) {
+                    do {
+                        std::array<std::int64_t, 6> row{};
+                        if (!s.take('[')) return false;
+                        for (std::size_t i = 0; i < row.size(); ++i) {
+                            if ((i && !s.take(',')) || !s.parse_int(row[i])) return false;
+                        }
+                        if (!s.take(']') || row[0] < 1 || row[0] > 22 || row[1] < 1 || row[1] > 3 ||
+                            row[2] < 1 || row[2] > 99 || row[3] < 0 || row[3] > 3 || row[4] < 0 ||
+                            row[4] > 2 || row[5] < -10 || row[5] > 65535) return false;
+                        next_slots.push_back({int(row[0]), int(row[1]), int(row[2]), int(row[3]), int(row[4]), int(row[5])});
+                    } while (s.take(','));
+                }
+                if (!s.take(']')) return false;
             } else if (field == "rules" || field == "nativeRules" || field == "weaponRules") {
                 if (!s.take('['))
                     return false;
@@ -684,6 +717,7 @@ bool EngineState::load_weapon_config_json(std::string_view json_text)
 
     std::lock_guard lock(mutex_);
     weapon_rules_ = std::move(next_rules);
+    slot_rules_ = std::move(next_slots);
     appearance_masks_ = std::move(next_masks);
     ranged_only_ = std::move(next_ranged);
     if (!next_hash.empty())
@@ -1558,6 +1592,24 @@ std::vector<DynamicSpellEntry> EngineState::all_dynamic_spells() const
     for (const auto& [sid, rec] : dynamic_spells_)
         out.push_back(rec);
     return out;
+}
+
+bool EngineState::allows_equipment_slot(std::uint32_t slot, std::uint16_t item) const
+{
+    if (!item || slot > 3) return true;
+    std::lock_guard lock(mutex_);
+    if (!active_.known) return true;
+    bool restricted = false;
+    const int category = equipment_class(item);
+    for (const auto& rule : slot_rules_) {
+        if (rule.job != active_.job || rule.branch != active_.branch ||
+            rule.slot != static_cast<int>(slot) || active_.effective_level < rule.level) continue;
+        restricted = true;
+        if (rule.selector == 2 && rule.value == item) return true;
+        if (rule.selector == 1 && (rule.value == category ||
+            (rule.value == -9 && category <= -1 && category >= -8))) return true;
+    }
+    return !restricted;
 }
 
 bool EngineState::has_weapon_rules_for_active() const

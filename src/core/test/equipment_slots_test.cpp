@@ -1,0 +1,53 @@
+#include "../soulspire/state.hpp"
+#include <fstream>
+#include <iostream>
+#include <iterator>
+#include <stdexcept>
+
+using vanacore::soulspire::EngineState;
+
+int main(int argc, char** argv)
+{
+    if (argc != 2) return 2;
+    std::ifstream file(argv[1]);
+    std::string config{std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>()};
+    EngineState state;
+    if (!state.load_weapon_config_json(config)) return 2;
+    state.set_enabled(true);
+    int cases = 0;
+    const auto expect = [&](int slot, int item, bool allowed) {
+        if (state.allows_equipment_slot(slot, item) != allowed)
+            throw std::runtime_error("unexpected decision for item " + std::to_string(item));
+        ++cases;
+    };
+    constexpr int sword = 16535, axe = 16640, greatAxe = 16704, spear = 16859, shield = 12289;
+    for (int job = 1; job <= 22; ++job) {
+        for (int soul = 1; soul <= 3; ++soul) {
+            state.set_active_soul(1, job, soul, 75, true, "test", 1);
+            const bool ber = job == 1 && soul == 2;
+            const bool spt = job == 1 && soul == 3;
+            expect(0, sword, !ber && !spt);
+            expect(0, axe, !ber && !spt);
+            expect(0, greatAxe, !spt);
+            expect(0, spear, !ber);
+            expect(1, sword, !ber && !spt);
+            expect(1, shield, !ber);
+            expect(1, greatAxe, !spt);
+            expect(2, 17152, true);
+            expect(2, 17248, true);
+            expect(3, 17316, true);
+            expect(0, 0, true);
+        }
+    }
+    state.set_active_soul(1, 1, 2, 10, true, "test", 2);
+    expect(0, sword, false);
+    state.update_live_job_level(1, 9);
+    expect(0, sword, true);
+    state.update_live_job_level(1, 10);
+    expect(0, sword, false);
+    state.update_live_job_level(2, 10);
+    expect(0, sword, true);
+    state.clear_active_soul("zone");
+    expect(0, sword, true);
+    std::cout << cases << " native Soul policy decisions passed\n";
+}
