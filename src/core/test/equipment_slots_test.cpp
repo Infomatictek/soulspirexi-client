@@ -40,14 +40,29 @@ int main(int argc, char** argv)
         }
     }
     state.set_active_soul(1, 1, 2, 10, true, "test", 2);
+    constexpr unsigned warrior = 1u << 1;
+    constexpr unsigned other_jobs = (1u << 7) | (1u << 8); // PLD/DRK
+    constexpr int ragnarok = 18282;
+    const auto expect_jobs = [&](unsigned slots, int item, unsigned jobs) {
+        if (((warrior | other_jobs) & ~state.restricted_equipment_job(
+                static_cast<std::uint16_t>(slots), static_cast<std::uint16_t>(item))) != jobs)
+            throw std::runtime_error("unexpected display jobs for item " + std::to_string(item));
+        ++cases;
+    };
+    expect_jobs(1, ragnarok, other_jobs);
+    expect_jobs(1, greatAxe, warrior | other_jobs);
+    expect_jobs(0x10, ragnarok, warrior | other_jobs);
+    expect_jobs(3, sword, other_jobs);
     expect(0, sword, false);
     state.update_live_job_level(1, 9);
+    expect_jobs(1, ragnarok, warrior | other_jobs);
     expect(0, sword, true);
     state.update_live_job_level(1, 10);
     expect(0, sword, false);
     state.update_live_job_level(2, 10);
     expect(0, sword, true);
     state.clear_active_soul("zone");
+    expect_jobs(1, ragnarok, warrior | other_jobs);
     expect(0, sword, true);
     std::cout << cases << " native Soul policy decisions passed\n";
 }

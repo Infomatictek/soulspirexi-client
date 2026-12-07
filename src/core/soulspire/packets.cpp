@@ -133,7 +133,19 @@ void on_incoming(EngineState& st, std::uint16_t id, const std::uint8_t* data, st
                     st.set_active_soul(0, resolved_job, resolved_branch, 0, resolved_branch > 0, "packet_1fc", now_ms);
                 }
             }
-        } else if (length >= 16 && std::memcmp(data + 4, "OXSI", 4) == 0) {
+        } else if (length >= 24 && length <= 160 && std::memcmp(data + 4, "OXSI", 4) == 0) {
+            // Variable-length nearby-player announcement from soulspire_soul_action_peers.
+            const auto actor = read_u32_le(data + 10);
+            const auto job = data[18], branch = data[19], name_len = data[20], key_len = data[21];
+            const std::size_t end = 22u + name_len + key_len;
+            if (data[8] != 1 || !actor || actor != read_u32_le(data + 14) ||
+                name_len == 0 || name_len > 24 || key_len > 64 || ((end + 3u) & ~std::size_t(3)) != length)
+                return;
+            for (auto i = end; i < length; ++i) if (data[i]) return;
+            if ((data[9] == 1 && branch >= 1 && branch <= 3 && key_len >= 2) ||
+                (data[9] == 0 && !branch && !key_len))
+                st.upsert_peer_soul(actor, job, branch, 0, now_ms);
+        } else if (length == 16 && std::memcmp(data + 4, "OXSI", 4) == 0) {
             // Peer OXSI frame: [4..7]="OXSI", [8]=version(1), [9]=job, [10]=branch, [11]=effective_level, [12..15]=actor_id
             const std::uint8_t ver = data[8];
             const std::uint8_t job = data[9];
