@@ -90,7 +90,7 @@ jobs:
         shell: cmd
         run: build-release.bat
 
-      - name: Build and run automated unit tests (VanaCore.SettingsTest)
+      - name: Build and run automated unit tests (VanaCore.SettingsTest, equipment_slots_test, luatest, luacoretest)
         id: tests
         shell: pwsh
         run: |
@@ -115,6 +115,28 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "VanaCore.GfxTest build failed with exit code $LASTEXITCODE" }
           "gfx_test_build=passed" >> $env:GITHUB_OUTPUT
 
+          # Compile and run SoulspireXI equipment_slots_test.exe (x86 MSVC)
+          $vsPath = "${{ steps.toolchain.outputs.vs_path }}"
+          $vcvars32 = Join-Path $vsPath "VC\Auxiliary\Build\vcvars32.bat"
+          $equipDir = "build\obj\equipment_slots_test"
+          New-Item -ItemType Directory -Force -Path $equipDir | Out-Null
+          $equipCfg = Join-Path $env:TEMP "soulspire-equip-test-config.json"
+          '{"rules":[{"jobId":1,"branch":2,"minEffectiveLevel":10,"mode":"dual_2h","mainSkillMask":64,"subSkillMask":64}]}' | Set-Content -LiteralPath $equipCfg -Encoding ascii
+          $equipCmd = "call `"$vcvars32`" >nul && cl /nologo /EHsc /std:c++20 /O2 /I src\core src\core\test\equipment_slots_test.cpp src\core\soulspire\state.cpp /Fo`"$equipDir\\`" /Fe`"$equipDir\equipment_slots_test.exe`" && `"$equipDir\equipment_slots_test.exe`" `"$equipCfg`""
+          cmd /c $equipCmd
+          if ($LASTEXITCODE -ne 0) { throw "equipment_slots_test failed with exit code $LASTEXITCODE" }
+          Remove-Item -LiteralPath $equipCfg -Force -ErrorAction SilentlyContinue
+          "equipment_slots_test=passed" >> $env:GITHUB_OUTPUT
+
+          # Run real VanaCore LuaJIT and LuaCore parity tests
+          cmd /c tools\luatest\run.cmd
+          if ($LASTEXITCODE -ne 0) { throw "tools\luatest\run.cmd failed with exit code $LASTEXITCODE" }
+          "luatest=passed" >> $env:GITHUB_OUTPUT
+
+          cmd /c tools\luacoretest\run.cmd
+          if ($LASTEXITCODE -ne 0) { throw "tools\luacoretest\run.cmd failed with exit code $LASTEXITCODE" }
+          "luacoretest=passed" >> $env:GITHUB_OUTPUT
+
       - name: Stage SoulspireXI minimal runtime files if present
         shell: pwsh
         run: |
@@ -135,6 +157,7 @@ jobs:
           $required = @(
             'VanaCore.exe',
             'VanaCore.Core.dll',
+            'LuaCore.dll',
             'dlss\VanaCore.Dlss.exe',
             'dlss\nvngx_dlss.dll',
             'dlss\nvngx_dlssg.dll',
@@ -219,7 +242,8 @@ jobs:
             generated_utc = $builtUtc
             upstream_base = [ordered]@{
               repository = "https://github.com/CatsAndBoats/VanaCore"
-              pinned_commit = "04545ec52120c2df527ac3c0c4ab32392cfc10c5"
+              release_tag = "v0.9.47"
+              pinned_commit = "79a4c6f668fbe9260bf9c5e55f22192b70adaead"
               base_version = $baseVer
               license = "GPL-3.0-or-later with Section 7 permissions and Term 4"
             }
@@ -258,6 +282,9 @@ jobs:
             vendored_source_dependencies = @(
               [ordered]@{ name = "LuaJIT"; path = "third_party/luajit"; license = "MIT" },
               [ordered]@{ name = "LuaSocket"; path = "third_party/luasocket"; license = "MIT" },
+              [ordered]@{ name = "SQLite (amalgamation)"; path = "third_party/sqlite"; license = "Public Domain" },
+              [ordered]@{ name = "lsqlite3"; path = "third_party/lsqlite3"; license = "MIT" },
+              [ordered]@{ name = "LuaCore (VanaCore clean-room Windower C ABI stand-in)"; path = "src/luacore"; license = "GPL-3.0-or-later" },
               [ordered]@{ name = "Dear ImGui"; path = "third_party/imgui"; license = "MIT" },
               [ordered]@{ name = "stb_image (zlib decoder)"; path = "third_party/stb"; license = "MIT / Public Domain" },
               [ordered]@{ name = "AsmJit / AsmTK"; path = "third_party/asmjit, third_party/asmtk"; license = "Zlib" },
@@ -277,7 +304,8 @@ jobs:
             repository = "${{ github.repository }}"
             ref_name = "${{ github.ref_name }}"
             commit_sha = $fullSha
-            upstream_pinned_commit = "04545ec52120c2df527ac3c0c4ab32392cfc10c5"
+            upstream_release_tag = "v0.9.47"
+            upstream_pinned_commit = "79a4c6f668fbe9260bf9c5e55f22192b70adaead"
             base_version = $baseVer
             solution = "VanaCore.sln"
             solution_configuration = "Release|x86 (Launcher/Core/Gfx/Tests=Win32; VanaCore.Dlss=x64)"
@@ -298,11 +326,15 @@ jobs:
               dlss_fsr_sha256_verified = $true
               settings_test = "${{ steps.tests.outputs.settings_test }}"
               gfx_test_compile = "${{ steps.tests.outputs.gfx_test_build }}"
+              equipment_slots_test = "${{ steps.tests.outputs.equipment_slots_test }}"
+              luatest = "${{ steps.tests.outputs.luatest }}"
+              luacoretest = "${{ steps.tests.outputs.luacoretest }}"
               license_notices_verified = $true
             }
             primary_binaries = [ordered]@{
               "VanaCore.exe" = (Hash-OrNull (Join-Path $stage "VanaCore.exe"))
               "VanaCore.Core.dll" = (Hash-OrNull (Join-Path $stage "VanaCore.Core.dll"))
+              "LuaCore.dll" = (Hash-OrNull (Join-Path $stage "LuaCore.dll"))
               "dlss/VanaCore.Dlss.exe" = (Hash-OrNull (Join-Path $stage "dlss\VanaCore.Dlss.exe"))
             }
           }
@@ -359,12 +391,13 @@ jobs:
 
           - **Channel:** Experimental (NOT runtime-certified — requires Windows live playtest against `play.soulspirexi.com`)
           - **Solution Configuration:** `Release|x86` (`VanaCore.Launcher`, `VanaCore.Core`, `VanaCore.Gfx` = `Win32`; `VanaCore.Dlss` = `x64`)
-          - **Automated Tests:** `VanaCore.SettingsTest.exe` = `${{ steps.tests.outputs.settings_test }}`; `VanaCore.GfxTest` compile = `${{ steps.tests.outputs.gfx_test_build }}`
+          - **Automated Tests:** `VanaCore.SettingsTest.exe` = `${{ steps.tests.outputs.settings_test }}`; `VanaCore.GfxTest` compile = `${{ steps.tests.outputs.gfx_test_build }}`; `equipment_slots_test` = `${{ steps.tests.outputs.equipment_slots_test }}`; `luatest` = `${{ steps.tests.outputs.luatest }}`; `luacoretest` = `${{ steps.tests.outputs.luacoretest }}`
           - **Runnable Package ZIP:** `$zipName` (`sha256:$zipHash`)
           - **Debug Symbols ZIP:** `$symZipName` (`sha256:$symZipHash`)
           - **Primary Binaries:**
             - `VanaCore.exe`: ``$($provenance.primary_binaries['VanaCore.exe'])``
             - `VanaCore.Core.dll`: ``$($provenance.primary_binaries['VanaCore.Core.dll'])``
+            - `LuaCore.dll`: ``$($provenance.primary_binaries['LuaCore.dll'])``
             - `dlss/VanaCore.Dlss.exe`: ``$($provenance.primary_binaries['dlss/VanaCore.Dlss.exe'])``
           "@ >> $env:GITHUB_STEP_SUMMARY
 

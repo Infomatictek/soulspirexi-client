@@ -12,6 +12,8 @@
 #include <thread>
 #include <vector>
 
+#include "client.hpp" // retail
+#include "clients.hpp" // main_name: [characters] main
 #include "compat/ashita/host.hpp" // resource_string: the zones' and jobs' names, from the game's DATs
 #include "game.hpp"
 #include "json.hpp"
@@ -29,6 +31,11 @@ namespace {
 constexpr char kAppId[] = "";
 constexpr char kArt[] = "logo";
 constexpr char kArtText[] = "SoulspireXI";
+constexpr char kVanaCoreAppId[] = "1579627472524152966";
+constexpr char kVanaCoreArt[] = "logo_square";
+constexpr char kVanaCoreName[] = "VanaCore - FFXI";
+// app=custom: the player's own application (app.id), its art "logo" too
+constexpr size_t kMinId = 17, kMaxId = 20; // an application ID's digits (a Discord snowflake)
 constexpr ULONGLONG kReadMs = 2000;      // how often the game is read while Discord is there
 constexpr ULONGLONG kIdleReadMs = 15000; // and while it isn't: who is logged in, for the start time
 constexpr ULONGLONG kMinSendMs = 5000;   // between activities: Discord takes about 5 in 20 s
@@ -40,6 +47,8 @@ constexpr int kInvalidClient = 4000;     // the code of Discord's close for an a
 constexpr size_t kMaxText = 128;         // Discord's longest details and state
 // 0x00B's LogoutState for a zone change, and into a Mog House (1 is a logout: GP_GAME_LOGOUT_STATE)
 constexpr std::uint8_t kZoneChange = 2, kMyRoom = 3;
+// Of the games on this PC, Discord shows one: the best rank there is, and of a rank the game that claimed it first
+constexpr int kMain = 0, kCharacter = 1, kNoCharacter = 2; // the Main, another character, the character select
 
 // Discord's opcodes
 constexpr std::uint32_t kHandshake = 0, kFrame = 1, kClose = 2, kPing = 3, kPong = 4;
@@ -55,11 +64,24 @@ struct Game {
     bool operator==(const Game&) const = default;
 };
 
+// [discord] app: Default is VanaCore's for PlayOnline as installed, else SoulspireXI's (when configured)
+enum class App { Default, VanaCore, SoulspireXI, Custom };
+
 // [discord]
 struct Settings {
     bool enabled = true;
-    bool name = true; // name: the character's name shown
+    bool name = true;         // name: the character's name shown
+    App app = App::Default;   // app
+    std::string id;           // app.id: app=custom's application, its digits
     bool operator==(const Settings&) const = default;
+};
+
+// The application an activity is made for, and how it's shown
+struct Application {
+    std::string id;
+    const char* art = kArt;
+    const char* art_text = nullptr; // nullptr: none
+    const char* name = nullptr;     // the activity's own name; nullptr: the application's
 };
 
 std::mutex g_lock; // g_game, g_settings
@@ -87,12 +109,16 @@ ULONGLONG g_opened = 0;  // when the pipe was opened
 bool g_refused = false;  // Discord turned the application down: not tried again until [discord] changes
 Settings g_refused_by;   // as [discord] was then
 bool g_ready = false;    // Discord's READY came
+std::string g_app;       // the application the pipe's handshake named
 bool g_error_logged = false;
 std::string g_sent;      // the activity Discord has (its JSON), "" for none
 ULONGLONG g_last_send = 0;
 ULONGLONG g_next_try = 0;
 unsigned g_nonce = 0;
 std::vector<char> g_in;  // what Discord sent that isn't a whole frame yet
+HANDLE g_claim = nullptr; // this game's claim to its rank: a named event, there while this game holds it open
+int g_claimed = -1;       // the rank g_claim is for
+bool g_shown = true;      // this game's activity is the one shown (false: another game's is), for the log
 
 // ---- the game's side (its thread) ----------------------------------------------------------------------------------
 
@@ -176,11 +202,35 @@ std::string job(std::uint8_t id, std::uint8_t level)
     return text.empty() ? text : text + std::to_string(level);
 }
 
+// An application ID as Discord has them: kMinId to kMaxId digits
+bool valid_id(const std::string& id)
+{
+    return id.size() >= kMinId && id.size() <= kMaxId && id.find_first_not_of("0123456789") == std::string::npos;
+}
+
+// The application [discord] app picks: app=custom without a valid app.id is the default
+Application application(const Settings& settings)
+{
+    App app = settings.app;
+    if (app == App::Custom && !valid_id(settings.id))
+        app = App::Default;
+    if (app == App::Default)
+        app = client::retail() ? App::VanaCore : App::SoulspireXI;
+    if (app == App::VanaCore)
+        return { kVanaCoreAppId, kVanaCoreArt, kVanaCoreName, kVanaCoreName };
+    if (app == App::Custom)
+        return { settings.id, kArt, nullptr, nullptr };
+    return { kAppId, kArt, kArtText, nullptr };
+}
+
 // The activity for `game`: details the character and its jobs ("Name (WAR75/NIN37)", "WAR75/NIN37" with name=0), state
-// its zone; at the character select, "Character select". Timed from the login, else the game's start.
-json::Value activity(const Game& game, bool show_name)
+// its zone; at the character select, "Character select". Timed from the login, else the game's start. Named and shown
+// as `app` has it.
+json::Value activity(const Game& game, bool show_name, const Application& app)
 {
     json::Value out = json::Value::make_object();
+    if (app.name != nullptr)
+        out["name"] = app.name;
     if (game.in_world) {
         std::string jobs = job(game.main_job, game.main_level);
         if (const std::string sub = job(game.sub_job, game.sub_level); !jobs.empty() && !sub.empty())
@@ -199,8 +249,9 @@ json::Value activity(const Game& game, bool show_name)
     if (game.start != 0)
         out["timestamps"]["start"] = game.start;
     json::Value& assets = out["assets"];
-    assets["large_image"] = kArt;
-    assets["large_text"] = kArtText;
+    assets["large_image"] = app.art;
+    if (app.art_text != nullptr)
+        assets["large_text"] = app.art_text;
     return out;
 }
 
@@ -217,6 +268,54 @@ std::string set_activity(const json::Value& activity)
 }
 
 bool pipe_open() { return g_pipe != INVALID_HANDLE_VALUE; }
+
+// `game`'s rank: the Main ([characters] main in vanacore.ini, which every game on this PC sees) before any other
+// character, a character before a game at the character select
+int rank(const Game& game)
+{
+    if (!game.in_world)
+        return kNoCharacter;
+    const std::wstring main = clients::main_name();
+    wchar_t name[64] = {};
+    MultiByteToWideChar(932, 0, game.name.c_str(), -1, name, 63);
+    return !main.empty() && _wcsicmp(name, main.c_str()) == 0 ? kMain : kCharacter;
+}
+
+void release()
+{
+    if (g_claim != nullptr)
+        CloseHandle(g_claim);
+    g_claim = nullptr;
+    g_claimed = -1;
+}
+
+// True if this game's activity is the one Discord shows, of the games on this PC connected to Discord: none of a
+// better rank, and the first of its own. A rank is claimed by a named event, which is there only while the game that
+// made it lives and holds it: a game that ends, loses Discord or changes rank (the Main logs out) lets go, and within
+// a look or two (kListenMs) another game takes its place; the Main logging in takes it back the same way.
+bool shown(int rank)
+{
+    const auto name = [](int r) { return std::wstring(L"Local\\VanaCore.Discord.") + std::to_wstring(r); };
+    if (g_claimed != rank)
+        release();
+    if (g_claim == nullptr) {
+        const HANDLE claim = CreateEventW(nullptr, TRUE, FALSE, name(rank).c_str());
+        if (claim == nullptr)
+            return true; // no named events: every game shows its own, as before
+        if (GetLastError() == ERROR_ALREADY_EXISTS) {
+            CloseHandle(claim); // another game of this rank has it
+            return false;
+        }
+        g_claim = claim;
+        g_claimed = rank;
+    }
+    for (int better = 0; better < rank; ++better)
+        if (const HANDLE other = OpenEventW(SYNCHRONIZE, FALSE, name(better).c_str()); other != nullptr) {
+            CloseHandle(other); // this game's claim is kept: its turn comes back when the better one goes
+            return false;
+        }
+    return true;
+}
 
 bool send(std::uint32_t op, const std::string& json)
 {
@@ -236,13 +335,15 @@ void disconnect()
         CloseHandle(g_pipe);
     g_pipe = INVALID_HANDLE_VALUE;
     g_ready = false;
+    g_app.clear();
     g_connected = false;
     g_sent.clear(); // a new connection starts with no activity
     g_in.clear();
+    release(); // another game's turn
 }
 
-// The first Discord pipe there is, and the handshake as kAppId. False if Discord isn't running.
-bool connect()
+// The first Discord pipe there is, and the handshake as application `app`. False if Discord isn't running.
+bool connect(const std::string& app)
 {
     for (int k = 0; k < 10; ++k) {
         const int i = (g_first_pipe + k) % 10;
@@ -257,9 +358,10 @@ bool connect()
         g_pipe_number = i;
         g_opened = GetTickCount64();
         g_error_logged = false;
+        g_app = app;
         json::Value hello = json::Value::make_object();
         hello["v"] = 1;
-        hello["client_id"] = kAppId;
+        hello["client_id"] = app;
         if (send(kHandshake, json::dump(hello)))
             return true;
         disconnect();
@@ -278,12 +380,12 @@ Heard heard(std::uint32_t op, const std::string& body)
     if (op == kPing)
         return send(kPong, body) ? Heard::Open : Heard::Lost;
     if (op == kClose) {
-        // turned down before READY for an application (kAppId) Discord doesn't know: not tried again. Any other close
+        // turned down before READY for an application (g_app) Discord doesn't know: not tried again. Any other close
         // (Discord starting, signing in, closing) is tried again in 15 s
         if (g_ready || static_cast<int>(value.get_number("code")) != kInvalidClient)
             return Heard::Lost;
         log::write(L"Discord: Discord doesn't know application %hs (\"%hs\"): not tried again until [discord] changes",
-                   kAppId, value.get_string("message").substr(0, 120).c_str());
+                   g_app.c_str(), value.get_string("message").substr(0, 120).c_str());
         return Heard::Refused;
     }
     if (op != kFrame)
@@ -292,7 +394,7 @@ Heard heard(std::uint32_t op, const std::string& body)
     if (evt == "READY" && !g_ready) {
         g_ready = true;
         g_connected = true;
-        log::write(L"Discord: connected (discord-ipc-%d, application %hs): rich presence on", g_pipe_number, kAppId);
+        log::write(L"Discord: connected (discord-ipc-%d, application %hs): rich presence on", g_pipe_number, g_app.c_str());
     } else if (evt == "ERROR" && !g_error_logged) {
         const json::Value* data = value.find("data");
         g_error_logged = true; // once a connection
@@ -341,6 +443,20 @@ Heard listen()
     return lost ? Heard::Lost : Heard::Open;
 }
 
+// Discord let go of: turned off, or another application picked (looked for again at once, as that one). The activity
+// cleared first.
+void let_go(const Settings& settings, bool wanted)
+{
+    if (g_ready)
+        send(kFrame, set_activity(json::Value()));
+    if (g_ready && !settings.enabled)
+        log::write(L"Discord: off ([discord] enabled=0): the activity cleared");
+    else if (g_ready && wanted)
+        log::write(L"Discord: another application picked ([discord] app): connecting again as it");
+    disconnect();
+    g_next_try = 0;
+}
+
 // One look: Discord let go of or found, what it sent heard, the activity sent if it changed. How long until the next (ms).
 DWORD step()
 {
@@ -354,14 +470,9 @@ DWORD step()
     if (!settings.enabled)
         g_refused = false; // turned off and on again: tried again
     const bool wanted = settings.enabled && !(g_refused && settings == g_refused_by);
-    if (pipe_open() && !wanted) {
-        if (g_ready)
-            send(kFrame, set_activity(json::Value())); // cleared, before letting go
-        if (g_ready && !settings.enabled)
-            log::write(L"Discord: off ([discord] enabled=0): the activity cleared");
-        disconnect();
-        g_next_try = 0;
-    }
+    const Application app = application(settings);
+    if (pipe_open() && (!wanted || g_app != app.id))
+        let_go(settings, wanted);
     if (!wanted)
         return INFINITE;
     const ULONGLONG now = GetTickCount64();
@@ -369,7 +480,7 @@ DWORD step()
         if (now < g_next_try)
             return static_cast<DWORD>(g_next_try - now);
         g_next_try = now + kRetryMs;
-        if (!connect())
+        if (!connect(app.id))
             return static_cast<DWORD>(kRetryMs); // not running: nothing else until the next look
     }
     const bool was_ready = g_ready;
@@ -393,8 +504,15 @@ DWORD step()
     // wakes this one
     if (!g_ready || !was_ready || !game.known)
         return kListenMs;
-    const json::Value now_activity = activity(game, settings.name);
-    std::string text = json::dump(now_activity);
+    // another game's character is the one shown (the Main's, or the game that came first): none from this one
+    const bool mine = shown(rank(game));
+    if (mine != g_shown) {
+        g_shown = mine;
+        log::write(mine ? L"Discord: this game's character is the one shown again"
+                        : L"Discord: another game's character is the one shown (the Main, else the first): none from this game");
+    }
+    const json::Value now_activity = mine ? activity(game, settings.name, app) : json::Value(); // null clears it
+    std::string text = mine ? json::dump(now_activity) : std::string();
     if (text == g_sent)
         return kListenMs;
     if (g_last_send != 0 && now - g_last_send < kMinSendMs)
@@ -415,6 +533,25 @@ void run()
         WaitForSingleObject(g_wake, step());
 }
 
+// [discord] app (vanacore, soulspirexi, custom; anything else the default) and app.id, its digits, into `settings`
+void read_app(const wchar_t* ini, Settings& settings)
+{
+    wchar_t text[64] = {};
+    if (ini != nullptr)
+        GetPrivateProfileStringW(L"discord", L"app", L"", text, 64, ini);
+    settings.app = _wcsicmp(text, L"vanacore") == 0       ? App::VanaCore
+                   : _wcsicmp(text, L"soulspirexi") == 0 ? App::SoulspireXI
+                   : _wcsicmp(text, L"custom") == 0      ? App::Custom
+                                                         : App::Default;
+    text[0] = L'\0';
+    if (ini != nullptr && settings.app == App::Custom)
+        GetPrivateProfileStringW(L"discord", L"app.id", L"", text, 64, ini);
+    settings.id.clear();
+    for (const wchar_t* c = text; *c != L'\0'; ++c)
+        if (*c >= L'0' && *c <= L'9')
+            settings.id += static_cast<char>(*c);
+}
+
 } // namespace
 
 void reload(const wchar_t* ini)
@@ -426,6 +563,7 @@ void reload(const wchar_t* ini)
     // Disabled by default in SoulspireXI minimal client and whenever no Discord application ID is configured.
     settings.enabled = kAppId[0] != '\0' && file && GetPrivateProfileIntW(L"discord", L"enabled", 0, ini) != 0;
     settings.name = !file || GetPrivateProfileIntW(L"discord", L"name", 1, ini) != 0;
+    read_app(file ? ini : nullptr, settings);
     {
         const std::lock_guard lock(g_lock);
         if (g_read && settings == g_settings)
@@ -433,6 +571,8 @@ void reload(const wchar_t* ini)
         g_read = true;
         g_settings = settings;
     }
+    if (settings.app == App::Custom && !valid_id(settings.id))
+        log::write(L"Discord: [discord] app=custom without an application ID (app.id, 17 to 20 digits): the default application");
     g_enabled = settings.enabled;
     if (settings.enabled)
         try {

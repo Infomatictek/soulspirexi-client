@@ -39,10 +39,18 @@ namespace {
 
 struct Settings {
     bool disable_enumeration = false; // gamepad.disableenumeration
-    bool windows_key = true;          // keyboard.windowskeyenabled
     bool hook_thread = true;          // keyboard.hookthread (hook_thread_setting)
     bool unhook_mouse = true;         // mouse.unhook
 } g_settings;
+
+// keyboard.windowskeyenabled (/vana > Game Options > Settings > Enable the Windows keys), live: the game's keyboard hook is wrapped
+// and SetForegroundWindow watched whichever way it's set, so a change takes at once, with no restart of the game
+std::atomic<bool> g_windows_key{true};
+
+bool windows_key()
+{
+    return g_windows_key.load(std::memory_order_relaxed);
+}
 
 // gamepad.disable (/vana > Client > Gamepads > Gamepad: Disable), live: as gamepad.disableenumeration, and a controller
 // the game already has reads as let go
@@ -68,6 +76,7 @@ constexpr int kCreateDevice = 3;   // IDirectInput8A
 constexpr int kEnumDevices = 4;    // IDirectInput8A
 constexpr int kGetDeviceState = 9; // IDirectInputDevice8A
 constexpr int kGetDeviceData = 10; // IDirectInputDevice8A
+constexpr int kSetCooperativeLevel = 13; // IDirectInputDevice8A
 
 // IID_IDirectInput8A; the game is ANSI throughout, and only that interface's vtable is hooked.
 constexpr GUID kDirectInput8A = {0xBF798030, 0x483A, 0x4DA2, {0xAA, 0x99, 0x5D, 0x64, 0xED, 0x36, 0x97, 0x00}};
@@ -77,6 +86,7 @@ using EnumDevicesFn = HRESULT(STDMETHODCALLTYPE*)(IDirectInput8A*, DWORD, LPDIEN
 using CreateDeviceFn = HRESULT(STDMETHODCALLTYPE*)(IDirectInput8A*, REFGUID, LPDIRECTINPUTDEVICE8A*, LPUNKNOWN);
 using GetDeviceStateFn = HRESULT(STDMETHODCALLTYPE*)(IDirectInputDevice8A*, DWORD, LPVOID);
 using GetDeviceDataFn = HRESULT(STDMETHODCALLTYPE*)(IDirectInputDevice8A*, DWORD, LPDIDEVICEOBJECTDATA, LPDWORD, DWORD);
+using SetCooperativeLevelFn = HRESULT(STDMETHODCALLTYPE*)(IDirectInputDevice8A*, HWND, DWORD);
 
 DirectInput8CreateFn g_direct_input_create = nullptr;
 EnumDevicesFn g_enum_devices = nullptr;
@@ -150,7 +160,7 @@ BOOL CALLBACK record_search(LPCDIDEVICEINSTANCEA device, LPVOID context)
 }
 
 // FFXiMain's "is this DirectInput controller an XInput one" (Microsoft's IsXInputDevice sample, a WMI query
-// over every PnP device). Located via runtime byte-pattern scan (fail-closed if unmatched) instead of a fixed RVA.
+// over every PnP device). Located via runtime byte-pattern scan (fail-closed if unmatched) instead of fixed RVAs.
 constexpr char kIsXInputPattern[] = "81 EC 84 00 00 00 53 55 56 57 33 DB B9 13 00 00 00";
 constexpr size_t kIsXInputPrologue = 6; // SUB ESP,0x84
 using IsXInputFn = BOOL(__cdecl*)(const GUID*);
@@ -647,11 +657,18 @@ bool reacquired(IDirectInputDevice8A* device, HRESULT result)
     return true;
 }
 
+// The Windows keys down as DirectInput's keyboard has them, whoever keeps them from Windows: 1 the left, 2 the right
+std::atomic<unsigned> g_di_win{0};
+
 HRESULT STDMETHODCALLTYPE get_device_state(IDirectInputDevice8A* device, DWORD size, LPVOID data)
 {
     HRESULT result = g_get_device_state(device, size, data);
     if (reacquired(device, result))
         result = g_get_device_state(device, size, data);
+    if (device == g_keyboard && device != nullptr) {
+        const auto* keys = SUCCEEDED(result) && size >= 256 ? static_cast<const BYTE*>(data) : nullptr;
+        g_di_win = keys == nullptr ? 0u : ((keys[DIK_LWIN] & 0x80) != 0 ? 1u : 0u) | ((keys[DIK_RWIN] & 0x80) != 0 ? 2u : 0u);
+    }
     // A controller the game opened for the foreground only loses its acquisition when the game goes in the background;
     // the game then releases it and waits 90 frames (FUN_10005A40) before searching and opening it again, which was the
     // pause before the pad worked after tabbing back. It's acquired again here instead, and while the game is in the
@@ -761,7 +778,7 @@ HRESULT get_device_data_kept(IDirectInputDevice8A* device, DWORD object_size, LP
         device != g_mouse && game_controller_read(device)) {
         if (controllers_quiet())
             *count = 0;
-        gamepad::on_dinput_data(device, object_size, data, count);
+        gamepad::on_dinput_data(device, object_size, data, count, capacity, flags);
     }
     // plugins' keyboard callbacks first (keys they send), addons' key_data, then VanaCore's own keeping keys from the game
     if (SUCCEEDED(result) && device == g_keyboard && device != nullptr && data != nullptr && count != nullptr) {
@@ -855,6 +872,8 @@ HRESULT STDMETHODCALLTYPE get_device_data(IDirectInputDevice8A* device, DWORD ob
     return result;
 }
 
+#include "input_nowinkey.h" // set_cooperative_level, apply_keyboard_level: DirectInput keeps the Windows keys
+
 HRESULT STDMETHODCALLTYPE create_device(IDirectInput8A* self, REFGUID guid, LPDIRECTINPUTDEVICE8A* device,
                                         LPUNKNOWN outer)
 {
@@ -902,6 +921,7 @@ HRESULT STDMETHODCALLTYPE create_device(IDirectInput8A* self, REFGUID guid, LPDI
         } else if (IsEqualGUID(guid, kSysKeyboard)) {
             once(g_logged_di_keyboard, L"the game made a DirectInput keyboard; while ImGui has the keyboard it reads no keys");
             g_keyboard = *device;
+            imports::hook_vtable(*device, kSetCooperativeLevel, &set_cooperative_level, g_set_cooperative_level);
             imports::hook_vtable(*device, kGetDeviceState, &get_device_state, g_get_device_state);
             imports::hook_vtable(*device, kGetDeviceData, &get_device_data, g_get_device_data);
         }
@@ -1074,12 +1094,48 @@ bool mask_release(const KBDLLHOOKSTRUCT& key)
     return SendInput(3, keys, sizeof(INPUT)) == 3; // not all of it: the real release goes on, so the key isn't left down
 }
 
+// keyboard.windowskeyenabled=0: a Windows key pressed with the game in front is kept from Windows and the game in any window
+// mode (the game's hook swallows them only in its full screen: MasiRole's Start menu opened, 2026-11-29), and goes to binds
+// alone (/bind lwin). Its release is kept too, whatever is in front by then: Windows never saw it go down.
+std::atomic<unsigned> g_win_blocked{0}; // 1 the left Windows key, 2 the right, as g_win_held (set in that hook's thread)
+
+bool block_win(const KBDLLHOOKSTRUCT& key, unsigned bit, bool down)
+{
+    const unsigned code = binds::message_key(key.vkCode, key.scanCode, (key.flags & LLKHF_EXTENDED) != 0);
+    if (down) {
+        const bool repeat = (g_win_blocked & bit) != 0;
+        if (!repeat) {
+            const HWND game = window::handle();
+            if (windows_key() || game == nullptr || GetForegroundWindow() != game)
+                return false;
+            once(g_logged_windows_key, L"the Windows keys are kept from Windows (keyboard.windowskeyenabled=0)");
+        }
+        const unsigned modifiers = held_modifiers() & ~(g_win_held == 0 ? binds::kWin : 0u); // the key itself isn't one
+        g_win_blocked |= bit;
+        g_win_held |= bit;
+        binds::take_win_key(code, true, repeat, modifiers);
+        return true;
+    }
+    if ((g_win_blocked & bit) == 0)
+        return false;
+    g_win_blocked &= ~bit;
+    g_win_held &= ~bit;
+    if (g_win_held == 0)
+        g_win_bound = false; // nothing to mask: Windows never saw it
+    binds::take_win_key(code, false, false, held_modifiers());
+    return true;
+}
+
+#include "input_winstate.h" // addons' GetAsyncKeyState and GetKeyState have a kept Windows key down
+
 // True: the hook keeps the key from everyone (a bind took it, or it's a Windows key's release mask_release sent again).
 bool win_bind(const KBDLLHOOKSTRUCT& key, bool down)
 {
     const DWORD vk = key.vkCode;
     if (vk == VK_LWIN || vk == VK_RWIN) {
         const unsigned bit = vk == VK_LWIN ? 1u : 2u;
+        if (block_win(key, bit, down))
+            return true;
         if (down) {
             g_win_held |= bit;
             return false;
@@ -1127,7 +1183,7 @@ LRESULT CALLBACK keyboard_proc(int code, WPARAM wparam, LPARAM lparam)
         if (g_win_slot == N && win_bind(key, wparam == WM_KEYDOWN || wparam == WM_SYSKEYDOWN))
             return 1;
     }
-    if (code >= 0 && g_settings.windows_key) {
+    if (code >= 0 && windows_key()) {
         const DWORD key = hook.type == WH_KEYBOARD_LL ? reinterpret_cast<const KBDLLHOOKSTRUCT*>(lparam)->vkCode
                                                       : static_cast<DWORD>(wparam);
         if (key == VK_LWIN || key == VK_RWIN)
@@ -1170,10 +1226,11 @@ HOOKPROC kKeyboardProcsFor(int slot)
 HHOOK WINAPI set_windows_hook(int type, HOOKPROC proc, HINSTANCE module, DWORD thread)
 {
     // Only hooks that run inside the game can be wrapped: low-level keyboard hooks (always: their own
-    // thread), and keyboard hooks on one of its own threads for the Windows keys. (A global WH_KEYBOARD
-    // hook is loaded into other programs.)
+    // thread), and keyboard hooks on one of its own threads, for the Windows keys. Both are wrapped
+    // whatever keyboard.windowskeyenabled says, so the setting can change while the game runs. (A global
+    // WH_KEYBOARD hook is loaded into other programs.)
     const bool low_level = type == WH_KEYBOARD_LL;
-    if (proc == nullptr || !(low_level || (g_settings.windows_key && type == WH_KEYBOARD && thread != 0)))
+    if (proc == nullptr || !(low_level || (type == WH_KEYBOARD && thread != 0)))
         return g_set_windows_hook(type, proc, module, thread);
     std::lock_guard lock(g_keyboard_mutex);
     for (int i = 0; i < kKeyboardSlots; ++i) {
@@ -1208,7 +1265,7 @@ HHOOK WINAPI set_windows_hook(int type, HOOKPROC proc, HINSTANCE module, DWORD t
             int none = -1;
             g_win_slot.compare_exchange_strong(none, i);
         }
-        if (g_settings.windows_key)
+        if (windows_key())
             once(g_logged_windows_key, L"the game's keyboard hook lets the Windows keys through (keyboard.windowskeyenabled=1)");
         if (low_level && slot.thread != 0)
             once(g_logged_hook_thread, L"the game's low-level keyboard hook runs on a thread of its own, so the rest of "
@@ -1259,7 +1316,7 @@ std::atomic<bool> g_logged_foreground{false};
 
 BOOL WINAPI set_foreground_window(HWND target)
 {
-    if (window::handle() != nullptr && window::was_in_front()) {
+    if (windows_key() && window::handle() != nullptr && window::was_in_front()) {
         DWORD owner = 0;
         if (const HWND front = GetForegroundWindow(); front != nullptr)
             GetWindowThreadProcessId(front, &owner);
@@ -1315,6 +1372,7 @@ BOOL WINAPI peek_message(LPMSG message, HWND window, UINT first, UINT last, UINT
     // it's dispatched, so the window procedure's binds saw the line open and let it be. A key a bind takes is a WM_NULL
     // (no character from TranslateMessage either), and kept from the game's DirectInput keyboard until it's let go.
     if (key && binds::on_queued_key(what, message->wParam, message->lParam)) {
+        addons::on_key(message->wParam, message->lParam, false, true);
         if (what == WM_KEYDOWN || what == WM_SYSKEYDOWN)
             hide_key(static_cast<unsigned>((message->lParam >> 16 & 0x7F) | ((message->lParam & (1 << 24)) != 0 ? 0x80 : 0)));
         message->message = WM_NULL;
@@ -1330,6 +1388,14 @@ BOOL WINAPI peek_message(LPMSG message, HWND window, UINT first, UINT last, UINT
     } else if (what == WM_KEYDOWN && camera::takes_letter(scan, modifiers_now())) {
         // /freecam's W A S D, Q E C: with the game's keyboard set to Full a letter's press opened the chat line and typed
         // itself (reported). The press never reaches the loop, so it makes no character either.
+        message->message = WM_NULL;
+    } else if (key && plugins::take_key(what, message->wParam, message->lParam, true)) {
+        // Plugins' keyboard callbacks and addons' key events, asked here as Ashita's keyboard hook asks them: a key one
+        // takes (or a press while a plugin blocks the keyboard) went on to the loop when asked in the window procedure, and
+        // its character with it. XIUI+'s chat showed only the last letter typed: each opened the game's chat line, which
+        // XIUI+ then took over. Kept from the game's keyboard until it's let go, as a bind's key.
+        if (what == WM_KEYDOWN || what == WM_SYSKEYDOWN)
+            hide_key(scan);
         message->message = WM_NULL;
     }
     return result;
@@ -1365,8 +1431,8 @@ void on_module(HMODULE module)
     imports::hook(module, "USER32.dll", "UnhookWindowsHookEx", &unhook_windows_hook, g_unhook_windows_hook);
     if (g_settings.unhook_mouse)
         imports::hook(module, "USER32.dll", "SetCursorPos", &set_cursor_pos, g_set_cursor_pos);
-    if (g_settings.windows_key)
-        imports::hook(module, "USER32.dll", "SetForegroundWindow", &set_foreground_window, g_set_foreground_window);
+    // always: whether it holds the front back is read live (keyboard.windowskeyenabled)
+    imports::hook(module, "USER32.dll", "SetForegroundWindow", &set_foreground_window, g_set_foreground_window);
 }
 
 bool setting(const wchar_t* ini, const wchar_t* key, bool fallback)
@@ -1798,11 +1864,11 @@ void install(const wchar_t* ini)
     g_pads_off.store(setting(ini, L"gamepad.disable", false));
     if (g_pads_off.load())
         log::write(L"Input: gamepad.disable=1: no controller works");
-    g_settings.windows_key = setting(ini, L"keyboard.windowskeyenabled", true);
+    g_windows_key.store(setting(ini, L"keyboard.windowskeyenabled", true));
     g_settings.hook_thread = hook_thread_setting(ini);
     g_settings.unhook_mouse = setting(ini, L"mouse.unhook", true);
     log::write(L"Input: gamepad.disableenumeration=%d keyboard.windowskeyenabled=%d keyboard.hookthread=%d%ls mouse.unhook=%d",
-               g_settings.disable_enumeration, g_settings.windows_key, g_settings.hook_thread,
+               g_settings.disable_enumeration, windows_key(), g_settings.hook_thread,
                under_wine() ? L" (under Wine)" : L"", g_settings.unhook_mouse);
     // Ashita's key, which the launcher writes from the same box of FFXI's gamepad config tool as gamepad.mode's fifth
     // switch. VanaCore took it to mean "always", over the switch: turned off in /vana, the pad still worked in the
@@ -1829,6 +1895,7 @@ void install(const wchar_t* ini)
     // DirectInput is always watched: the mouse over VanaCore's windows mustn't reach the game
     GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
                        reinterpret_cast<LPCWSTR>(&install), &g_self);
+    addon_key_state_hook();
     if (!imports::for_each_module(&on_module))
         log::write(L"Input: could not watch modules load; [input] is ignored");
 }
@@ -1838,6 +1905,26 @@ void frame_press(bool down)
     if (!down && g_frame_press)
         g_drop_buffered = true;
     g_frame_press = down;
+}
+
+bool windows_key_enabled()
+{
+    return windows_key();
+}
+
+void set_windows_key_enabled(bool on)
+{
+    if (g_windows_key.exchange(on) != on) {
+        log::write(L"Input: keyboard.windowskeyenabled=%d", on ? 1 : 0);
+        apply_keyboard_level();
+    }
+}
+
+// the settings read again from the file (/vana, vana.config.set): the Windows keys' only. The rest of this file's
+// settings are read once, at install: they decide which hooks go on.
+void reload(const wchar_t* ini)
+{
+    set_windows_key_enabled(setting(ini, L"keyboard.windowskeyenabled", true));
 }
 
 void modal(bool open)

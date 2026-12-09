@@ -1,69 +1,100 @@
 # Upstream Synchronization Strategy (`CatsAndBoats/VanaCore`)
 
-This repository (`Infomatictek/soulspirexi-client`) tracks the SoulspireXI modern client migration (`CLIENT-MODERN-001`, governed by `DEC-025` and `DEC-026` in `Infomatictek/soulspirexi`).
+This repository (`Infomatictek/soulspirexi-client`) tracks SoulspireXI's native Windows FFXI client fork (`CLIENT-MODERN-001`, governed by `DEC-025`, `DEC-026`, `DEC-030`, and `DEC-043` in `Infomatictek/soulspirexi`).
 
 It is derived from [CatsAndBoats/VanaCore](https://github.com/CatsAndBoats/VanaCore) with full upstream Git history and licensing preserved.
 
 ---
 
-## 1. Pinned Upstream Baseline
+## 1. Pinned Upstream Release & Branching Model
 
 | Field | Value |
 |---|---|
 | Upstream repository | `https://github.com/CatsAndBoats/VanaCore.git` |
 | Upstream remote name | `upstream` |
-| Pinned audited commit | `04545ec52120c2df527ac3c0c4ab32392cfc10c5` |
-| Reference Git tag | `upstream-04545ec5` |
+| Current synchronized upstream release | `v0.9.47` (`79a4c6f668fbe9260bf9c5e55f22192b70adaead`) |
+| Historical audited upstream baseline | `04545ec52120c2df527ac3c0c4ab32392cfc10c5` (`upstream-04545ec5`, `0.9.9`) |
+| Canonical SoulspireXI development branch | `feat/vanacore-native-soulspire` (`v0.9.9-soulspire-native.*` / `v0.9.47-soulspire-native.*`) |
+| Repository `main` branch | Intentionally tracks historical upstream `04545ec5` — **never** develop SoulspireXI features on `main` |
 | Upstream license | `GPL-3.0-or-later` with GNU GPL Section 7 additional permissions (NVIDIA DLSS SDK, AMD FSR SDK, game/plugins/addons) and Section 7 Term 4 (name & logo trademark / proprietary artwork restriction) |
 
 ### Configuring Remotes Locally
 
 ```bash
 git remote add upstream https://github.com/CatsAndBoats/VanaCore.git
-git fetch upstream
+git fetch upstream --tags
+```
+
+New SoulspireXI feature and upstream-sync worktrees must ALWAYS branch from `origin/feat/vanacore-native-soulspire`:
+
+```bash
+git worktree add -b sync/upstream-v0.9.XX <path> origin/feat/vanacore-native-soulspire
 ```
 
 ---
 
-## 2. Branching & Isolation Model
+## 2. Obsolete SoulspireXI Patches Replaced by Upstream `v0.9.47`
 
-- **`main`**: Tracks the owner-approved SoulspireXI client baseline. Never force-push `main`.
-- **Feature branches (`feat/*`, `fix/*`, `sync/*`)**: All SoulspireXI customizations, CI changes, and upstream merges are developed and verified in CI on dedicated branches before owner-authorized promotion.
-- **Minimal divergence principle**: Keep SoulspireXI-specific deltas cleanly separated and well-scoped so upstream bug fixes, DX12 renderer improvements, and FFXI signature updates can be merged cleanly without conflicts.
-
----
-
-## 3. Upstream Synchronization Procedure
-
-When evaluating a newer upstream `CatsAndBoats/VanaCore` commit:
-
-1. **Fetch & Inspect**
-   ```bash
-   git fetch upstream --prune
-   git log --oneline upstream-04545ec5..upstream/main
-   ```
-2. **Audit Before Merging**
-   - Review changes to `src/core/sigs.cpp`, `src/core/input.cpp`, `src/launcher/main.cpp`, `src/core/pivot.cpp`, `src/core/discord.cpp`, `src/gfx/`, and `LICENSING.md` / `THIRD_PARTY_NOTICES.md`.
-   - Verify no CatsEyeXI-specific server defaults, proprietary Vekien logo artwork, plaintext credential handling, or CatsEyeXI-only UI assumptions re-enter SoulspireXI builds.
-   - Verify no unguarded fixed RVAs were introduced that could crash against SoulspireXI's `FFXiMain.dll`.
-3. **Sync on a Dedicated Branch**
-   ```bash
-   git checkout -b sync/upstream-<shortsha> origin/main
-   git merge --no-ff <target-upstream-sha>
-   ```
-4. **Verify via Windows x86 MSVC CI**
-   - Push the sync branch and confirm `.github/workflows/build-windows-x86.yml` completes green (`Release|x86` + `VanaCore.Dlss` `Release|x64`, `VanaCore.SettingsTest` passing, SHA-256 checksums, dependency inventory, build provenance, and licensing compliance checks passing).
-5. **Runtime Verification Gate (`DEC-002`)**
-   - Compilation passing in CI never certifies runtime compatibility. Run the Windows runtime smoke checklist against `play.soulspirexi.com` and attach `logs\vanacore.log` evidence before owner-authorized promotion.
+| Removed Custom Code | Upstream `v0.9.47` Replacement | Notes |
+|---|---|---|
+| `src/shared/vanacore/tls_client.hpp` | `src/shared/vanacore/tls.hpp` | Upstream Schannel TLS 1.2/1.3 (`Credentials13` v5) + SPKI `key_fingerprint` supersedes SoulspireXI's custom `tls_client.hpp`. |
+| Custom `src/launcher/login.{hpp,cpp}` TLS & 3.0.0 framing | Upstream `src/launcher/login.{hpp,cpp}`, `trust.cpp`, `account.cpp` | Native upstream xiloader 2.x/3.0.x negotiation, DPAPI trust tokens, TOFU/pinned keys, and `lobby_tls`/`profile_relay`. |
+| Custom `src/core/loader.cpp` Schannel relay | Upstream `src/core/loader.cpp` (`tls.hpp`) | Uses upstream TLS data/view/profile relay while retaining `loader_startup.hpp`. |
 
 ---
 
-## 4. License & Redistribution Compliance
+## 3. Unavoidable Upstream Engine Modification Inventory
+
+`plugin_api.h` v1 (`docs/plugins/README.md`) covers generic frame, Direct3D8, ImGui, packet, chat/command, and DirectInput hooks, but does **not** expose `FFXiMain.dll` UI sprite/hook integration (`buttons.cpp`, `statuswindow.cpp`, `partylist.cpp`, `labeltext.cpp`, `targetwin.cpp`), CLI/INI credential hardening, HKLM `Interface` read-only registry passthrough, or coordinated game-thread/menu teardown ordering. Accordingly, SoulspireXI retains minimal documented engine integration points while isolating all Soulspire gameplay state, equipment policy, DAT/UI rebranding, and custom HUD textures inside `src/core/soulspire/*`.
+
+| File(s) | Purpose | Can Upstream `plugin_api.h` Replace It? |
+|---|---|---|
+| `src/launcher/{settings.hpp,settings.cpp,main.cpp}` | Default server `play.soulspirexi.com`; refuse `--password`/`--pass`, INI `password=`, and JSON `"password"`; read credentials via `--password-stdin` with `SecureZeroMemory`; SoulspireXI branding. | No (launcher executable runs out-of-process before core/plugins exist). |
+| `src/core/registry.cpp`, `registry_policy.hpp` | Keep retail `HKLM\SOFTWARE\WOW6432Node\PlayOnline*\Interface\0001` read-only passthrough so retail `polcore.dll` (`3C07C1A3`) decrypts `patch.ver`, falling back to HKCU only if absent. | No (installed inside `VanaCore.Core` before plugins initialize). |
+| `src/core/loader.cpp`, `loader_startup.hpp`, `overlay.{hpp,cpp}` | Track `Direct3DCreate8` & `patch.ver` decryption trace; classify pre-`Direct3DCreate8` `GameStart` return (incl. `S_OK`) as `kExitGameStartFailed`. | No (bootloader lifecycle occurs before plugin load). |
+| `src/core/input.cpp`, `sigs.cpp` | Pattern-scan `is_xinput_device` & gamepad selectors safely; guard `FFXiMain.dll` build differences (`0x6AE818B4`). | No (engine signature & input bootstrap). |
+| `src/core/{addons,plugins,lua_api,mcp,discord,pivot}.{hpp,cpp}` | Require `soulspire_core`, default `[addons] ashita.enabled=0`, `4.30` Ashita interface default, `dinput_state` Lua forwarding, `[mcp] available=0` default, SoulspireXI Discord app policy, SoulspireXI + Flintlock server overlays first. | No (`VanaCore.Core` subsystem configuration & load order). |
+| `src/core/packets.cpp`, `shutdown.cpp`, `window.cpp`, `gui.cpp`, `dllmain.cpp` | Forward frame/device/packets/cursor/teardown lifecycle events to `vanacore::soulspire` and ensure deterministic hook teardown order before exit. | Partially (`window`/`gui`/`packets` callbacks exist in `plugin_api.h`, but coordinated `FFXiMain.dll` hook ordering requires `VanaCore.Core` lifecycle). |
+| `src/core/{chat,buttons,partylist,labeltext,targetwin,statuswindow,nameplates}.cpp`, `singlemenu.{hpp,cpp}` | Reuse upstream's existing `FFXiMain.dll` hooks (zero duplicate hooks) for Soul names, Echoes terminology rebrand, Echo nameplate icons, and single-menu cleanup. | No (`plugin_api.h` does not expose `CYySprite` / party / target / nameplate letter draw hooks). |
+| `src/gfx/`, `src/dlss/` | **0 modified lines** — 100% unmodified upstream rendering, DX11/DX12, DLSS, and FSR engine. | N/A (unmodified). |
+
+---
+
+## 4. Repeatable Upstream Synchronization Procedure
+
+1. **Inspect & Compatibility Check (Read-Only):**
+   ```bash
+   git fetch upstream --prune --tags
+   python3 tools/upstream_sync_check.py --target v0.9.XX
+   ```
+   Review generated divergence stats, `git merge-tree` conflict preview, `src/gfx/`/`src/dlss/` deltas, `plugin_api.h` changes, and high-risk security/signature diffs.
+2. **Create Isolated Sync Worktree:**
+   ```bash
+   git worktree add -b feat/vanacore-upstream-0.9.XX ../vanacore-upstream-0.9.XX origin/feat/vanacore-native-soulspire
+   cd ../vanacore-upstream-0.9.XX
+   git merge --no-ff --no-commit v0.9.XX
+   ```
+3. **Resolve Conflicts & Verify Hygiene:**
+   - Never restore CatsEyeXI server defaults, Discord App IDs, forced `cexidats`/`cexislots`/`customcolors` plugins, plaintext `--password` acceptance, or proprietary Vekien artwork (`assets/logo*.png`, `assets/banner.png`, `assets/appbg.png`, `assets/discord_cover.png`, `assets/download_retail.png`, `assets/play.png`, `assets/pol.png`, `addons/vanacore/vana/banner.png`, `dlss/nvngx_dlssnr.dll`).
+   - Run locally:
+     ```bash
+     python3 tools/verify_soulspire_hygiene.py
+     python3 tools/upstream_sync_check.py --target v0.9.XX
+     ```
+4. **Verify via Public Windows x86 MSVC CI (`$0.00` hosted `windows-latest`):**
+   - Push the sync branch (`feat/vanacore-upstream-0.9.XX`) — **never** push `v*` tags or protected branches before owner review.
+   - Verify `.github/workflows/build-windows-x86.yml` passes: `Release|x86` + `Dlss x64`, `VanaCore.SettingsTest.exe`, `VanaCore.GfxTest` compile, `equipment_slots_test.exe`, `tools/luatest/run.cmd`, `tools/luacoretest/run.cmd`, CLI `--password` refusal, `verify_soulspire_hygiene.py --package-dir`, dependency inventory, and `build-provenance.json`.
+5. **Runtime Verification Gate (`DEC-002` / `BLK-005`):**
+   - CI passing sets `runtime_certified: false`. Never promote or set `clientVerified: true` without live native Windows VM / client verification against `play.soulspirexi.com` (`logs\vanacore.log` + `/test certifications` evidence).
+
+---
+
+## 5. License & Redistribution Compliance
 
 Every build artifact generated from this repository MUST:
 
 1. Preserve `LICENSE` (`LICENSE.txt`), `LICENSING.md`, `THIRD_PARTY_NOTICES.md`, and `licenses/` (`LICENSE-NVIDIA-DLSS.txt`, `LICENSE-AMD-FSR-SDK.md`, and Ashita SDK GPL/LGPL texts).
 2. Comply with GPL Section 7 Term 4 in any modified SoulspireXI distribution:
    - Never present a modified build as upstream VanaCore or as made/endorsed by Vekien (state clearly that it is based on VanaCore).
-   - Remove and replace all proprietary all-rights-reserved Vekien logo images (`assets/logo*.png`, `addons/vanacore/vana/logo.png`, `src/launcher/VanaCore.ico`).
-3. Verify third-party binary SDKs strictly against pinned SHA-256 hashes (`third_party/dlss/fetch-dlss.ps1`, `third_party/fsr/fetch-fsr.ps1`) and never bundle restricted binaries such as `nvngx_dlssnr.dll`.
+   - Remove and replace all proprietary all-rights-reserved Vekien artwork and ensure exact Corresponding Source is available in `Infomatictek/soulspirexi-client`.
+3. Verify third-party binary SDKs strictly against pinned SHA-256 hashes (`third_party/dlss/fetch-dlss.ps1`, `third_party/fsr/fetch-fsr.ps1`), keep private symbols (`VanaCore.Core.map`, `*.pdb`, `dependency-inventory.json`) out of the runnable ZIP, and never bundle restricted binaries such as `nvngx_dlssnr.dll`.

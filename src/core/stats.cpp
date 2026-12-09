@@ -14,10 +14,12 @@
 #include <functional>
 #include <map>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include <share.h>
 #include <shellapi.h>
+#include <shlobj.h>
 
 #include <vanacore/version.hpp>
 
@@ -94,6 +96,7 @@ struct Acc {
     double pipelines = 0.0;
     double grass = 0.0, grass_tufts = 0.0; // making squares of grass tufts (of direct3d), and the tufts made
     double redrawn = 0.0;                  // the moving things drawn again for DLSS's or FSR's motion and masks
+    double world[VANA_GFX_WORKS] = {};     // VanaCore's world's work (of direct3d): True Sky, Mass Grass, the weather...
 };
 
 // A stretch of frames, collected: a look's (half a second's, or five), or a recording's (its looks added up)
@@ -129,6 +132,8 @@ void add(Window& into, const Window& w)
     a.encode += b.encode, a.gpu_wait += b.gpu_wait, a.swap += b.swap, a.helper += b.helper, a.gpu += b.gpu, a.draws += b.draws;
     a.upload += b.upload, a.skipped += b.skipped, a.pipelines += b.pipelines;
     a.grass += b.grass, a.grass_tufts += b.grass_tufts, a.redrawn += b.redrawn;
+    for (int k = 0; k < VANA_GFX_WORKS; ++k)
+        a.world[k] += b.world[k];
     into.seconds += w.seconds;
     for (int s = 0; s < kSectionCount; ++s)
         into.sections[s] += w.sections[s];
@@ -213,6 +218,7 @@ struct EventRow {
     std::string name;
     double ms = 0.0;    // a frame's
     double calls = 0.0; // a frame's
+    double most = 0.0;  // the most a frame of it has cost: what the rows are ordered by, so they keep their places
 };
 std::map<std::string, std::map<std::string, std::pair<double, unsigned>>> g_events; // addon -> event -> ms, calls (this window)
 std::map<std::string, std::vector<EventRow>> g_event_view;                           // ... as of the last look, per frame
@@ -248,8 +254,12 @@ Profile g_profile; // the last one stopped
 bool g_open = false;
 bool g_hold = false; // Pause: the numbers stay as they are
 bool g_sample = false; // Record Stats Report: the recording runs
+bool g_hidden = false; // /vana stats <seconds> with the window closed: it collects as if open, not drawn, and closes at the end
+int g_timed = 0; // /vana stats <seconds>: how long the recording runs (0: until it's stopped)
+constexpr int kMostSeconds = 600;
 bool g_saved_now = false; // the stop has just written the recording's report: the button reads Saved for a moment
-bool save_report();
+bool g_reveal = true; // the recording's report is shown in Explorer: the player started it (the button, or typed), not a tool
+bool save_report(bool reveal);
 void shadows_start(); // (stats_shadows.hpp)
 void shadows_stop();
 std::string settings_text();
@@ -281,6 +291,8 @@ void watch(const frametime::Parts& p)
         a.encode += g.encode_ms, a.gpu_wait += g.gpu_wait_ms, a.swap += g.swap_ms, a.helper += g.helper_wait_ms, a.gpu += g.gpu_ms;
         a.draws += g.draws, a.upload += g.upload_kb, a.skipped += g.skipped, a.pipelines += g.pipelines;
         a.grass += g.grass_ms, a.grass_tufts += g.grass_tufts, a.redrawn += g.redrawn;
+        for (int k = 0; k < VANA_GFX_WORKS; ++k)
+            a.world[k] += g.work_ms[k];
     }
 }
 
@@ -288,6 +300,7 @@ void watch(const frametime::Parts& p)
 // and the settings in it), whether the press that stops it ended it or the window's close
 void stop_recording()
 {
+    g_timed = 0;
     if (!sampler::running())
         return;
     sampler::stop();
@@ -297,7 +310,7 @@ void stop_recording()
         chat::echo("stats: the recording ended before a look was taken; nothing saved");
         return;
     }
-    if (save_report())
+    if (save_report(g_reveal))
         g_saved_now = true;
 }
 
@@ -318,6 +331,7 @@ void set_open(bool open)
     if (open == g_open)
         return;
     g_open = open;
+    g_hidden = false;
     g_collecting = open;
     drop_window();
     g_last_frame = {};
@@ -509,6 +523,40 @@ Node part_node(const Window& w, int s, double fk)
     return part;
 }
 
+// VanaCore's world on the CPU (True Sky, Mass Grass, the weather...): its own draws and their work, done in the game's
+// Direct3D calls (at the scene's end; the sky at the world's first draw), each as named for its part of the GPU
+Node world_cpu(const Acc& a)
+{
+    Node world = leaf("VanaCore's world (True Sky, Mass Grass, water, the weather...), inside the above", 0.0);
+    for (int k = 0; k < VANA_GFX_WORKS; ++k) {
+        Node work = leaf(vanacore_gfx_work_name(k), a.world[k] / a.gfx);
+        if (k == VANA_GFX_WORK_GRASS && a.grass > 0.0)
+            work.children.push_back(leaf("Squares of tufts made as you come up to them (grass.build)", a.grass / a.gfx));
+        world.ms += work.ms;
+        if (work.ms > 0.0005)
+            world.children.push_back(std::move(work));
+    }
+    sort_by_time(world.children);
+    return world;
+}
+
+// A GPU scope's parts that are VanaCore's world (VANA_GPU_PART_WORLD on: True Sky, Mass Grass, the weather...): two or more
+// as one line under it, each in that; one as it is
+void world_parts(Node& scope, std::vector<Node>& world)
+{
+    if (world.size() < 2) {
+        for (Node& n : world)
+            scope.children.push_back(std::move(n));
+        return;
+    }
+    Node group = leaf("VanaCore's world (True Sky, Mass Grass, water, the weather...)", 0.0);
+    for (const Node& n : world)
+        group.ms += n.ms;
+    group.children = std::move(world);
+    sort_by_time(group.children);
+    scope.children.push_back(std::move(group));
+}
+
 // `over`: the time the counts that aren't a frame's are over ("in this half second")
 View build(const Window& w, const char* over)
 {
@@ -548,7 +596,7 @@ View build(const Window& w, const char* over)
     if (a.gfx > 0) {
         d3d.children.push_back(leaf("(DirectX 12) drawing the calls into command lists, inside the above", a.encode / a.gfx));
         d3d.children.push_back(leaf("(DirectX 12) waiting for the GPU to free a frame, inside the above", a.gpu_wait / a.gfx));
-        d3d.children.push_back(leaf("Grass: squares of tufts made as you come up to them (grass.build), inside the above", a.grass / a.gfx));
+        d3d.children.push_back(world_cpu(a));
     }
 
     // VanaCore's own work, by part, with each addon
@@ -596,7 +644,8 @@ View build(const Window& w, const char* over)
             if (ms > 0.0005) {
                 Node scope = leaf(vanacore_gfx_scope_name(i), ms);
                 scope.measure = i == VANA_GPU_SCOPE_COMPOSITE;
-                // its passes, the GPU idle between command lists, the rest
+                // its passes, the GPU idle between command lists, the rest; VanaCore's world's together
+                std::vector<Node> world;
                 for (int p = 0; p < VANA_GPU_PARTS; ++p) {
                     const double part_ms = w.gpu_parts[i][p] * gk;
                     if (part_ms <= 0.0005)
@@ -638,8 +687,9 @@ View build(const Window& w, const char* over)
                         else if (w.measuring)
                             part.note = "measuring each feature...";
                     }
-                    scope.children.push_back(std::move(part));
+                    (p >= VANA_GPU_PART_WORLD ? world : scope.children).push_back(std::move(part));
                 }
+                world_parts(scope, world);
                 sort_by_time(scope.children);
                 if (scope.children.size() == 1 && scope.children[0].children.empty() && !scope.measure)
                     scope.children.clear(); // one part: the scope itself
@@ -758,6 +808,38 @@ bool sampled_trees(Node& all, Node& slow)
     return true;
 }
 
+// This look's ms and calls into the rows a window shows, keeping every row it has ever shown: one that didn't fire in
+// this look reads zero instead of going away, and the rows stay ordered by the most each has cost. A table that keeps
+// its height and its order can be read, and the buttons under it stay where the cursor went for them.
+template <class Events>
+void keep_rows(std::map<std::string, std::vector<EventRow>>& view, const std::map<std::string, Events>& collected, double fk)
+{
+    for (auto& [name, rows] : view)
+        for (EventRow& row : rows)
+            row.ms = row.calls = 0.0;
+    for (const auto& [name, events] : collected) {
+        std::vector<EventRow>& rows = view[name];
+        bool order = false;
+        for (const auto& [event, value] : events) {
+            const std::string& key = event;
+            auto row = std::find_if(rows.begin(), rows.end(), [&key](const EventRow& r) { return r.name == key; });
+            if (row == rows.end()) {
+                rows.push_back({key});
+                row = rows.end() - 1;
+                order = true;
+            }
+            row->ms = value.first * fk;
+            row->calls = value.second * fk;
+            if (row->ms > row->most) {
+                row->most = row->ms;
+                order = true; // its place among the others can have changed
+            }
+        }
+        if (order)
+            std::sort(rows.begin(), rows.end(), [](const EventRow& x, const EventRow& y) { return x.most > y.most; });
+    }
+}
+
 // What the window shows, from the look's Window
 void refresh(const Window& w)
 {
@@ -767,13 +849,10 @@ void refresh(const Window& w)
     g_addon_view.clear();
     for (const auto& [name, ms] : g_addons)
         g_addon_view[name] = ms * fk;
-    g_event_view.clear();
-    for (const auto& [name, events] : g_events) {
-        std::vector<EventRow>& rows = g_event_view[name];
-        for (const auto& [event, value] : events)
-            rows.push_back({event, value.first * fk, value.second * fk});
-        std::sort(rows.begin(), rows.end(), [](const EventRow& x, const EventRow& y) { return x.ms > y.ms; });
-    }
+    // A row stays once its event has been seen and reads zero for the looks it doesn't fire in, and the rows are ordered
+    // by the most each has cost, not by this look's: the list keeps its height and its order, so what's under it (Start
+    // profiling) doesn't move out from under the cursor as events come and go. set_open clears them.
+    keep_rows(g_event_view, g_events, fk);
     if (!g_detail.empty()) {
         addons::Info info;
         if (g_memory_of != g_detail) {
@@ -789,15 +868,11 @@ void refresh(const Window& w)
 
     // each plugin's calls, all of them, per frame, for its window
     g_plugin_view.clear();
-    g_plugin_event_view.clear();
+    keep_rows(g_plugin_event_view, g_plugin_events, fk);
     for (const auto& [name, events] : g_plugin_events) {
-        std::vector<EventRow>& rows = g_plugin_event_view[name];
         double total = 0.0;
-        for (const auto& [event, value] : events) {
-            rows.push_back({event, value.first * fk, value.second * fk});
+        for (const auto& [event, value] : events)
             total += value.first * fk;
-        }
-        std::sort(rows.begin(), rows.end(), [](const EventRow& x, const EventRow& y) { return x.ms > y.ms; });
         g_plugin_view[name] = total;
     }
     if (!g_plugin_detail.empty()) {
@@ -950,7 +1025,7 @@ ImU32 colour(int index, float alpha = 1.0f)
 }
 
 // A bar of the parts of `total`, each its width and colour, with its name when the mouse is on it; `label` before it
-void stacked_bar(const char* id, const char* label, const Node& root, double total)
+[[maybe_unused]] void stacked_bar(const char* id, const char* label, const Node& root, double total)
 {
     const ImVec2 origin = ImGui::GetCursorScreenPos();
     const float label_w = S(42);
@@ -997,7 +1072,7 @@ void stacked_bar(const char* id, const char* label, const Node& root, double tot
 
 // The recording over time: each look's average frame (blue) and its slowest (amber), with what a look was when the
 // mouse is on it
-void timeline_plot(const std::vector<Point>& points)
+[[maybe_unused]] void timeline_plot(const std::vector<Point>& points)
 {
     if (points.size() < 2)
         return;
@@ -1035,6 +1110,12 @@ void timeline_plot(const std::vector<Point>& points)
 
 // The search box's text, lower case: empty shows everything
 std::string g_filter;
+
+// The title bar's tree button: its click's, for the tree's top rows (the CPU, the GPU, the counters) at the next draw, 0
+// nothing, 1 all closed, 2 all open; and whether any of them was open when last drawn, and in the draw going on
+int g_fold = 0;
+bool g_tops_open = true, g_tops_now = false;
+int g_tops_drawn = 0;
 
 bool name_matches(const std::string& name)
 {
@@ -1101,6 +1182,8 @@ void row(const Node& n, double frame_ms, int top_index, double open_share = 0.0,
     if (top_index >= 0) {
         ImGui::PushStyleColor(ImGuiCol_Text, colour(top_index));
         push_font(g_fonts.semi, kText);
+        if (g_fold != 0 && !is_leaf)
+            ImGui::SetNextItemOpen(g_fold == 2, ImGuiCond_Always); // the title bar's tree button (what's under them stays as it was)
     }
     if (filtering && !matched && !above_matched && !is_leaf)
         ImGui::SetNextItemOpen(true, ImGuiCond_Always); // down to what matched
@@ -1108,6 +1191,7 @@ void row(const Node& n, double frame_ms, int top_index, double open_share = 0.0,
     const bool open = ImGui::TreeNodeEx(n.name.c_str(), flags);
     row_label(n, label_x, open && !is_leaf);
     if (top_index >= 0) {
+        g_tops_now |= open && !is_leaf, ++g_tops_drawn;
         ImGui::PopFont();
         ImGui::PopStyleColor();
     }
@@ -1463,6 +1547,9 @@ void draw_addon_detail(double frame_ms)
                 headers_row();
                 for (const EventRow& row : events) {
                     ImGui::TableNextRow();
+                    const bool idle = row.calls <= 0.0; // seen before, nothing in this look: dim, in its place, reading zero
+                    if (idle)
+                        ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
                     ImGui::TableNextColumn();
                     ImGui::TextUnformatted(row.name.c_str());
                     if (row.name == "frame") {
@@ -1475,6 +1562,8 @@ void draw_addon_detail(double frame_ms)
                     right_text("%.2f", row.calls);
                     ImGui::TableNextColumn();
                     right_text("%.4f", row.calls > 0 ? row.ms / row.calls : 0.0);
+                    if (idle)
+                        ImGui::PopStyleColor();
                 }
                 ImGui::EndTable();
             }
@@ -1642,6 +1731,9 @@ void draw_plugin_detail(double frame_ms)
             headers_row();
             for (const EventRow& row : view->second) {
                 ImGui::TableNextRow();
+                const bool idle = row.calls <= 0.0; // seen before, nothing in this look: dim, in its place, reading zero
+                if (idle)
+                    ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
                 ImGui::TableNextColumn();
                 ImGui::TextUnformatted(row.name.c_str());
                 ImGui::TableNextColumn();
@@ -1650,6 +1742,8 @@ void draw_plugin_detail(double frame_ms)
                 right_text("%.2f", row.calls);
                 ImGui::TableNextColumn();
                 right_text("%.4f", row.calls > 0 ? row.ms / row.calls : 0.0);
+                if (idle)
+                    ImGui::PopStyleColor();
             }
             ImGui::EndTable();
         }
@@ -1816,7 +1910,7 @@ void header()
         std::snprintf(text, sizeof text, "GPU %.2f ms", g_gpu_ms);
         big_text(text, &kHeading, kNumber);
     }
-    std::snprintf(text, sizeof text, "%s over %s%s; hover a bar for its part", g_hold ? "Paused: averaged" : "Averaged", window_words(),
+    std::snprintf(text, sizeof text, "%s over %s%s",g_hold ? "Paused: averaged" : "Averaged", window_words(),
                   g_gpu_seen ? "" : ", GPU not timed (DirectX 12 only)");
     note(text);
 }
@@ -1856,8 +1950,10 @@ void controls()
                               "in logs, one file with everything. /vana stats save writes what this window shows at any time.%s%s",
                               g_saved.empty() ? "" : "\nLast saved: ", g_saved.c_str());
     }
-    if (clicked)
+    if (clicked) {
         g_sample = !g_sample;
+        g_reveal = true; // the player's own press, to start it or to stop it
+    }
     if (sampler::running()) {
         ImGui::Spacing();
         recording_pill(S(30), w);
@@ -1877,28 +1973,6 @@ void controls()
     }
     if (ImGui::IsItemHovered())
         ImGui::SetTooltip("Each look at the numbers is the average of five seconds, instead of half a second:\nsteadier to read, slower to follow a change");
-}
-
-// The search box, as the /vana window's: darker than the page with a lighter edge (the accent's while it's typed in),
-// the magnifier in it
-void search_box(char* buffer, size_t size)
-{
-    const ImVec2 at = ImGui::GetCursorScreenPos();
-    const float w = ImGui::GetContentRegionAvail().x, h = S(32);
-    const ImVec2 end(at.x + w, at.y + h);
-    ImDrawList* dl = ImGui::GetWindowDrawList();
-    dl->AddRectFilled(at, end, u32(P::search), S(4));
-    icon(dl, at.x + S(15), at.y + h * 0.5f, kIconSearch, P::dim, 12.0f);
-    ImGui::SetCursorScreenPos(ImVec2(at.x + S(28), at.y));
-    ImGui::SetNextItemWidth(w - S(32));
-    for (const ImGuiCol frame : {ImGuiCol_FrameBg, ImGuiCol_FrameBgHovered, ImGuiCol_FrameBgActive})
-        ImGui::PushStyleColor(frame, vec4(P::search, 0.0f));
-    ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(S(2), std::floor((h - ImGui::GetFontSize()) * 0.5f)));
-    ImGui::InputTextWithHint("##stats_search", "Search: an addon, a texture, a pass, a function...", buffer, size);
-    const bool active = ImGui::IsItemActive(), hovered = ImGui::IsItemHovered();
-    ImGui::PopStyleVar();
-    ImGui::PopStyleColor(3);
-    dl->AddRect(at, end, u32(active ? P::accent_lo : hovered ? mix(P::search_edge, P::accent_lo, 0.5f) : P::search_edge), S(4));
 }
 
 } // namespace
@@ -1992,6 +2066,11 @@ void on_frame()
 {
     if (!g_open)
         return;
+    if (g_hidden && !g_sample && !sampler::running()) { // the timed recording it was open for is over
+        set_open(false);
+        g_saved_now = false;
+        return;
+    }
     LARGE_INTEGER now;
     QueryPerformanceCounter(&now);
     if (g_last_frame.QuadPart != 0) {
@@ -2020,7 +2099,11 @@ void on_frame()
             g_window_start = now;
             return;
         }
+        g_timed = 0;
+        chat::echo("stats: the recording couldn't start");
     }
+    if (g_timed > 0 && sampler::running() && recording_seconds(g_recording) >= g_timed) // /vana stats <seconds>: its time is up
+        g_sample = false;
     const bool stopping = !g_sample && sampler::running();
     if (g_window_start.QuadPart == 0) {
         g_window_start = now;
@@ -2041,13 +2124,15 @@ void on_frame()
 
 void draw()
 {
-    if (!g_open || !gui::in_frame())
+    if (!g_open || g_hidden || !gui::in_frame())
         return;
     draw_addon_detail(g_frame_ms);
     draw_plugin_detail(g_frame_ms);
-    // 1000 wide at the least (less on a screen too narrow for it): the window's size is kept in config\imgui.ini
-    ImGui::SetNextWindowSize(ImVec2(1000.0f, 620.0f), ImGuiCond_FirstUseEver);
-    ImGui::SetNextWindowSizeConstraints(ImVec2(std::min(1000.0f, ImGui::GetIO().DisplaySize.x * 0.9f), 0.0f), ImVec2(FLT_MAX, FLT_MAX));
+    // One column: Record Stats Report with Pause and 5s average, the frame's numbers, the PC's and the card's readings.
+    // The frame's parts (the bars, the tree, the sampled game code) are only in the report now, not in the window.
+    // Narrow: a size kept in config\imgui.ini from when the window had the tree beside it is held to the most here.
+    ImGui::SetNextWindowSize(ImVec2(260.0f, 560.0f), ImGuiCond_FirstUseEver);
+    ImGui::SetNextWindowSizeConstraints(ImVec2(230.0f, 0.0f), ImVec2(360.0f, FLT_MAX));
     ImGui::SetNextWindowPos(ImVec2(60.0f, 100.0f), ImGuiCond_FirstUseEver);
     bool open = true;
     push_theme();
@@ -2059,101 +2144,13 @@ void draw()
     }
     title_bar(kIconStats, "Stats", nullptr, open);
 
-    // Two columns, a rule between them. The left (20%): Record Stats Report with Pause and 5s average, the frame's numbers,
-    // the PC's and the card's readings. The right: the power and clocks in a line, the frame's parts as bars, the search
-    // and the tree. Each scrolls on its own.
-    const ImVec2 top = ImGui::GetCursorScreenPos();
-    const float gap = S(24), left_w = std::floor((ImGui::GetContentRegionAvail().x - gap) * 0.20f);
-    const float bottom = top.y + ImGui::GetContentRegionAvail().y;
-    ImGui::GetWindowDrawList()->AddLine(ImVec2(top.x + left_w + gap * 0.5f, top.y), ImVec2(top.x + left_w + gap * 0.5f, bottom), u32(P::line));
     const hwmon::Reading hw = hwmon::latest();
-    ImGui::BeginChild("##stats_left", ImVec2(left_w, 0.0f), ImGuiChildFlags_None, ImGuiWindowFlags_NoNavInputs);
+    ImGui::BeginChild("##stats_left", ImVec2(0.0f, 0.0f), ImGuiChildFlags_None, ImGuiWindowFlags_NoNavInputs);
     controls();
     ImGui::Spacing();
     ImGui::Spacing();
     header();
     hardware_rows(hw);
-    ImGui::EndChild();
-    ImGui::SameLine(0.0f, gap);
-    ImGui::BeginChild("##stats_right", ImVec2(0.0f, 0.0f), ImGuiChildFlags_None, ImGuiWindowFlags_NoNavInputs);
-
-    // amber while something holds the PC back
-    note(hardware_line().c_str(), hw.throttled || !cpu_held(hw).empty() || (hw.power && !hw.ac) ? P::amber : P::dim);
-
-    if (g_have) {
-        ImGui::Spacing();
-        stacked_bar("cpu", "CPU", g_cpu, g_frame_ms);
-        if (g_gpu_seen)
-            stacked_bar("gpu", "GPU", g_gpu, std::max(g_gpu_ms, 0.001));
-    }
-    ImGui::Spacing();
-    {
-        static char buffer[64] = "";
-        search_box(buffer, sizeof buffer);
-        g_filter = buffer;
-        for (char& c : g_filter)
-            c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-    }
-
-    if (g_have) {
-        ImGui::Spacing();
-
-        const auto table = [](const char* id, const auto& rows) {
-            if (ImGui::BeginTable(id, 4,ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersInnerV | ImGuiTableFlags_Resizable | ImGuiTableFlags_ScrollY,
-                                  ImVec2(0.0f, ImGui::GetContentRegionAvail().y))) {
-                ImGui::TableSetupScrollFreeze(0, 1);
-                ImGui::TableSetupColumn("What", ImGuiTableColumnFlags_WidthStretch, 3.0f);
-                ImGui::TableSetupColumn("ms", ImGuiTableColumnFlags_WidthFixed, S(66));
-                ImGui::TableSetupColumn("mem (MB)",ImGuiTableColumnFlags_WidthFixed, S(76));
-                ImGui::TableSetupColumn("cpu", ImGuiTableColumnFlags_WidthStretch, 1.4f);
-                headers_row();
-                rows();
-                ImGui::EndTable();
-            }
-        };
-        // the CPU: the frame as one line, its parts under it; then the GPU and the counters
-        const auto frame_rows = [&] {
-            row(g_cpu, g_frame_ms, 0);
-            if (g_gpu_seen)
-                row(g_gpu, g_frame_ms, 1);
-            if (!g_counters.children.empty())
-                row(g_counters, g_frame_ms, 2);
-        };
-        if (!g_sample && !g_recording.have) {
-            table("frame", frame_rows);
-        } else if (ImGui::BeginTabBar("stats_tabs")) {
-            if (ImGui::BeginTabItem("Frame (CPU and GPU)")) {
-                table("frame", frame_rows);
-                ImGui::EndTabItem();
-            }
-            if (ImGui::BeginTabItem("Game code (sampled)")) {
-                if (!g_sampled_seen) {
-                    ImGui::TextWrapped(g_hold ? "Paused: turn Pause off, and the samples come in at the next look."
-                                              : "Sampling... the first results come in at the next look.");
-                } else {
-                    const std::string length = minutes(recording_seconds(g_recording));
-                    ImGui::TextDisabled("%s%s", g_sampled.name.c_str(), g_sampled.note.empty() ? "" : (" - " + g_sampled.note).c_str());
-                    if (sampler::running())
-                        ImGui::TextDisabled("Recording for %s, since %s: all of it so far", length.c_str(), g_recording.started);
-                    else
-                        ImGui::TextDisabled("The recording of %s from %s, stopped (%s); Record Stats Report starts another", length.c_str(),
-                                            g_recording.started, (g_saved.empty() ? std::string("not saved") : "saved to " + g_saved).c_str());
-                    timeline_plot(g_recording.timeline);
-                    table("sampled", [&] {
-                        int i = 0;
-                        for (const Node& group : g_sampled.children) {
-                            const int index = i++;
-                            row(group, g_sampled.ms, index, index == 1 ? 0.08 : 0.0); // the call tree opens down the functions that matter
-                        }
-                        if (!g_slow.children.empty())
-                            row(g_slow, g_slow.ms, i, 0.08);
-                    });
-                }
-                ImGui::EndTabItem();
-            }
-            ImGui::EndTabBar();
-        }
-    }
     ImGui::EndChild();
 
     end_window(true);
@@ -2162,18 +2159,50 @@ void draw()
         set_open(false);
 }
 
-bool command(const std::vector<std::string>& parts)
+// /vana stats <seconds>: a recording that stops by itself, as Record Stats Report's otherwise; without the window if it's closed.
+// typed: the player's own, so its report is shown in Explorer at the end (g_reveal); a tool's is only written
+void record_timed(const std::string& option, bool typed)
+{
+    const int seconds = std::min(std::atoi(option.substr(0, 6).c_str()), kMostSeconds);
+    if (seconds <= 0) {
+        chat::echo("stats: a timed recording is 1 to 600 seconds: /vana stats <seconds>");
+        return;
+    }
+    if (g_sample || sampler::running()) {
+        chat::echo("stats: recording already (Stop Recording in /vana stats, or /vana stats off, ends it)");
+        return;
+    }
+    if (!g_open) {
+        set_open(true);
+        g_hidden = true;
+    }
+    g_timed = seconds;
+    g_sample = true;
+    g_reveal = typed;
+    chat::echo("stats: recording for " + std::to_string(seconds) + (seconds == 1 ? " second" : " seconds") +
+               ". The final report will be saved to the logs folder.");
+}
+
+bool command(const std::vector<std::string>& parts, bool typed)
 {
     const std::string option = parts.size() > 1 ? parts[1] : "";
     if (option == "save") {
-        save_report();
+        save_report(typed);
+        return true;
+    }
+    const std::string digits = option.substr(0, option.find_last_not_of('s') + 1); // "30" or "30s"
+    if (!digits.empty() && digits.find_first_not_of("0123456789") == std::string::npos) {
+        record_timed(digits, typed);
         return true;
     }
     if (option != "" && option != "on" && option != "off") {
-        chat::echo("/vana stats [on|off|save]: where a frame's time goes, as a tree (CPU, Direct3D calls, VanaCore, addons, GPU)");
+        chat::echo("/vana stats [on|off|save|<seconds>]: where a frame's time goes, as a tree (CPU, Direct3D calls, VanaCore, addons, GPU)");
         return true;
     }
-    set_open(option == "on" ? true : option == "off" ? false : !g_open);
+    const bool open = option == "on" ? true : option == "off" ? false : !g_open || g_hidden;
+    if (open)
+        g_hidden = false; // a timed recording's: shown from here on
+    set_open(open);
     return true;
 }
 

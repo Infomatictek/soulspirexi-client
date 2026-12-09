@@ -80,10 +80,12 @@ exit /b 0</Command>
     <ClCompile Include="addon_fault.cpp" />
     <ClCompile Include="addon_trace.cpp" />
     <ClCompile Include="addons.cpp" />
+    <ClCompile Include="addonmsg.cpp" />
     <ClCompile Include="addonpkg.cpp" />
     <ClCompile Include="addonpkg_link.cpp" />
     <ClCompile Include="addonpkg_lua.cpp" />
     <ClCompile Include="addonpkg_win.cpp" />
+    <ClCompile Include="relief_pack.cpp" />
     <ClCompile Include="zipread.cpp" />
     <ClCompile Include="aliases.cpp" />
     <ClCompile Include="alliancelist.cpp" />
@@ -92,9 +94,12 @@ exit /b 0</Command>
     <ClCompile Include="tpbar.cpp" />
     <ClCompile Include="partylist.cpp" />
     <ClCompile Include="partyrows.cpp" />
+    <ClCompile Include="mousewalk.cpp" />
+    <ClCompile Include="windowfx.cpp" />
     <ClCompile Include="noblink.cpp" />
     <ClCompile Include="fishing.cpp" />
     <ClCompile Include="autologin.cpp" />
+    <ClCompile Include="titlesnow.cpp" />
     <ClCompile Include="chatpages.cpp" />
     <ClCompile Include="helpbar.cpp" />
     <ClCompile Include="backdrop.cpp" />
@@ -109,6 +114,8 @@ exit /b 0</Command>
     <ClCompile Include="camera.cpp" />
     <ClCompile Include="framepacing.cpp" />
     <ClCompile Include="gearload.cpp" />
+    <ClCompile Include="fightwatch.cpp" />
+    <ClCompile Include="freezewatch.cpp" />
     <ClCompile Include="hideui.cpp" />
     <ClCompile Include="itemcount.cpp" />
     <ClCompile Include="itemlist.cpp" />
@@ -136,6 +143,7 @@ exit /b 0</Command>
     <ClCompile Include="chattabs.cpp" />
     <ClCompile Include="chatfont.cpp" />
     <ClCompile Include="chatline.cpp" />
+    <ClCompile Include="chattext.cpp" />
     <ClCompile Include="clipboard.cpp" />
     <ClCompile Include="commands.cpp" />
     <ClCompile Include="configmenu.cpp" />
@@ -160,6 +168,7 @@ exit /b 0</Command>
     <ClCompile Include="compat\ashita\memory.cpp" />
     <ClCompile Include="compat\ashita\paths.cpp" />
     <ClCompile Include="compat\ashita\resources.cpp" />
+    <ClCompile Include="compat\ashita\xiuiplus.cpp" />
     <ClCompile Include="compat\windower\host.cpp">
       <!-- Not host.obj: compat\ashita\host.cpp makes that. -->
       <ObjectFileName>$(IntDir)windower_%(Filename).obj</ObjectFileName>
@@ -175,6 +184,7 @@ exit /b 0</Command>
     </ClCompile>
     <ClCompile Include="craftlog.cpp" />
     <ClCompile Include="crash.cpp" />
+    <ClCompile Include="crowd.cpp" />
     <!-- renderer=d3d9: every Direct3D call the game makes runs through it, so optimized in Debug too
          (as VanaCore.Gfx is) -->
     <ClCompile Include="d3d9.cpp">
@@ -185,6 +195,7 @@ exit /b 0</Command>
     <ClCompile Include="dat_textures.cpp" />
     <ClCompile Include="bumpmap.cpp" />
     <ClCompile Include="casters.cpp" />
+    <ClCompile Include="tall_trees.cpp" />
     <ClCompile Include="distance.cpp" />
     <ClCompile Include="dllmain.cpp" />
     <ClCompile Include="framerate.cpp" />
@@ -197,12 +208,17 @@ exit /b 0</Command>
     <ClCompile Include="gmicons.cpp" />
     <ClCompile Include="graphics.cpp" />
     <ClCompile Include="grass_assets.cpp" />
+    <ClCompile Include="birds_assets.cpp" />
+    <ClCompile Include="bare_ground.cpp" />
     <ClCompile Include="grass_floors.cpp" />
     <ClCompile Include="gui.cpp" />
     <ClCompile Include="layout.cpp" />
     <ClCompile Include="image.cpp" />
     <ClCompile Include="imports.cpp" />
     <ClCompile Include="client.cpp" />
+    <ClCompile Include="pollogin.cpp" />
+    <ClCompile Include="polviewer.cpp" />
+    <ClCompile Include="pollocks.cpp" />
     <ClCompile Include="clients.cpp" />
     <ClCompile Include="ini.cpp" />
     <ClCompile Include="inicache.cpp" />
@@ -239,9 +255,11 @@ exit /b 0</Command>
     <ClCompile Include="pivot.cpp" />
     <ClCompile Include="plugin_fault.cpp" />
     <ClCompile Include="plugin_memory.cpp" />
+    <ClCompile Include="folders.cpp" />
     <ClCompile Include="plugins.cpp" />
     <ClCompile Include="pluginapi.cpp" />
     <ClCompile Include="registry.cpp" />
+    <ClCompile Include="smoothfps.cpp" />
     <ClCompile Include="scan.cpp" />
     <ClCompile Include="sigs.cpp" />
     <ClCompile Include="font_folder.cpp" />
@@ -249,8 +267,10 @@ exit /b 0</Command>
     <ClCompile Include="screenshot.cpp" />
     <ClCompile Include="abtest.cpp" />
     <ClCompile Include="zoneload.cpp" />
+    <ClCompile Include="logclean.cpp" />
     <ClCompile Include="debugrec.cpp" />
     <ClCompile Include="perf.cpp" />
+    <ClCompile Include="console.cpp" />
     <ClCompile Include="phraselist.cpp" />
     <ClCompile Include="raise.cpp" />
     <ClCompile Include="hwmon.cpp" />
@@ -264,6 +284,7 @@ exit /b 0</Command>
     <ClCompile Include="shutdown.cpp" />
     <ClCompile Include="gamesave.cpp" />
     <ClCompile Include="text.cpp" />
+    <ClCompile Include="decorations.cpp" />
     <ClCompile Include="trusts.cpp" />
     <ClCompile Include="ui.cpp" />
     <ClCompile Include="usercaches.cpp" />
@@ -271,7 +292,9 @@ exit /b 0</Command>
     <ClCompile Include="water.cpp" />
     <ClCompile Include="window.cpp" />
     <ClCompile Include="zoneweather.cpp" />
+    <ClCompile Include="weatherlook.cpp" />
     <ClCompile Include="zonefloor.cpp" />
+    <ClCompile Include="zonelights.cpp" />
     <ClCompile Include="zonemesh.cpp" />
     <ClCompile Include="zone_casters.cpp" />
     <ClCompile Include="zonebatch.cpp" />
@@ -313,6 +336,24 @@ exit /b 0</Command>
       <PreprocessorDefinitions>LUASOCKET_API=;_WINSOCK_DEPRECATED_NO_WARNINGS;_CRT_SECURE_NO_WARNINGS;%(PreprocessorDefinitions)</PreprocessorDefinitions>
     </ClCompile>
   </ItemGroup>
+  <!-- SQLite (third_party\sqlite, the amalgamation) and lsqlite3 (third_party\lsqlite3, its Lua binding), as they are:
+       require 'sqlite3' for addons (Windower's Lua host has LuaSQLite3 built in; Trust keeps its settings in it), linked
+       in as LuaSocket is (lua_sqlite.cpp opens it) and not exported -->
+  <ItemGroup>
+    <ClCompile Include="..\..\third_party\sqlite\sqlite3.c">
+      <WarningLevel>Level3</WarningLevel>
+      <SDLCheck>false</SDLCheck>
+      <PreprocessorDefinitions>SQLITE_DEFAULT_MEMSTATUS=0;_CRT_SECURE_NO_WARNINGS;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+    </ClCompile>
+    <ClCompile Include="..\..\third_party\lsqlite3\lsqlite3.c">
+      <WarningLevel>Level3</WarningLevel>
+      <SDLCheck>false</SDLCheck>
+      <AdditionalIncludeDirectories>$(MSBuildThisFileDirectory)..\..\third_party\sqlite;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <PreprocessorDefinitions>LSQLITE_VERSION="0.9.6";_CRT_SECURE_NO_WARNINGS;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+    </ClCompile>
+    <ClCompile Include="lua_sqlite.cpp" />
+    <ClCompile Include="luacore.cpp" />
+  </ItemGroup>
   <!-- AsmJit (third_party\asmjit, its x86 assembler only) and AsmTK (third_party\asmtk, AsmJit's text parser), as they
        are, for Ashita addons' ashita.memory.assembler (asm_text.cpp): their own warning level, objects in a folder of
        their own (AsmJit's assembler.cpp, string.cpp, ... aren't VanaCore's) -->
@@ -345,18 +386,23 @@ exit /b 0</Command>
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="..\shared\vanacore\boot_info.hpp" />
-    <ClInclude Include="..\shared\vanacore\tls_client.hpp" />
+    <ClInclude Include="..\shared\vanacore\tls.hpp" />
     <ClInclude Include="..\shared\vanacore\version.hpp" />
     <ClInclude Include="addons.hpp" />
+    <ClInclude Include="addons_hold.h" />
+    <ClInclude Include="addonmsg.hpp" />
     <ClInclude Include="addonpkg.hpp" />
     <ClInclude Include="addonpkg_link.hpp" />
     <ClInclude Include="addonpkg_lua.hpp" />
+    <ClInclude Include="relief_pack.hpp" />
     <ClInclude Include="zipread.hpp" />
     <ClInclude Include="asm_text.hpp" />
     <ClInclude Include="abtest.hpp" />
     <ClInclude Include="zoneload.hpp" />
+    <ClInclude Include="logclean.hpp" />
     <ClInclude Include="debugrec.hpp" />
     <ClInclude Include="perf.hpp" />
+    <ClInclude Include="console.hpp" />
     <ClInclude Include="phraselist.hpp" />
     <ClInclude Include="raise.hpp" />
     <ClInclude Include="hwmon.hpp" />
@@ -365,6 +411,7 @@ exit /b 0</Command>
     <ClInclude Include="stats_report.hpp" />
     <ClInclude Include="vanaui.hpp" />
     <ClInclude Include="mousediag.hpp" />
+    <ClInclude Include="addon_errlog.h" />
     <ClInclude Include="addon_fault.hpp" />
     <ClInclude Include="addon_trace.hpp" />
     <ClInclude Include="addon_trace_report.hpp" />
@@ -375,15 +422,19 @@ exit /b 0</Command>
     <ClInclude Include="hudwin_windows.hpp" />
     <ClInclude Include="hudwin_up.h" />
     <ClInclude Include="hudwin_outline.h" />
+    <ClInclude Include="hudwin_scale.h" />
     <ClInclude Include="hudwin_under.h" />
     <ClInclude Include="hudwin_place.h" />
     <ClInclude Include="hudwin_comment.h" />
     <ClInclude Include="tpbar.hpp" />
     <ClInclude Include="partylist.hpp" />
     <ClInclude Include="partyrows.hpp" />
+    <ClInclude Include="mousewalk.hpp" />
+    <ClInclude Include="windowfx.hpp" />
     <ClInclude Include="noblink.hpp" />
     <ClInclude Include="fishing.hpp" />
     <ClInclude Include="autologin.hpp" />
+    <ClInclude Include="titlesnow.hpp" />
     <ClInclude Include="chatpages.hpp" />
     <ClInclude Include="helpbar.hpp" />
     <ClInclude Include="backdrop.hpp" />
@@ -401,8 +452,13 @@ exit /b 0</Command>
     <ClInclude Include="gamesave.hpp" />
     <ClInclude Include="camera.hpp" />
     <ClInclude Include="camera_walls.h" />
+    <ClInclude Include="camera_stick.h" />
+    <ClInclude Include="camera_view.h" />
+    <ClInclude Include="camera_flymouse.h" />
     <ClInclude Include="framepacing.hpp" />
     <ClInclude Include="gearload.hpp" />
+    <ClInclude Include="fightwatch.hpp" />
+    <ClInclude Include="freezewatch.hpp" />
     <ClInclude Include="hideui.hpp" />
     <ClInclude Include="itemcount.hpp" />
     <ClInclude Include="itemlist.hpp" />
@@ -415,6 +471,9 @@ exit /b 0</Command>
     <ClInclude Include="jplabels.hpp" />
     <ClInclude Include="jplabels_data.h" />
     <ClInclude Include="chatfont_wide.h" />
+    <ClInclude Include="chatfont_shadow.h" />
+    <ClInclude Include="chatfont_whole.h" />
+    <ClInclude Include="chat_lineheight.h" />
     <ClInclude Include="text_fit.h" />
     <ClInclude Include="text_replay.h" />
     <ClInclude Include="lua_api_gradient.h" />
@@ -441,6 +500,7 @@ exit /b 0</Command>
     <ClInclude Include="chatfont.hpp" />
     <ClInclude Include="chattabs.hpp" />
     <ClInclude Include="chatline.hpp" />
+    <ClInclude Include="chattext.hpp" />
     <ClInclude Include="mcp.hpp" />
     <ClInclude Include="mcp_tools.hpp" />
     <ClInclude Include="json.hpp" />
@@ -461,11 +521,13 @@ exit /b 0</Command>
     <ClInclude Include="compat\ashita\abi.hpp" />
     <ClInclude Include="compat\ashita\backend.hpp" />
     <ClInclude Include="compat\ashita\host.hpp" />
+    <ClInclude Include="compat\ashita\xiuiplus.hpp" />
     <ClInclude Include="compat\windower\abi.hpp" />
     <ClInclude Include="compat\windower\host.hpp" />
     <ClInclude Include="compat\windower\objects.hpp" />
     <ClInclude Include="craftlog.hpp" />
     <ClInclude Include="crash.hpp" />
+    <ClInclude Include="crowd.hpp" />
     <ClInclude Include="d3d8.hpp" />
     <ClInclude Include="d3d9.hpp" />
     <ClInclude Include="ini.hpp" />
@@ -476,6 +538,7 @@ exit /b 0</Command>
     <ClInclude Include="dat_textures.hpp" />
     <ClInclude Include="bumpmap.hpp" />
     <ClInclude Include="casters.hpp" />
+    <ClInclude Include="tall_trees.hpp" />
     <ClInclude Include="distance.hpp" />
     <ClInclude Include="framerate.hpp" />
     <ClInclude Include="frametime.hpp" />
@@ -488,6 +551,8 @@ exit /b 0</Command>
     <ClInclude Include="gamewin.hpp" />
     <ClInclude Include="graphics.hpp" />
     <ClInclude Include="grass_assets.hpp" />
+    <ClInclude Include="birds_assets.hpp" />
+    <ClInclude Include="bare_ground.hpp" />
     <ClInclude Include="grass_floors.hpp" />
     <ClInclude Include="zonemesh.hpp" />
     <ClInclude Include="zone_casters.hpp" />
@@ -499,6 +564,8 @@ exit /b 0</Command>
     <ClInclude Include="image.hpp" />
     <ClInclude Include="imports.hpp" />
     <ClInclude Include="input.hpp" />
+    <ClInclude Include="input_nowinkey.h" />
+    <ClInclude Include="input_winstate.h" />
     <ClInclude Include="input_background.hpp" />
     <ClInclude Include="loader.hpp" />
     <ClInclude Include="loader_startup.hpp" />
@@ -533,10 +600,13 @@ exit /b 0</Command>
     <ClInclude Include="pivot.hpp" />
     <ClInclude Include="plugin_fault.hpp" />
     <ClInclude Include="plugin_memory.hpp" />
+    <ClInclude Include="folders.hpp" />
+    <ClInclude Include="folders_make.h" />
     <ClInclude Include="plugins.hpp" />
     <ClInclude Include="pluginapi.hpp" />
     <ClInclude Include="registry.hpp" />
     <ClInclude Include="registry_policy.hpp" />
+    <ClInclude Include="registry_stand_in.h" />
     <ClInclude Include="scan.hpp" />
     <ClInclude Include="sigs.hpp" />
     <ClInclude Include="font_folder.hpp" />
@@ -545,10 +615,15 @@ exit /b 0</Command>
     <ClInclude Include="resource.hpp" />
     <ClInclude Include="session.hpp" />
     <ClInclude Include="client.hpp" />
+    <ClInclude Include="pollogin.hpp" />
+    <ClInclude Include="polviewer.hpp" />
+    <ClInclude Include="pollocks.hpp" />
     <ClInclude Include="clients.hpp" />
     <ClInclude Include="settings.hpp" />
     <ClInclude Include="text.hpp" />
     <ClInclude Include="textcache.hpp" />
+    <ClInclude Include="textshade.hpp" />
+    <ClInclude Include="decorations.hpp" />
     <ClInclude Include="trusts.hpp" />
     <ClInclude Include="ui.hpp" />
     <ClInclude Include="usercaches.hpp" />
@@ -557,6 +632,8 @@ exit /b 0</Command>
     <ClInclude Include="window.hpp" />
     <ClInclude Include="zoneweather.hpp" />
     <ClInclude Include="zonefloor.hpp" />
+    <ClInclude Include="join_indoor_light.hpp" />
+    <ClInclude Include="zonelights.hpp" />
     <ClInclude Include="zonelines.hpp" />
     <ClInclude Include="soulspire\state.hpp" />
     <ClInclude Include="soulspire\packets.hpp" />
@@ -568,10 +645,28 @@ exit /b 0</Command>
     <ClInclude Include="soulspire\soulspire.hpp" />
     <ClInclude Include="sparkles.hpp" />
     <ClInclude Include="groundmarks.hpp" />
+    <ClInclude Include="smoothfps.hpp" />
   </ItemGroup>
   <ItemGroup>
     <ResourceCompile Include="VanaCore.Core.rc" />
   </ItemGroup>
+  <ItemDefinitionGroup>
+    <ResourceCompile>
+      <AdditionalIncludeDirectories>$(IntDir)luares;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+    </ResourceCompile>
+  </ItemDefinitionGroup>
+  <ItemGroup>
+    <LuaResource Include="lua\vana.lua;lua\compat\ashita.lua;lua\compat\windower.lua;lua\settings.lua;lua\net.lua" />
+  </ItemGroup>
+  <!-- The Lua scripts go into the DLL (VanaCore.Core.rc) from copies with a zero byte after them: addons that read
+       compat\ashita.lua out of VanaCore.Core.dll (YunaUI, VenGo) read it up to the first zero byte. The resource
+       compiler pads a resource to 4 bytes with zeros, so a script whose size was a multiple of 4 had none after it
+       and they read on into the next script (0.9.46: "main function has more than 200 local variables").
+       addons.cpp load_script drops the zero. -->
+  <Target Name="LuaResources" BeforeTargets="ResourceCompile" Inputs="@(LuaResource)" Outputs="@(LuaResource->'$(IntDir)luares\res_%(Filename).lua')">
+    <MakeDir Directories="$(IntDir)luares" />
+    <Exec Command="powershell -NoProfile -NonInteractive -Command &quot;[IO.File]::WriteAllBytes('$(IntDir)luares\res_%(LuaResource.Filename).lua', [byte[]]([IO.File]::ReadAllBytes('%(LuaResource.FullPath)') + [byte]0))&quot;" />
+  </Target>
   <ItemGroup>
     <None Include="VanaCore.Core.def" />
     <None Include="lua\compat\ashita.lua" />

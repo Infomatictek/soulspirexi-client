@@ -35,6 +35,9 @@ bool typing_blocks();
 // the ini are the lasting setting, and a file change through reload() wins).
 bool block_during_input();
 void set_block_during_input(bool block);
+// keyboard.silentbinds, the same way: IKeyboard::Get/SetSilentBinds
+bool silent();
+void set_silent(bool on);
 
 // /bind, //bind, /unbind, //unbind, /unbindall: true if `line` is one of them (done).
 //   /bind [up|down] <key> <command>   the key: modifiers (^ Ctrl, ! Alt, @ Win, # Apps, + or ~ Shift; % only while
@@ -44,8 +47,9 @@ void set_block_during_input(bool block);
 //                                     wheelleft, wheelright). The command as typed: /ma "Cure" <t>, /addon load x,
 //                                     or Windower's console form (gs c toggle, input /ma ...).
 //   /bind                             lists the binds
-//   /unbind <key> | all               takes binds off
-bool command(std::string_view line);
+//   /unbind <key> [down|up] | all     takes binds off
+// `quiet` (an addon's, a script's or a bind's line): no "Bound ..." lines in the chat log, as keyboard.silentbinds; errors still show
+bool command(std::string_view line, bool quiet = false);
 
 // A key message from the game's window (WM_KEYDOWN, WM_SYSKEYDOWN, WM_KEYUP, WM_SYSKEYUP): true if a bind took it (its
 // command run on a press, or on a release for an up bind; the key kept from the game either way).
@@ -162,5 +166,10 @@ int apply_file(const std::string& text);
 
 // Every key /bind takes, once each (letters, digits, F1-F24, numpad digits, then the named keys), for a key picker
 std::vector<std::string> key_list();
+
+// A script's or an alias's line as the lines it runs: split at each ; (/echo a; /wait 3; /echo b, as Ashita's scripts are),
+// each as a bind has it, in Windower's console form too (jc war/nin, input /ma "Cure" <t>; wait 2; gs c y). One that doesn't
+// start with /, ! or a letter is itself, and /bind, /unbind (the ; key), /alias and /execstr keep their ;s.
+std::vector<std::string> script_lines(const std::string& line);
 
 } // namespace vanacore::binds

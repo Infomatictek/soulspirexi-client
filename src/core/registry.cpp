@@ -23,6 +23,7 @@
 
 #include "client.hpp"
 #include "imports.hpp"
+#include "join_indoor_light.hpp"
 #include "log.hpp"
 #include "registry_policy.hpp"
 #include "window.hpp"
@@ -38,9 +39,9 @@ constexpr const char* kRegistryApiSets[] = {"api-ms-win-core-registry-l1-1-0.dll
 
 // A value served in place of the registry's, held as the bytes RegQueryValueExA hands back.
 struct Value {
-    Key key;
+    Key key{};
     std::string name; // value name, e.g. "0001"
-    DWORD type;       // REG_DWORD or REG_SZ
+    DWORD type = 0;   // REG_DWORD or REG_SZ
     std::vector<BYTE> data;
     std::wstring text; // as written in the ini, for the log
     std::wstring from; // where it came from, for the log: "[ffxi] mipmap", "[ffxi] mipmap's default",
@@ -59,9 +60,9 @@ enum class Form {
     Text,   // REG_SZ
 };
 struct Named {
-    const wchar_t* key; // in [ffxi]
-    const char* name;   // the game's value name
-    Form form;
+    const wchar_t* key = nullptr; // in [ffxi]
+    const char* name = nullptr;   // the game's value name
+    Form form = Form::Number;
     const wchar_t* preset = nullptr; // the default, as [ffxi] would write it; "screen" is the main
                                      // display's resolution, "resolution.game" that setting's
     const char* height = nullptr;    // Size: the height's value name
@@ -553,8 +554,13 @@ void read_settings(const wchar_t* ini)
                    registry_first ? L"[ffxi.registry] 0034" : L"[ffxi] mode", registry_first ? 1 : 0);
     }
 
-    // retail: a setting [ffxi] doesn't name is the game's own, not the launcher's default
-    const size_t defaults = g_retail ? 0 : add_defaults(own);
+    // retail: a setting [ffxi] doesn't name is the game's own, not the launcher's default, but the hardware mouse: off, the
+    // game draws its own cursor into the picture and VanaCore's windows cover it (private servers' stand-in has it on)
+    size_t defaults = g_retail ? 0 : add_defaults(own);
+    if (g_retail && find(Key::Settings, "0021") == nullptr && own.count("0021") == 0) {
+        g_values.push_back(dword_value("0021", 1, L"1", L"[ffxi] hardware_mouse's default on retail"));
+        ++defaults;
+    }
     fit_window();
 
     log::write(L"Game settings from %ls: %zu values from [ffxi], %zu from [ffxi.registry]%ls, %zu defaults", ini,
@@ -563,14 +569,38 @@ void read_settings(const wchar_t* ini)
 
 // The keys a vanacore.ini from before has where they no longer are: moved to where they are now,
 // where it doesn't have them already, or taken out. The window's size in the windowed modes is
-// resolution.game's now, so size is gone.
+// resolution.game's now, so size is gone. The height fog's fog_sun (0 to 2) is fog_sunlight (0 to 10, as /vana shows
+// it: times 5) and fog_g fog_glow (low, medium or high where it was one of theirs, else the number as it was).
+enum class Convert { Copy, Times5, GlowWord };
+
+// `value` as the key it moves to has it (Convert): false where it isn't a number to convert
+bool convert_moved(Convert how, wchar_t (&value)[256])
+{
+    if (how == Convert::Copy)
+        return true;
+    wchar_t* end = nullptr;
+    const double number = std::wcstod(value, &end);
+    if (end == value || *end != L'\0')
+        return false;
+    if (how == Convert::Times5) {
+        std::swprintf(value, 256, L"%g", number * 5.0);
+        return true;
+    }
+    const wchar_t* word = std::fabs(number - 0.95) < 0.001 ? L"low" : std::fabs(number - 0.75) < 0.001 ? L"medium"
+                          : std::fabs(number - 0.6) < 0.001  ? L"high" : nullptr;
+    if (word != nullptr)
+        wcscpy_s(value, word);
+    return true;
+}
+
 void move_old_keys(const wchar_t* ini)
 {
     struct Move {
-        const wchar_t* section;
-        const wchar_t* key;
-        const wchar_t* to_section; // nullptr: taken out
-        const wchar_t* to_key;
+        const wchar_t* section = nullptr;
+        const wchar_t* key = nullptr;
+        const wchar_t* to_section = nullptr; // nullptr: taken out
+        const wchar_t* to_key = nullptr;
+        Convert how = Convert::Copy;
     };
     constexpr Move kMoves[] = {
         {L"window", L"mode", L"ffxi", L"mode"},
@@ -578,6 +608,8 @@ void move_old_keys(const wchar_t* ini)
         {L"ffxi", L"resolution.window", L"graphics", L"resolution"},
         {L"window", L"size", nullptr, nullptr},
         {L"ffxi", L"size", nullptr, nullptr},
+        {L"graphics.effects", L"fog_sun", L"graphics.effects", L"fog_sunlight", Convert::Times5},
+        {L"graphics.effects", L"fog_g", L"graphics.effects", L"fog_glow", Convert::GlowWord},
     };
     constexpr wchar_t kMissing[] = L"\x1F<none>\x1F";
     for (const Move& move : kMoves) {
@@ -592,11 +624,14 @@ void move_old_keys(const wchar_t* ini)
             continue;
         }
         GetPrivateProfileStringW(move.to_section, move.to_key, kMissing, now, 256, ini);
-        const bool moved = std::wcscmp(now, kMissing) == 0 && value[0] != L'\0';
+        wchar_t to_value[256] = {};
+        wcscpy_s(to_value, value);
+        const bool moved = std::wcscmp(now, kMissing) == 0 && value[0] != L'\0' && convert_moved(move.how, to_value);
         if (moved)
-            WritePrivateProfileStringW(move.to_section, move.to_key, value, ini);
-        log::write(L"Settings: [%ls] %ls=%ls %ls [%ls] %ls", move.section, move.key, value,
-                   moved ? L"moved to" : L"taken out: its place is", move.to_section, move.to_key);
+            WritePrivateProfileStringW(move.to_section, move.to_key, to_value, ini);
+        log::write(L"Settings: [%ls] %ls=%ls %ls [%ls] %ls%ls%ls", move.section, move.key, value,
+                   moved ? L"moved to" : L"taken out: its place is", move.to_section, move.to_key, moved ? L"=" : L"",
+                   moved ? to_value : L"");
     }
 }
 
@@ -672,87 +707,7 @@ const wchar_t* key_label(Key key)
     }
 }
 
-// A normal install's values (the CatsEyeXI launcher's reference ffxi.reg, with its resolutions and
-// window mode), which a stand-in key serves for a value it doesn't hold: [ffxi.registry], [language]
-// and the install folders come first, and a value the game writes to the stand-in is kept.
-struct StandInValue {
-    std::wstring_view key; // as policy::kStandInKeys
-    const char* name;      // "" is the key's default value
-    DWORD type;
-    DWORD number;          // REG_DWORD
-    const wchar_t* text;   // REG_SZ (environment variables expanded); REG_BINARY as hex
-};
-constexpr StandInValue kStandInValues[] = {
-    {L"", "CommonFilesFolder", REG_SZ, 0, L"%CommonProgramFiles%\\"},
-    {L"Interface", "", REG_SZ, 0, L""},
-    {L"Interface", "0001", REG_SZ, 0, L"0"},
-    {L"Interface", "1000", REG_SZ, 0, L"001b1394"},
-    {L"Product", "0001", REG_BINARY, 0, L""},
-    {L"SquareEnix\\FinalFantasyXI", "0000", REG_DWORD, 6, nullptr},
-    {L"SquareEnix\\FinalFantasyXI", "0001", REG_DWORD, 1920, nullptr},
-    {L"SquareEnix\\FinalFantasyXI", "0002", REG_DWORD, 1080, nullptr},
-    {L"SquareEnix\\FinalFantasyXI", "0003", REG_DWORD, 2048, nullptr},
-    {L"SquareEnix\\FinalFantasyXI", "0004", REG_DWORD, 2048, nullptr},
-    {L"SquareEnix\\FinalFantasyXI", "0007", REG_DWORD, 1, nullptr},
-    {L"SquareEnix\\FinalFantasyXI", "0011", REG_DWORD, 2, nullptr},
-    {L"SquareEnix\\FinalFantasyXI", "0017", REG_DWORD, 0, nullptr},
-    {L"SquareEnix\\FinalFantasyXI", "0018", REG_DWORD, 2, nullptr},
-    {L"SquareEnix\\FinalFantasyXI", "0019", REG_DWORD, 1, nullptr},
-    {L"SquareEnix\\FinalFantasyXI", "0020", REG_DWORD, 1, nullptr},
-    {L"SquareEnix\\FinalFantasyXI", "0021", REG_DWORD, 1, nullptr},
-    {L"SquareEnix\\FinalFantasyXI", "0022", REG_DWORD, 0, nullptr},
-    {L"SquareEnix\\FinalFantasyXI", "0023", REG_DWORD, 0, nullptr},
-    {L"SquareEnix\\FinalFantasyXI", "0024", REG_DWORD, 0, nullptr},
-    {L"SquareEnix\\FinalFantasyXI", "0028", REG_DWORD, 0, nullptr},
-    {L"SquareEnix\\FinalFantasyXI", "0029", REG_DWORD, 20, nullptr},
-    {L"SquareEnix\\FinalFantasyXI", "0030", REG_DWORD, 0, nullptr},
-    {L"SquareEnix\\FinalFantasyXI", "0031", REG_DWORD, 0x3BC49BA6, nullptr}, // the float 0.006
-    {L"SquareEnix\\FinalFantasyXI", "0032", REG_DWORD, 0, nullptr},
-    {L"SquareEnix\\FinalFantasyXI", "0033", REG_DWORD, 0, nullptr},
-    {L"SquareEnix\\FinalFantasyXI", "0034", REG_DWORD, 3, nullptr},
-    {L"SquareEnix\\FinalFantasyXI", "0035", REG_DWORD, 1, nullptr},
-    {L"SquareEnix\\FinalFantasyXI", "0036", REG_DWORD, 2, nullptr},
-    {L"SquareEnix\\FinalFantasyXI", "0037", REG_DWORD, 1920, nullptr},
-    {L"SquareEnix\\FinalFantasyXI", "0038", REG_DWORD, 1080, nullptr},
-    {L"SquareEnix\\FinalFantasyXI", "0039", REG_DWORD, 1, nullptr},
-    {L"SquareEnix\\FinalFantasyXI", "0040", REG_DWORD, 0, nullptr},
-    {L"SquareEnix\\FinalFantasyXI", "0041", REG_DWORD, 0, nullptr},
-    {L"SquareEnix\\FinalFantasyXI", "0042", REG_SZ, 0, L"%USERPROFILE%\\Documents\\My Games\\FINAL FANTASY XI"},
-    {L"SquareEnix\\FinalFantasyXI", "0043", REG_DWORD, 0, nullptr},
-    {L"SquareEnix\\FinalFantasyXI", "0044", REG_DWORD, 1, nullptr},
-    {L"SquareEnix\\FinalFantasyXI", "0045", REG_DWORD, 0, nullptr},
-    {L"SquareEnix\\FinalFantasyXI", "bFirst", REG_BINARY, 0, L"00"},
-    {L"SquareEnix\\FinalFantasyXI", "padguid000", REG_SZ, 0, L"{00000000-0000-0000-0000-000000000000}"},
-    {L"SquareEnix\\FinalFantasyXI", "padmode000", REG_SZ, 0, L"1,0,0,0,1,1"},
-    {L"SquareEnix\\FinalFantasyXI", "padsin000", REG_SZ, 0,
-     L"8,9,13,12,10,0,1,3,2,15,-1,-1,14,-33,-33,32,32,-36,-36,35,35,6,7,5,4,11,-1,-1,-1,-1,-1,-1"},
-    {L"SquareEnix\\PlayOnlineViewer", "FirstBootPlayMovie", REG_DWORD, 0, nullptr},
-    {L"SquareEnix\\PlayOnlineViewer\\Settings", "FullScreen", REG_DWORD, 0, nullptr},
-    {L"SquareEnix\\PlayOnlineViewer\\Settings", "Language", REG_DWORD, 1, nullptr},
-    {L"SquareEnix\\PlayOnlineViewer\\Settings", "PlayAudio", REG_DWORD, 1, nullptr},
-    {L"SquareEnix\\PlayOnlineViewer\\Settings", "PlayOpeningMovie", REG_DWORD, 1, nullptr},
-    {L"SquareEnix\\PlayOnlineViewer\\Settings", "ResetSettings", REG_DWORD, 0, nullptr},
-    {L"SquareEnix\\PlayOnlineViewer\\Settings", "SupportLanguage", REG_DWORD, 1, nullptr},
-    {L"SquareEnix\\PlayOnlineViewer\\Settings", "UseGameController", REG_DWORD, 0, nullptr},
-    {L"SquareEnix\\PlayOnlineViewer\\Settings", "WindowH", REG_DWORD, 480, nullptr},
-    {L"SquareEnix\\PlayOnlineViewer\\Settings", "WindowW", REG_DWORD, 640, nullptr},
-    {L"SquareEnix\\PlayOnlineViewer\\Settings", "WindowX", REG_DWORD, 0, nullptr},
-    {L"SquareEnix\\PlayOnlineViewer\\Settings", "WindowY", REG_DWORD, 0, nullptr},
-    {L"SquareEnix\\PlayOnlineViewer\\Settings\\Controler", "AnchorDown", REG_DWORD, 0x34, nullptr},
-    {L"SquareEnix\\PlayOnlineViewer\\Settings\\Controler", "AnchorLeft", REG_DWORD, 0x36, nullptr},
-    {L"SquareEnix\\PlayOnlineViewer\\Settings\\Controler", "AnchorRight", REG_DWORD, 0x32, nullptr},
-    {L"SquareEnix\\PlayOnlineViewer\\Settings\\Controler", "AnchorUp", REG_DWORD, 0x30, nullptr},
-    {L"SquareEnix\\PlayOnlineViewer\\Settings\\Controler", "Cancel", REG_DWORD, 2, nullptr},
-    {L"SquareEnix\\PlayOnlineViewer\\Settings\\Controler", "ChrCsrNext", REG_DWORD, 7, nullptr},
-    {L"SquareEnix\\PlayOnlineViewer\\Settings\\Controler", "ChrCsrPrev", REG_DWORD, 6, nullptr},
-    {L"SquareEnix\\PlayOnlineViewer\\Settings\\Controler", "ID", REG_DWORD, 0, nullptr},
-    {L"SquareEnix\\PlayOnlineViewer\\Settings\\Controler", "Menu", REG_DWORD, 0, nullptr},
-    {L"SquareEnix\\PlayOnlineViewer\\Settings\\Controler", "Navi", REG_DWORD, 3, nullptr},
-    {L"SquareEnix\\PlayOnlineViewer\\Settings\\Controler", "Ok", REG_DWORD, 1, nullptr},
-    {L"SquareEnix\\PlayOnlineViewer\\Settings\\Controler", "PageNext", REG_DWORD, 5, nullptr},
-    {L"SquareEnix\\PlayOnlineViewer\\Settings\\Controler", "PagePrev", REG_DWORD, 4, nullptr},
-    {L"SquareEnix\\PlayOnlineViewer\\SystemInfo\\QCheck", "LastMeasurementTime", REG_BINARY, 0, L""},
-};
+#include "registry_stand_in.h" // kStandInKeys, StandInValue, kStandInValues: a normal install's keys and values
 
 using StandInPlace = policy::StandInTarget;
 
@@ -770,6 +725,52 @@ bool has_stand_in_value(const char* name)
                        [&](const StandInValue& value) { return _stricmp(value.name, wanted) == 0; });
 }
 
+// A text value of HKLM\SOFTWARE\<root>\<key> as the registry has it (32-bit view), through the W call VanaCore doesn't hook
+std::optional<std::wstring> machine_text(const std::wstring& root, const wchar_t* key, const wchar_t* name)
+{
+    HKEY handle = nullptr;
+    if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, (L"SOFTWARE\\" + root + L"\\" + key).c_str(), 0, KEY_QUERY_VALUE | KEY_WOW64_32KEY,
+                      &handle) != ERROR_SUCCESS)
+        return std::nullopt;
+    wchar_t text[MAX_PATH] = {};
+    DWORD type = 0, size = sizeof(text) - sizeof(wchar_t);
+    const LSTATUS status = RegQueryValueExW(handle, name, nullptr, &type, reinterpret_cast<BYTE*>(text), &size);
+    RegCloseKey(handle);
+    if (status != ERROR_SUCCESS || type != REG_SZ)
+        return std::nullopt;
+    return std::wstring(text);
+}
+
+std::wstring without_trailing_slash(std::wstring path)
+{
+    while (!path.empty() && (path.back() == L'\\' || path.back() == L'/'))
+        path.pop_back();
+    return path;
+}
+
+// The game's version codes (Interface's 0001, 0002 and 1000) from the PlayOnline install on this machine, when the game
+// running is that install's (its InstallFolder's 0001 is FFXiMain.dll's folder). kStandInValues' are an older client's:
+// a current retail (Steam) client reads 0001, finds 0 and closes a second after it starts. Found by Keegan Petreman
+// (petreman), who traced it in a debugger: https://github.com/CatsAndBoats/VanaCore/issues/13
+std::optional<std::wstring> install_interface_value(const std::wstring& root, const char* name)
+{
+    if (_stricmp(name, "0001") != 0 && _stricmp(name, "0002") != 0 && _stricmp(name, "1000") != 0)
+        return std::nullopt;
+    const HMODULE game = GetModuleHandleW(L"FFXiMain.dll");
+    wchar_t game_path[MAX_PATH] = {};
+    if (game == nullptr || GetModuleFileNameW(game, game_path, MAX_PATH) == 0)
+        return std::nullopt;
+    std::wstring game_folder = game_path;
+    game_folder.erase(game_folder.find_last_of(L'\\') == std::wstring::npos ? 0 : game_folder.find_last_of(L'\\'));
+    const std::optional<std::wstring> installed = machine_text(root, L"InstallFolder", L"0001");
+    if (!installed || _wcsicmp(without_trailing_slash(*installed).c_str(), without_trailing_slash(game_folder).c_str()) != 0)
+        return std::nullopt;
+    std::optional<std::wstring> value = machine_text(root, L"Interface", widen(name).c_str());
+    if (value && value->empty())
+        return std::nullopt;
+    return value;
+}
+
 // A normal install's value `name` for stand-in key `path` (its kernel path), when the stand-in
 // doesn't hold one; nullopt for any other key.
 std::optional<Value> stand_in_value(std::wstring_view path, const char* name)
@@ -780,6 +781,22 @@ std::optional<Value> stand_in_value(std::wstring_view path, const char* name)
     if (!place || (!place->stand_in && !is(place->key, L"Interface")))
         return std::nullopt;
     const char* wanted = name != nullptr ? name : "";
+    if (is(place->key, L"Interface"))
+        if (const std::optional<std::wstring> installed = install_interface_value(place->root, wanted)) {
+            Value value{Key::Settings, wanted, REG_SZ, {}, *installed};
+            const std::string ansi = narrow(*installed);
+            value.data.assign(ansi.begin(), ansi.end());
+            value.data.push_back(0);
+            bool first = false;
+            {
+                std::lock_guard lock(g_stand_in_mutex);
+                first = g_stand_in_logged.insert(L"Interface\\" + widen(wanted)).second;
+            }
+            if (first)
+                log::write(L"Registry: Interface\\%hs = %ls (this machine's PlayOnline install's, the game's own folder)",
+                           wanted, installed->c_str());
+            return value;
+        }
     for (const StandInValue& entry : kStandInValues) {
         if (!is(entry.key, place->key) || _stricmp(entry.name, wanted) != 0)
             continue;
@@ -1277,32 +1294,42 @@ void serve(Key key, const char* name, const std::wstring& text)
 // and out as the sharp map's edge went by with the player walking; the middle map is off by default again)
 // 2: [graphics] grass.pathpad 0.25 to unset (2026-11-22: each zone's own now, data\grass_dirt.json, and off the /vana panel)
 // 3: [graphics.effects] sun_near 50 to 10 (2026-11-23: sharp close up again; the popping past it to be met another way)
+// 4: [graphics.effects] temporal, at any value, to unset (= 0.99) (2026-11-25: Smoothing over frames left the /vana panel, so
+// no one is left holding a value they set there and can no longer see; `force`)
+// 5: [graphics.effects] indoor_bright (0 to 5) and indoor_dark (0 to 1) made one, indoor_light (-1 to 1) (2026-12-01)
+// 6: [client] fps.background 0 to 30 (2026-12-06: a game behind other programs at fps.max's rate kept the graphics card
+// busy, and a browser's scrolling stuttered; the VanaCore App and /vana wrote 0 for Same as Max FPS)
 static void reset_old_defaults(const wchar_t* ini)
 {
     struct Reset {
-        int step;
-        const wchar_t* section;
-        const wchar_t* key;
-        double old;
+        int step = 0;
+        const wchar_t* section = nullptr;
+        const wchar_t* key = nullptr;
+        double old = 0;
+        bool force = false; // taken out at any value, not only the old default
     };
     constexpr Reset kResets[] = {
         {1, L"graphics.effects", L"sun_near", 25.0},
         {2, L"graphics", L"grass.pathpad", 0.25},
         {3, L"graphics.effects", L"sun_near", 50.0},
+        {4, L"graphics.effects", L"temporal", 0.99, true},
+        {6, L"client", L"fps.background", 0.0},
     };
-    constexpr int kSteps = 3;
+    constexpr int kSteps = 6;
     const int had = static_cast<int>(GetPrivateProfileIntW(L"client", L"defaults", 0, ini));
     if (had >= kSteps)
         return;
+    if (had < 5)
+        join_indoor_light(ini);
     for (const Reset& reset : kResets) {
         wchar_t value[64] = {};
         GetPrivateProfileStringW(reset.section, reset.key, L"", value, 64, ini);
         wchar_t* end = nullptr;
         const double number = std::wcstod(value, &end);
-        if (reset.step <= had || value[0] == L'\0' || end == value || number != reset.old)
+        if (reset.step <= had || value[0] == L'\0' || (!reset.force && (end == value || number != reset.old)))
             continue;
         WritePrivateProfileStringW(reset.section, reset.key, nullptr, ini);
-        log::write(L"Settings: [%ls] %ls=%ls taken out: its default is new, and it was the old one", reset.section, reset.key, value);
+        log::write(L"Settings: [%ls] %ls=%ls taken out: its default is new, or it was reset", reset.section, reset.key, value);
     }
     WritePrivateProfileStringW(L"client", L"defaults", std::to_wstring(kSteps).c_str(), ini);
 }

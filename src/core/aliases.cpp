@@ -8,6 +8,7 @@
 #include <string>
 #include <vector>
 
+#include "binds.hpp"
 #include "chat.hpp"
 #include "log.hpp"
 
@@ -21,7 +22,9 @@ struct Alias {
 };
 
 // How many aliases one line goes through at most (each alias once: one that leads back to itself stops there)
-constexpr int kMaxDepth = 8;
+constexpr size_t kMaxDepth = 8;
+// How many lines it becomes at most (aliases of several commands that are aliases of several more)
+constexpr size_t kMaxLines = 64;
 
 std::mutex g_lock;
 std::vector<Alias> g_aliases; // in the order they were added
@@ -33,6 +36,17 @@ std::string lower(std::string_view text)
     for (char& c : out)
         c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
     return out;
+}
+
+// An alias's key: its trigger without the leading slashes, lower case. /dt, //dt and dt are the one alias, and a
+// line's first word is looked up the same way, so an alias added as "dt" runs when /dt is typed (Ashita's own help
+// says "/alias <trigger> <command>", and a trigger given without its slash used to be listed but never run).
+std::string key_of(std::string_view trigger)
+{
+    size_t at = 0;
+    while (at < trigger.size() && trigger[at] == '/')
+        ++at;
+    return lower(trigger.substr(at));
 }
 
 void say(const std::string& text)
@@ -88,7 +102,11 @@ void add(std::string_view line, size_t at)
                   ": no command (/alias <trigger> <command>)");
         return;
     }
-    alias.key = lower(alias.trigger);
+    alias.key = key_of(alias.trigger);
+    if (alias.key.empty()) {
+        say_error("/alias " + alias.trigger + ": no trigger (/alias <trigger> <command>)");
+        return;
+    }
     {
         const std::lock_guard lock(g_lock);
         std::erase_if(g_aliases, [&](const Alias& other) { return other.key == alias.key; });
@@ -106,7 +124,7 @@ void remove(std::string_view line, size_t at)
         say_error("/alias delete <trigger>");
         return;
     }
-    const std::string key = lower(trigger);
+    const std::string key = key_of(trigger);
     size_t removed = 0;
     {
         const std::lock_guard lock(g_lock);
@@ -115,6 +133,72 @@ void remove(std::string_view line, size_t at)
     log::write(L"Aliases: %hs %hs", trigger.c_str(), removed != 0 ? "removed" : "wasn't one");
     if (!g_silent)
         say(removed != 0 ? "Removed the alias " + trigger : trigger + " isn't an alias");
+}
+
+// The alias a line's first word is, or null; `at` after that word. A command's line only: an alias is a command's name,
+// so plain chat ("dt incoming") is never expanded.
+const Alias* alias_of(std::string_view line, size_t& at)
+{
+    const std::string word = next_word(line, at);
+    if (word.empty() || word[0] != '/')
+        return nullptr;
+    const std::string key = key_of(word);
+    const auto alias = std::find_if(g_aliases.begin(), g_aliases.end(), [&](const Alias& each) { return each.key == key; });
+    return alias != g_aliases.end() ? &*alias : nullptr;
+}
+
+// An alias's command as the lines it runs: itself, or several split at each ;
+std::vector<std::string> lines_of(const Alias& alias)
+{
+    if (alias.command.find(';') == std::string::npos)
+        return {alias.command};
+    std::vector<std::string> lines = binds::script_lines(alias.command);
+    if (lines.empty())
+        lines.push_back(alias.command);
+    return lines;
+}
+
+// `line` as the lines it runs, put at the end of `out`: aliases in `used` (those it came from) aren't expanded again
+void expand_line(const std::string& line, std::vector<std::string>& used, std::vector<std::string>& out)
+{
+    if (out.size() >= kMaxLines)
+        return;
+    size_t at = 0;
+    const Alias* alias = alias_of(line, at);
+    if (alias == nullptr || used.size() >= kMaxDepth || std::find(used.begin(), used.end(), alias->key) != used.end()) {
+        out.push_back(line);
+        return;
+    }
+    std::vector<std::string> lines = lines_of(*alias);
+    lines.back() += line.substr(at);
+    used.push_back(alias->key);
+    for (const std::string& each : lines)
+        expand_line(each, used, out);
+    used.pop_back();
+}
+
+// Whether the line's first word starts with one slash (/dismount, not //dismount: Windower's form, always an alias's)
+bool one_slash(std::string_view line)
+{
+    size_t at = 0;
+    const std::string word = next_word(line, at);
+    return word.size() > 1 && word[0] == '/' && word[1] != '/';
+}
+
+// Whether `alias`'s command, its aliases expanded, runs the alias's own trigger again: one of its words is /<trigger>
+// (/alias /dismount /all /dismount, through /alias /all /send @all: /send @all /dismount)
+bool runs_itself(const Alias& alias)
+{
+    std::vector<std::string> used{alias.key}, lines;
+    for (const std::string& each : lines_of(alias))
+        expand_line(each, used, lines);
+    for (const std::string& each : lines)
+        for (size_t at = 0; at < each.size();) {
+            const std::string word = next_word(each, at);
+            if (word.size() > 1 && word[0] == '/' && key_of(word) == alias.key)
+                return true;
+        }
+    return false;
 }
 
 void clear()
@@ -159,27 +243,29 @@ bool command(std::string_view line)
     return true;
 }
 
-bool expand(std::string_view line, std::string& out)
+bool expand(std::string_view line, std::vector<std::string>& out, bool from_addon)
 {
     const std::lock_guard lock(g_lock);
-    if (g_aliases.empty())
+    out.clear();
+    size_t at = 0;
+    const Alias* alias = g_aliases.empty() ? nullptr : alias_of(line, at);
+    if (alias == nullptr)
         return false;
-    std::string text(line);
-    std::vector<std::string> used;
-    for (int depth = 0; depth < kMaxDepth; ++depth) {
-        size_t at = 0;
-        const std::string word = lower(next_word(text, at));
-        if (word.empty() || std::find(used.begin(), used.end(), word) != used.end())
-            break;
-        const auto alias = std::find_if(g_aliases.begin(), g_aliases.end(), [&](const Alias& each) { return each.key == word; });
-        if (alias == g_aliases.end())
-            break;
-        used.push_back(word);
-        text = alias->command + text.substr(at);
+    if (from_addon && one_slash(line) && runs_itself(*alias)) {
+        static std::vector<std::string> logged;
+        if (std::find(logged.begin(), logged.end(), alias->key) == logged.end() && logged.size() < 32) {
+            logged.push_back(alias->key);
+            log::write(L"Aliases: %hs from an addon or plugin goes to the game, not the alias again (its command \"%hs\" "
+                       L"runs it; logged once)", alias->trigger.c_str(), alias->command.c_str());
+        }
+        return false;
     }
-    if (used.empty())
-        return false;
-    out = std::move(text);
+    std::vector<std::string> used;
+    expand_line(std::string(line), used, out);
+    if (out.size() > 1)
+        for (std::string& each : out)
+            if (at = 0; alias_of(each, at) != nullptr)
+                each.insert(0, 1, kExpanded);
     return true;
 }
 

@@ -38,13 +38,17 @@ void d3d8_set_squeeze(int on);
  * ([ui] aspect): text VanaCore draws over the game's windows follows the squeeze then, and only then (the game's
  * interface isn't squeezed when its menu target is of another shape than the aspect's). 0 again at Present. */
 int d3d8_ui_squeezed(uint32_t w, uint32_t h);
-/* vanacore_gfx_set_mover and vanacore_gfx_mover_box */
+/* vanacore_gfx_set_mover and vanacore_gfx_mover_box, vanacore_gfx_set_mover_parts and vanacore_gfx_mover_part_box */
 void d3d8_set_mover(int slot, float ax, float ay, float scale);
 int d3d8_mover_box(int slot, float* box);
+void d3d8_set_mover_parts(int slot, int count, const float* parts);
+int d3d8_mover_part_box(int slot, int part, float* box);
 /* where the player stands, in the world as the game draws it; known 0 when not (vanacore_gfx_set_focus) */
 void d3d8_set_focus(float x, float y, float z, int known);
 /* the characters and fixtures near the player, 4 floats each (vanacore_gfx_set_characters) */
 void d3d8_set_characters(const float* xyzr, unsigned count);
+/* ... and which of them are players, a byte each (vanacore_gfx_set_character_players; d3d8_snowprints.h) */
+void d3d8_set_character_players(const unsigned char* players, unsigned count);
 /* the zone's lines, count boxes of 8 floats (vanacore_gfx_set_zonelines), their colour and strength, style, glow,
  * the line's height, their size and how far their ends fade */
 void d3d8_set_zonelines(const float* boxes, uint32_t count, const float color[4], uint32_t style, int glow, float height,
@@ -84,10 +88,15 @@ void d3d8_set_fill_mode(int mode);
 /* [graphics] untextured: the world's opaque draws take a plain white texel for their base texture (stage 0), so only their
  * light and vertex colours show; cut-outs and blended draws keep theirs (vanacore_gfx_set_untextured) */
 void d3d8_set_untextured(int on);
+/* [graphics] relief: a pack's paving depth, kerbs and world-laid paving on (vanacore_gfx_set_relief) */
+void d3d8_set_relief(int on);
+/* [graphics] effects.grab: the game's screen-grab particles (a spell's heat haze) drawn from one copy of the scene a frame, no
+ * render target changed for each (d3d8_grab.h; vanacore_gfx_set_grab); 0 as the game draws them */
+void d3d8_set_grab(int on);
 /* While VanaCore's caster pass has the game draw a piece of the zone whatever its camera sees (vanacore_gfx_seek), the piece
  * (nonzero), else 0: its draws go to the sun's maps alone (GfxDraw.sought, seek_note), never into the scene, each marked with the
- * piece and its place among the piece's draws (GfxDraw.piece, piece_draw) */
-void d3d8_set_seek(uint32_t piece);
+ * piece and its place among the piece's draws (GfxDraw.piece, piece_draw); moves 1 for a door or a lift (GfxDraw.mover) */
+void d3d8_set_seek(uint32_t piece, int moves);
 /* the grass ([graphics] grass*, grass.h): settings, then the zone the player is in (0: none) */
 void d3d8_set_grass(const GrassSettings* settings);
 void d3d8_set_grass_zone(int zone);
@@ -127,11 +136,60 @@ void d3d8_set_rain(const RainSettings* settings);
 void d3d8_set_cover(const GrassFloors* collision);
 /* the zone's own meshes' solid triangles (in the world, vanacore_gfx_set_zone_mesh), roofs for the rain's shelter too; 0: none */
 void d3d8_set_cover_mesh(int zone, const float* pos, uint32_t npos);
+/* ... and the sub-area's the player is in (vanacore_gfx_set_sub_area_mesh: a house's rooms); 0: none */
+void d3d8_set_cover_sub(int zone, const float* pos, uint32_t npos);
+/* ... and the leaves over it (d3d8_canopy.h): a grid over the zone, nx by nz cells of `cell` yalms from the corner lo (x, z), each
+ * its highest cut-out surface's y in sixteenths of a yalm (INT16_MAX none); copied. The settling snow lies thinner under them.
+ * zone 0, or none: let go */
+void d3d8_set_canopy(int zone, const short* y, uint32_t nx, uint32_t nz, const float* lo, float cell);
+/* Extended trees (d3d8_tall.h, vanacore_gfx_tall): while on (1), the game's draws keep only their triangles whose vertices' own
+ * y are all from y_bot to y_top, moved onto a frustum of `sides` from radius r_bot to r_top (sides 0: as they are), and its other
+ * draws are left out; 2: its draws whole, normals normalized; forget lets the bands made so far go (a new zone) */
+void d3d8_set_tall(int on, float y_bot, float y_top, float r_bot, float r_top, int sides, float phase);
+void d3d8_tall_forget(void);
 /* the weather the server last gave (0x057's id: 6 rain, 7 squall...), each frame; known 0 before any packet has */
 void d3d8_set_weather(unsigned weather, int known);
+void d3d8_set_title_snow(int on); /* d3d8_snowfall.h: the title screen's scene snowed on at once ([client] title.snow) */
 /* the weathers the zone's model DAT has (bit n for 0x057's weather n, rain and squall only with rain in them; bit 31 known, 0
  * not known), each frame: VanaCore's rain falls only where the zone has rain or squall */
 void d3d8_set_zone_weathers(uint32_t mask);
+/* [graphics] weather* (d3d8_weather.h): particles in the air in the weathers other than rain. amount: the kinds, in order fire (hot
+ * spell, heat wave), earth (dust and sand storms), wind (wind, gales), ice (snow, blizzards), light (auroras, stellar glare), dark
+ * (gloom, darkness), 0 none to 3; preview a weather (0x057's id) shown whatever the server's, -1 none. settle: the snow
+ * builds up on the world and the characters while it falls (d3d8_snowfall.h) */
+#define WX_KINDS 6
+typedef struct WeatherSettings
+{
+    int on;
+    float amount[WX_KINDS];
+    int preview;
+    float wind_dir; /* the wind's heading, degrees in the ground plane: 0 along +x, 90 along +z */
+    float wind;     /* its strength, times (0 still to 3) */
+    int drift;      /* 1: the heading wanders some 45 degrees either side of wind_dir over minutes */
+    int fixed;      /* 1: every weather blows along wind_dir; 0 each weather as it comes (and each zone) picks a heading of its own */
+    int settle;     /* weather.snow.settle: the falling snow settles (Direct3D 12) */
+    float cover, chars; /* ... how far it builds at most on the world and on the characters, 0 none to 1 */
+    float build, melt;  /* ... the seconds the world's takes to build in snow, and to thaw after */
+    float prints, prints_fill; /* ... the prints characters leave in it (d3d8_snowprints.h): how deep, 0 none to 1, and the seconds one takes to fill in */
+    float paths, paths_fill;   /* ... the paths they wear in it: how far toward bare, 0 none to 1, and the seconds untrodden until it lies whole again */
+    float relief;              /* ... on Stone Relief's paving: how much of the joints the snow leaves, 0 an even blanket to 1 */
+    float relief_scale;        /* ... how big its stretches are: the pattern's noise this much larger (0.25 to 4) */
+    float bright;              /* ... its colour, times (0.5 to 1.5) */
+    uint32_t settle_in;       /* ... the weathers it lies in, bit n 0x057's weather n (weather.snow.in.*): snow, blizzards and clouds as made */
+    int settle_zones;          /* ... 1: only in a zone whose own files have snow or blizzards (weather.snow.zones) */
+} WeatherSettings;
+void d3d8_set_weather_fx(const WeatherSettings* settings);
+/* A weather's look borrowed from another zone's files (d3d8_weather_look.h; vanacore_gfx.h VanaWeatherLook, field for field),
+ * each frame: active 0 lets the last one fade out */
+typedef struct WeatherLook
+{
+    int active;
+    float fog[3], fog_ratio;
+    float amb_t[3], sun_t[3], amb_m[3], sun_m[3];
+    int sky;
+    float slice[8][3], elev[8];
+} WeatherLook;
+void d3d8_set_weather_look(const WeatherLook* look);
 
 typedef struct WaterSettings
 {
@@ -161,6 +219,7 @@ typedef struct WaterSettings
      * the scene's each way (water.mirror.scale), how far from the camera what's mirrored reaches, in yalms (water.mirror.reach,
      * 0 all of it), and how far the waves push it about (water.mirror.waves) */
     float mirror, mirror_scale, mirror_reach, mirror_waves;
+    int tris; /* 1: the triangles debug view ([graphics.effects] debug=34, d3d8_water_tris.h) */
 } WaterSettings;
 void d3d8_set_water(const WaterSettings* settings);
 void d3d8_set_water_zones_off(const uint16_t* zones, unsigned n);
@@ -185,13 +244,15 @@ void d3d8_set_window_corners(int shape, float size);
 int d3d8_window_corners(float* size);
 void d3d8_clip_to_corners(const float* rect);
 void d3d8_window_drawing(int on);
+void d3d8_window_scale(float s, float ox, float oy);
+void d3d8_window_scale_plain(int on);
 void d3d8_set_input_look(float alpha, float border_alpha, int tint_on, uint32_t tint_rgb, int border_on, uint32_t border_rgb);
 void d3d8_set_chat_shadow(int mode, float opacity);
 struct VanaTextFont;
 struct VanaLabelGlyph;
 void d3d8_set_chat_font(int which, const struct VanaTextFont* font);
 uint32_t d3d8_wanted_glyphs(int which, uint16_t* codes, uint32_t most);
-void d3d8_label_word(int what, int shadow, uint32_t code, float wide);
+void d3d8_label_word(int what, int shadow, uint32_t code, const float* box);
 void d3d8_set_label_glyphs(const struct VanaLabelGlyph* list, uint32_t count);
 void d3d8_chat_drawing(int on);
 void d3d8_button_drawing(int on);
@@ -210,9 +271,12 @@ void d3d8_letter_draw(int on, int code, int x, int y, float sx, float sy);
 void d3d8_input_line(int on);
 void d3d8_set_input_line(const struct VanaLinePicture* line);
 void d3d8_drop_draws(int on);
+void d3d8_addon_scene(int on);
 void d3d8_chat_font_debug(int on);
 void d3d8_chat_font_report(char* text, unsigned size);
 int d3d8_text_area(int area);
+int d3d8_text_area_now(void);
+void d3d8_clip_now(uint32_t xywh[4]);
 struct VanaTipPart;
 void d3d8_set_tip_parts(const struct VanaTipPart* parts);
 float d3d8_tips_extra(void);

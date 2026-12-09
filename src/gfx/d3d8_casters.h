@@ -4,6 +4,26 @@
  * SceneTrace, obj, surface_gpu, describe_draw and cap_draw, whose names it uses. It is no file of its own. */
 #pragma once
 
+/* The scene's camera (view, projection, viewport), from the frame's best depth-writing draw, the first of its kind: a fogged
+ * fixed-function one (the characters), else one of the zone's, drawn by its own shader with the camera set as well, else a
+ * fogged one whose view has no translation, else any (the sun, its flare and the sky have views of their own). The game's
+ * effects are drawn round the camera with no view at all, and some write depth, fogged: with no character in view (the camera
+ * pushed in against a wall, the player faded out) one was all there was, and the effects took the camera to be at the
+ * world's origin - no reflections, the sun's shadows and light turned (Mount Zhayolm's tunnels, 2026-11-30) */
+static void scene_view(const GfxDraw* d, const State* s, GfxScene* sc)
+{
+    const float* V = s->xf[2];
+    const int round_camera = V[12] == 0.0f && V[13] == 0.0f && V[14] == 0.0f;
+    const uint32_t rank = d->vs.prog ? (d->pipe.blend || round_camera ? 0u : 3u) : !d->fs.fog ? 1u : round_camera ? 2u : 4u;
+    if (s->xf[3][11] == 0.0f || !d->depth.zwrite || rank <= g_scene.view_rank)
+        return;
+    g_scene.view_rank = rank, g_scene.cam_draw = sc->cam_draw = g_scene.draws;
+    memcpy(sc->proj, s->xf[3], 64);
+    memcpy(sc->view, V, 64);
+    memcpy(sc->vp, d->vp, sizeof sc->vp);
+    g_scene.cam = 1;
+}
+
 /* A draw after the effects ran (scene_note's late ones) that is the world's own: fogged, into the world's target, through its
  * camera - not the sky's layers, not a menu's model. A caster still, for the next frame's maps (gfx_d3d12.c sun_cache_late). */
 static int late_world(const GfxDraw* d, const GfxTex* c, const State* s, const GfxScene* sc)
@@ -25,13 +45,17 @@ static int late_mesh(const GfxDraw* d) { return d->prim != GFX_TRIANGLEFAN && (!
  * after them and back: by day the pool's darkening on the water came and went (Dragon's Aery, 2026-11-06). Its own: the zone's
  * pieces through the scene's camera (late_world) and the models round the camera from buffers the game keeps, fogged (the
  * water, a waterfall; not the effects, made each frame, which always come after them, nor the sky's layers, unfogged).
- * Fixed-function, with no stage past 5 (matrix 5 is free), blended as the composite's multiply carries over: over or onto */
+ * Fixed-function, with no stage past 5 (matrix 5 is free), blended as the composite's multiply carries over: over or onto,
+ * or taken off (REVSUBTRACT onto ONE: the dark pool under one of Al'Taieu's Auroral Updrafts, which showed dim through the
+ * fog or stark without it as the game's draw order put it before the effects or after them, 2026-12-04) */
 static void late_pool(GfxDraw* d, const GfxTex* c, const State* s, const GfxScene* sc)
 {
     const GfxElem* e = &d->vs.el[GFX_R_POSITION];
     const int kept = e->used && e->stream < GFX_NSTREAMS && d->buf[e->stream];
-    const int blend_ok = !d->pipe.blend || ((d->pipe.src == 2 || d->pipe.src == 5) && (d->pipe.dst == 2 || d->pipe.dst == 6) &&
-                                               d->pipe.op == 1); /* ONE or SRCALPHA onto ONE or INVSRCALPHA, ADD */
+    /* ONE or SRCALPHA onto ONE or INVSRCALPHA, ADD; or onto ONE, REVSUBTRACT (the frame less the draw) */
+    const int blend_ok = !d->pipe.blend || ((d->pipe.src == 2 || d->pipe.src == 5) &&
+                                               ((d->pipe.op == 1 && (d->pipe.dst == 2 || d->pipe.dst == 6)) ||
+                                                   (d->pipe.op == 3 && d->pipe.dst == 2)));
     if (!g_scene.world_done || c != g_scene.rt || d->vs.rhw || d->vs.prog || d->fs.prog || d->overlay || d->screen_fx ||
         d->vs.ntex > 5 || !blend_ok || !(late_world(d, c, s, sc) || (kept && (d->fs.fog || d->vs.fog_vertex))))
         return;
@@ -39,7 +63,8 @@ static void late_pool(GfxDraw* d, const GfxTex* c, const State* s, const GfxScen
         d->fs.pool = 1;
     /* ... and the height fog, which the composite laid over the draws before (gfx_height_fog: matrix 4, so no stage past 4).
      * The game's water layers come after the effects: unfogged, the sea stood out dark and sharp against the fogged shore, the
-     * fog the composite had laid on the seabed under it showing through its blended layer (2026-11-15) */
+     * fog the composite had laid on the seabed under it showing through its blended layer (2026-11-15). What a draw adds to
+     * the frame or takes off it (onto ONE) is thinned by the fog, as the fog hides it: 2 */
     if (d->vs.ntex <= 4 && gfx_height_fog(d->u.texm[4]))
         d->fs.hfog = !d->pipe.blend || (d->pipe.src == 5 && d->pipe.dst == 6) ? 1 : d->pipe.dst == 2 ? 2 : 3;
 }
@@ -148,6 +173,7 @@ typedef struct
 } SeekSeen;
 static SeekSeen g_seek_seen[SEEK_SEEN];
 static uint32_t g_seek_took, g_seek_why; /* of the piece being drawn: the casters seek_note took, why it turned the rest down */
+static uint8_t g_seek_moves; /* ... it's a door or a lift (d3d8_set_seek's moves: GfxDraw.mover) */
 
 /* a few lines a second, the rest counted */
 static int seek_say(uint32_t now)
@@ -204,7 +230,7 @@ static void seek_note(GfxDraw* d, uint32_t prim, uint32_t count, uint32_t first,
         return;
     }
     g_seek_took++;
-    d->caster = 1, d->sought = 1;
+    d->caster = 1, d->sought = 1, d->mover = g_seek_moves;
     const float* W = s->xf[24];
     /* A fixed-function piece goes into the sun's maps from the world (sought 2: its transform is its world matrix alone), not
      * through the camera and back: so placed, the far map changed as the camera turned, parts of a building nearer or farther

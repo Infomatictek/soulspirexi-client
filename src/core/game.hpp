@@ -63,8 +63,10 @@ struct Entity {
 bool entity(unsigned index, Entity& out);
 // The entities within `within` yalms of the player, up to `most`: 4 floats each into out, x, height (Entity's z), y, then
 // a character's (a player, NPC or monster: entity type 0 or 1) hitbox size, or -1 for a fixed model or a door (type 2 or
-// 3: a home point, a waypoint, a streetlamp). Light enough for every frame (no names read). How many.
-unsigned entity_places(float* out, unsigned most, float within);
+// 3: a home point, a waypoint, a streetlamp). A character the game isn't drawing (hidden, or a mob whose body has faded) is
+// left out. Light enough for every frame (no names read). How many. `players`, if given, one byte each: 1 a player character
+// (not an NPC, a monster, a pet or a trust).
+unsigned entity_places(float* out, unsigned most, float within, unsigned char* players = nullptr);
 // The player characters within `within` yalms of the player that show a GM's icon (their name flags' GM rank, Flags2 bits
 // 12-14) and aren't hidden or invisible (Flags2 0x1C0), up to `most`: 4 floats each into out, x, height (Entity's z), y,
 // then the race (1-8). Light enough for every frame. How many.
@@ -74,6 +76,9 @@ unsigned entity_count();
 // The target index of the live entity with this server id: 0 for none. Looks at every slot (as Ashita's GetEntityIndexById
 // does), so ask when it's needed, not every frame, and keep the index.
 unsigned entity_index_by_id(std::uint32_t id);
+// The target index of the first entity (by index) whose name is `name`, any case (ASCII's letters), or -1 for none. Every
+// slot is looked at, by its name alone: a few microseconds, so Windower's get_mob_by_name can ask it each time.
+int entity_index_by_name(const char* name);
 
 struct PartyMember {
     bool active = false;

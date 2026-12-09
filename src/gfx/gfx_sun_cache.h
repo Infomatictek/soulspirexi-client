@@ -147,10 +147,8 @@ float gfx_seek_reach(float* stretch)
         *stretch = g_seek_stretch;
     if (!g_dev || g_fxs.fx == 0.0f || g_fxs.sun <= 0.0f || g_fxs.sun_seek == 0.0f || g_fxs.sun_casters == 1.0f)
         return 0.0f;
-#ifdef VANACORE
-    if (zonemesh_resident())
-        return 0.0f; /* the zone's own meshes cast in its place (zonemesh.c) */
-#endif
+    /* With the zone's own meshes held (zonemesh.c) the pass draws only what they leave out, the zone's doors and lifts
+     * (vanacore_gfx_seek_reach's movers) */
     return fmaxf(g_fxs.sun_distance, 4.0f) + SUN_REACH;
 }
 
@@ -642,7 +640,7 @@ static int caster_at(const Caster* c, const float* clip_world, float at[3])
     {
         for (int j = 0; j < 3; ++j)
             at[j] = c->clip0[j] / c->clip0[3];
-        return isfinite(at[0]) && isfinite(at[1]) && isfinite(at[2]);
+        return gfx_finite(at[0]) && gfx_finite(at[1]) && gfx_finite(at[2]);
     }
     float w[4];
     for (int j = 0; j < 4; ++j)
@@ -651,7 +649,7 @@ static int caster_at(const Caster* c, const float* clip_world, float at[3])
         return 0;
     for (int j = 0; j < 3; ++j)
         at[j] = w[j] / w[3];
-    return isfinite(at[0]) && isfinite(at[1]) && isfinite(at[2]);
+    return gfx_finite(at[0]) && gfx_finite(at[1]) && gfx_finite(at[2]);
 }
 
 /* The map's cells: a key's entries standing within CACHE_CELL of each other share one, chained (Cached.next) from
@@ -900,6 +898,7 @@ static void sun_forget(GfxBuf* b, GfxTex* t)
                 c->dead = 1;
         }
     }
+    mfx_forget(b, t); /* the reflections' effects kept this frame (their sun_seen is this frame's too) */
     if (b)
         b->sun_seen = 0, b->sun_cached = 0;
     if (t)
@@ -1066,6 +1065,8 @@ static void cache_holds(const Caster* c)
 static void piece_see(uint32_t i, const float* clip_world, const float* cam)
 {
     const Caster* c = &g_casters[i];
+    if (c->mover) /* (a door's or a lift's: drawn as it stands each frame, never kept) */
+        return;
     if (!cache_takes(c))
     {
         piece_refused_note(c);

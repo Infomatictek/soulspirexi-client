@@ -1,21 +1,29 @@
 #include "loader.hpp"
 
-#include <vanacore/tls_client.hpp>
+#include <winsock2.h>
+#include <ws2tcpip.h>
+#include <windows.h>
 
 #include <bcrypt.h>
 #include <objbase.h>
 
 #include <vanacore/console.hpp>
+#include <vanacore/tls.hpp>
 
+#include <array>
 #include <atomic>
 #include <cstdarg>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
 #include <ctime>
+#include <filesystem>
+#include <fstream>
 #include <initializer_list>
+#include <memory>
 #include <mutex>
 #include <string>
+#include <system_error>
 
 #include "client.hpp"
 #include "imports.hpp"
@@ -64,7 +72,6 @@ constexpr int kSetMessageText = 0x0516;   // (int message, const char* text)
 constexpr int kShowError = 0x0402;        // (int code, const char* text): how FFXi.dll reports why it can't start
 constexpr int kDecryptPatchVer = 0x0493;  // (const void* enc, char* out, int out_size, int product_id): patch.ver check
 constexpr int kSessionValue = 0x03EB;     // (uint8_t out[16]): the session value FFXiMain keys the zone with
-constexpr int kNameUnavailable = 0x04;    // the message for a character name that's taken
 constexpr int kCharacterSlots = 0x00D3;   // its code holds the address of the lobby's character slots at +31
 constexpr size_t kCharacterSlotSize = 0x68;
 
@@ -119,6 +126,19 @@ bool in_module_image(HMODULE module, const void* address)
     return target >= base && target < base + nt->OptionalHeader.SizeOfImage;
 }
 
+// Points entry `index` of polcore's function table at `replacement`, keeping the old one in `original`; false if the
+// table can't be written
+bool replace_entry(Command* table, int index, Command replacement, Command& original)
+{
+    DWORD protect = 0;
+    if (!VirtualProtect(&table[index], sizeof(Command), PAGE_EXECUTE_READWRITE, &protect))
+        return false;
+    original = table[index];
+    table[index] = replacement;
+    VirtualProtect(&table[index], sizeof(Command), protect, &protect);
+    return true;
+}
+
 // MD5 of `size` bytes at `data` into `out`, by Windows (BCrypt, with its own hash object: Windows 7 and later); false if it
 // can't
 bool md5(const void* data, ULONG size, std::uint8_t (&out)[16])
@@ -146,14 +166,9 @@ GameLogin g_login{};
 // polcore; the stand-in here answers zeros, so polcore's slot for it gives this instead (session_value).
 std::uint8_t g_session_value[16] = {};
 std::atomic<char*> g_character_slots{nullptr}; // polcore's, once found
-SOCKET g_data = INVALID_SOCKET;                 // the lobby's data link to the server (legacy plaintext mode)
-vanacore::tls::Client g_data_tls;               // the lobby's TLS 1.3 data link (xiloader v3.0+ mode)
-SOCKET g_view_relay = INVALID_SOCKET;           // local loopback TLS 1.3 relay listener for lobby view (54001)
-std::uint16_t g_view_relay_port = 0;            // ephemeral loopback port for lobby view TLS 1.3 relay
+SOCKET g_data = INVALID_SOCKET;                 // the lobby's data link to the server
 SOCKET g_profile = INVALID_SOCKET;              // the stand-in profile server's listener
-std::uint16_t g_profile_port = 0;               // ephemeral loopback port for stand-in profile server
 char g_server[INET_ADDRSTRLEN] = {};            // the server's address, dotted
-std::wstring g_server_host;                     // the server's hostname for TLS SNI
 
 // polcore keeps pointers to these for the whole session
 char g_command_line[64] = {};
@@ -246,9 +261,13 @@ std::wstring head(const char* data, int size)
 }
 
 #include "loader_zonelink.h" // zonelink: the game's UDP with the map server, for the log
+#include "loader_lobby.h"    // the lobby's data link and view relay, plain or over TLS
+#include "loader_profile.h"  // PlayOnline's connections, to the server's profile server over TLS (xiloader 2.2's)
+#include "loader_playonline.h" // PlayOnline's own login to it
 
-// PlayOnline looks the game's lobby up as ffxi00.pol.com: that's the server. Its profile server,
-// pp000.pol.com, is the stand-in on this machine (otherwise Square Enix's own, which never answers).
+// PlayOnline looks the game's lobby up as ffxi00.pol.com: that's the server. Its profile server, pp000.pol.com, and
+// its IRC host are the relay to the server's own when it has one (loader_profile.h); else the profile server is the
+// stand-in on this machine (otherwise Square Enix's own, which never answers).
 hostent* WINAPI get_host_by_name(const char* name)
 {
     const DWORD error = GetLastError();
@@ -258,6 +277,12 @@ hostent* WINAPI get_host_by_name(const char* name)
             log::write(L"Lobby: ffxi00.pol.com is the server, %hs", g_server);
         SetLastError(error);
         return g_get_host_by_name(g_server);
+    }
+    if (name != nullptr && g_login.profile_relay != 0 && playonline_host(name)) {
+        if (tracing())
+            log::write(L"Lobby: %hs is PlayOnline's relay to the server", name);
+        SetLastError(error);
+        return g_get_host_by_name(kProfilePlaceholder);
     }
     if (name != nullptr && _stricmp(name, "pp000.pol.com") == 0) {
         static std::atomic<bool> logged{false};
@@ -274,33 +299,12 @@ hostent* WINAPI get_host_by_name(const char* name)
 
 int WINAPI connect_traced(SOCKET socket, const sockaddr* to, int length)
 {
-    sockaddr_in redirected{};
-    const sockaddr* actual_to = to;
-    int actual_length = length;
-    if (to != nullptr && length >= static_cast<int>(sizeof(sockaddr_in)) && to->sa_family == AF_INET) {
-        const auto* in = reinterpret_cast<const sockaddr_in*>(to);
-        if (g_login.lobby_tls != 0 && g_view_relay_port != 0 && in->sin_addr.s_addr == g_login.server_address &&
-            ntohs(in->sin_port) == g_login.view_port) {
-            redirected = *in;
-            redirected.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-            redirected.sin_port = htons(g_view_relay_port);
-            actual_to = reinterpret_cast<const sockaddr*>(&redirected);
-            actual_length = static_cast<int>(sizeof(redirected));
-            if (tracing())
-                log::write(L"Lobby: redirecting view port %u through local TLS 1.3 relay (127.0.0.1:%u)",
-                           g_login.view_port, g_view_relay_port);
-        } else if (g_profile_port != 0 && in->sin_addr.s_addr == htonl(INADDR_LOOPBACK) &&
-                   ntohs(in->sin_port) == 51220) {
-            redirected = *in;
-            redirected.sin_port = htons(g_profile_port);
-            actual_to = reinterpret_cast<const sockaddr*>(&redirected);
-            actual_length = static_cast<int>(sizeof(redirected));
-            if (tracing())
-                log::write(L"Profile: redirecting 127.0.0.1:51220 to stand-in profile server (127.0.0.1:%u)",
-                           g_profile_port);
-        }
+    sockaddr_in relay{};
+    if (view_redirect(to, relay) || profile_redirect(to, relay)) {
+        to = reinterpret_cast<const sockaddr*>(&relay);
+        length = sizeof(relay);
     }
-    const int result = g_connect(socket, actual_to, actual_length);
+    const int result = g_connect(socket, to, length);
     const DWORD error = GetLastError();
     if (to != nullptr && to->sa_family == AF_INET && tracing())
         log::write(L"Lobby: connecting to %hs: %ls", address_text(*reinterpret_cast<const sockaddr_in*>(to)).c_str(),
@@ -341,7 +345,7 @@ int WINAPI recv_traced(SOCKET socket, char* data, int size, int flags)
         if (peer_of(socket, peer) && traced_peer(peer) && tracing())
             log::write(L"Lobby: from %hs, %d bytes: %ls", address_text(peer).c_str(), result,
                        result > 0 ? head(data, result).c_str() : L"(closed or failed)");
-    if (result > 0 && (flags & MSG_PEEK) == 0) {
+    if (result > 0 && (flags & MSG_PEEK) == 0 && !t_lobby_own) {
         zonelink::on_lobby_reply(data, result);
         on_world_list(data, result);
     }
@@ -385,9 +389,9 @@ int WINAPI send_lobby(SOCKET socket, const char* data, int size, int flags)
         return g_send(socket, data, size, flags);
     }
     const std::uint16_t port = known_peer ? ntohs(peer.sin_port) : 0;
-    const bool is_view_relay =
-        known_peer && g_view_relay_port != 0 && port == g_view_relay_port && peer.sin_addr.s_addr == htonl(INADDR_LOOPBACK);
-    const bool lobby = port == g_login.view_port || port == g_login.data_port || is_view_relay;
+    // over TLS, the game's view connection is to the relay (and the relay's to the server carries TLS records)
+    const bool lobby = known_peer && !t_lobby_own &&
+                       (g_login.lobby_tls != 0 ? view_relayed(peer) : port == g_login.view_port || port == g_login.data_port);
     // each command's first, in the log
     static std::atomic<std::uint64_t> logged{0};
     const std::uint64_t bit = std::uint64_t{1} << (command & 63);
@@ -443,6 +447,10 @@ bool hook_winsock()
     const bool traced = connect_function != nullptr && recv_function != nullptr &&
                         imports::detour_auto(connect_function, &connect_traced, g_connect) &&
                         imports::detour_auto(recv_function, &recv_traced, g_recv);
+    if (!traced && (g_login.lobby_tls != 0 || g_login.profile_relay != 0)) {
+        report(L"couldn't patch winsock's connect and recv, which the lobby over TLS and PlayOnline's relay need");
+        return false;
+    }
     log::write(L"Game start: winsock's send and gethostbyname patched (the lobby's server and session)%ls",
                traced ? L"; its connections are logged" : L"");
     if (!zonelink::install(ws2))
@@ -452,187 +460,84 @@ bool hook_winsock()
 
 // --- The lobby's data link: the server asks, the loader answers ---------------------------------
 
-bool send_all(SOCKET socket, const char* data, int size)
+// The answer to one of the server's packets on the data link (`got` bytes at `in`)
+void data_answer(const char* in, int got)
 {
-    while (size > 0) {
-        const int sent = ::send(socket, data, size, 0);
-        if (sent <= 0)
-            return false;
-        data += sent;
-        size -= sent;
+    if (got < 2)
+        return;
+    char out[28] = {};
+    switch (static_cast<unsigned char>(in[0])) {
+    case 0x01: // who's this: the account, and the server as the game knows it
+        out[0] = static_cast<char>(0xA1);
+        std::memcpy(out + 1, &g_login.account_id, 4);
+        std::memcpy(out + 5, &g_login.server_address, 4);
+        std::memcpy(out + 12, g_login.session_hash, sizeof(g_login.session_hash));
+        log::write(L"Lobby: sending the account");
+        data_send(out, static_cast<int>(sizeof(out)));
+        break;
+    case 0x02:
+    case 0x15: // the key: the session value (what servers before LandSandBoat #11736 key the zone with), and
+               // the counter's start, fixed
+        out[0] = static_cast<char>(0xA2);
+        std::memcpy(out + 1, g_session_value, sizeof(g_session_value));
+        out[17] = static_cast<char>(0x58);
+        out[18] = static_cast<char>(0xE0);
+        out[19] = static_cast<char>(0x5D);
+        out[20] = static_cast<char>(0xAD);
+        log::write(L"Lobby: sending the key (value %08X, LandSandBoat xi_connect's \"key value\" fingerprint)",
+                   key_fingerprint());
+        data_send(out, static_cast<int>(sizeof(out)));
+        break;
+    case 0x03: { // the characters: into polcore's slots, where the lobby lists them
+        char* slots = g_character_slots.load();
+        const int count = static_cast<unsigned char>(in[1]);
+        if (slots == nullptr) {
+            log::write(L"Lobby: %d characters arrived before PlayOnline was ready; not shown", count);
+            break;
+        }
+        int shown = 0;
+        for (int i = 0; i < count && 0x10 * (i + 1) + 8 <= got; ++i, ++shown) {
+            char* slot = slots + static_cast<size_t>(i) * kCharacterSlotSize;
+            const char* character = in + 0x10 * (i + 1);
+            slot[0x00] = 1;
+            slot[0x02] = 1;
+            slot[0x10] = static_cast<char>(i);
+            slot[0x11] = static_cast<char>(0x80);
+            slot[0x18] = 0x20;
+            slot[0x28] = 0x20;
+            std::memcpy(slot + 0x04, character + 4, 4); // character id
+            std::memcpy(slot + 0x08, character, 4);     // content id
+        }
+        log::write(L"Lobby: %d character%ls", shown, shown == 1 ? L"" : L"s");
+        break;
     }
-    return true;
-}
-
-bool send_all_raw(SOCKET socket, const char* data, int size)
-{
-    while (size > 0) {
-        const int sent = g_send != nullptr ? g_send(socket, data, size, 0) : ::send(socket, data, size, 0);
-        if (sent <= 0)
-            return false;
-        data += sent;
-        size -= sent;
+    default:
+        break;
     }
-    return true;
-}
-
-bool send_data_packet(const char* data, int size)
-{
-    if (g_login.lobby_tls != 0)
-        return g_data_tls.write(data, static_cast<std::size_t>(size));
-    return send_all(g_data, data, size);
-}
-
-int recv_data_packet(char* data, int size, std::wstring& error)
-{
-    if (g_login.lobby_tls != 0)
-        return g_data_tls.read_some(data, size, error);
-    return ::recv(g_data, data, size, 0);
 }
 
 DWORD WINAPI data_link(void*)
 {
-    char out[28] = {};
-    out[0] = static_cast<char>(0xFE); // the session, so the server can pair this link with the login
-    std::memcpy(out + 12, g_login.session_hash, sizeof(g_login.session_hash));
-    if (!send_data_packet(out, static_cast<int>(sizeof(out)))) {
+    t_lobby_own = true;
+    char hello[28] = {};
+    hello[0] = static_cast<char>(0xFE); // the session, so the server can pair this link with the login
+    std::memcpy(hello + 12, g_login.session_hash, sizeof(g_login.session_hash));
+    if (!data_send(hello, static_cast<int>(sizeof(hello)))) {
         log::write(L"Lobby: couldn't open the data link (winsock error %d)", WSAGetLastError());
         return 0;
     }
-    char in[4096];
-    std::wstring tls_error;
-    for (;;) {
-        const int got = recv_data_packet(in, sizeof(in), tls_error);
-        if (got < 2) {
-            if (got < 0 && !tls_error.empty())
-                log::write(L"Lobby: data link TLS read error: %ls", tls_error.c_str());
-            break; // the server closed it (the lobby is done), or the game is closing
-        }
-        std::memset(out, 0, sizeof(out));
-        switch (static_cast<unsigned char>(in[0])) {
-        case 0x01: // who's this: the account, and the server as the game knows it
-            out[0] = static_cast<char>(0xA1);
-            std::memcpy(out + 1, &g_login.account_id, 4);
-            std::memcpy(out + 5, &g_login.server_address, 4);
-            std::memcpy(out + 12, g_login.session_hash, sizeof(g_login.session_hash));
-            log::write(L"Lobby: sending the account");
-            send_data_packet(out, static_cast<int>(sizeof(out)));
-            break;
-        case 0x02:
-        case 0x15: // the key: the session value (what servers before LandSandBoat #11736 key the zone with), and
-                   // the counter's start, fixed
-            out[0] = static_cast<char>(0xA2);
-            std::memcpy(out + 1, g_session_value, sizeof(g_session_value));
-            out[17] = static_cast<char>(0x58);
-            out[18] = static_cast<char>(0xE0);
-            out[19] = static_cast<char>(0x5D);
-            out[20] = static_cast<char>(0xAD);
-            log::write(L"Lobby: sending the key (value %08X, LandSandBoat xi_connect's \"key value\" fingerprint)",
-                       key_fingerprint());
-            send_data_packet(out, static_cast<int>(sizeof(out)));
-            break;
-        case 0x03: { // the characters: into polcore's slots, where the lobby lists them
-            char* slots = g_character_slots.load();
-            const int count = static_cast<unsigned char>(in[1]);
-            if (slots == nullptr) {
-                log::write(L"Lobby: %d characters arrived before PlayOnline was ready; not shown", count);
-                break;
-            }
-            int shown = 0;
-            for (int i = 0; i < count && 0x10 * (i + 1) + 8 <= got; ++i, ++shown) {
-                char* slot = slots + static_cast<size_t>(i) * kCharacterSlotSize;
-                const char* character = in + 0x10 * (i + 1);
-                slot[0x00] = 1;
-                slot[0x02] = 1;
-                slot[0x10] = static_cast<char>(i);
-                slot[0x11] = static_cast<char>(0x80);
-                slot[0x18] = 0x20;
-                slot[0x28] = 0x20;
-                std::memcpy(slot + 0x04, character + 4, 4); // character id
-                std::memcpy(slot + 0x08, character, 4);     // content id
-            }
-            log::write(L"Lobby: %d character%ls", shown, shown == 1 ? L"" : L"s");
-            break;
-        }
-        default:
-            break;
+    // the server's packets one at a time, however they arrive
+    std::string in;
+    while (data_receive(in)) {
+        while (!in.empty()) {
+            const size_t size = data_packet_size(in);
+            if (size == 0)
+                break; // the rest is on its way
+            data_answer(in.data(), static_cast<int>(size));
+            in.erase(0, size);
         }
     }
-    log::write(L"Lobby: data link closed");
-    return 0;
-}
-
-// --- Local TLS 1.3 relay for the lobby view port (54001) on LandSandBoat xiloader v3.0+ ----------
-
-struct ViewRelayPump {
-    SOCKET local;
-    vanacore::tls::Client* remote;
-};
-
-DWORD WINAPI view_relay_local_to_tls(void* parameter)
-{
-    auto* pump = static_cast<ViewRelayPump*>(parameter);
-    char buffer[16384];
-    for (;;) {
-        const int got = g_recv != nullptr ? g_recv(pump->local, buffer, sizeof(buffer), 0)
-                                          : ::recv(pump->local, buffer, sizeof(buffer), 0);
-        if (got <= 0)
-            break;
-        if (!pump->remote->write(buffer, static_cast<std::size_t>(got)))
-            break;
-    }
-    pump->remote->shutdown_socket();
-    return 0;
-}
-
-DWORD WINAPI view_relay_client(void* parameter)
-{
-    const SOCKET local = reinterpret_cast<SOCKET>(parameter);
-    vanacore::tls::Client remote;
-    std::wstring tls_error;
-    const std::uint8_t* expected_key = g_login.has_server_key != 0 ? g_login.server_key_sha256 : nullptr;
-    if (!remote.connect(g_login.server_address, g_login.view_port, g_server_host, tls_error, expected_key, 30000,
-                        g_connect)) {
-        log::write(L"Lobby: TLS 1.3 view relay connection to %hs:%u failed: %ls", g_server, g_login.view_port,
-                   tls_error.c_str());
-        closesocket(local);
-        return 0;
-    }
-    log::write(L"Lobby: TLS view relay connected to %hs:%u (%ls)", g_server, g_login.view_port,
-               vanacore::tls::protocol_name(remote.negotiated_protocol()).c_str());
-
-    ViewRelayPump pump{local, &remote};
-    HANDLE writer = CreateThread(nullptr, 0, &view_relay_local_to_tls, &pump, 0, nullptr);
-    char buffer[16384];
-    for (;;) {
-        const int got = remote.read_some(buffer, static_cast<int>(sizeof(buffer)), tls_error);
-        if (got <= 0)
-            break;
-        if (!send_all_raw(local, buffer, got))
-            break;
-    }
-    ::shutdown(local, SD_BOTH);
-    remote.shutdown_socket();
-    if (writer != nullptr) {
-        WaitForSingleObject(writer, 2000);
-        CloseHandle(writer);
-    }
-    closesocket(local);
-    return 0;
-}
-
-DWORD WINAPI view_relay_server(void*)
-{
-    for (;;) {
-        const SOCKET client = accept(g_view_relay, nullptr, nullptr);
-        if (client == INVALID_SOCKET)
-            break;
-        const HANDLE thread = CreateThread(nullptr, 0, &view_relay_client, reinterpret_cast<void*>(client), 0, nullptr);
-        if (thread != nullptr)
-            CloseHandle(thread);
-        else
-            closesocket(client);
-    }
+    log::write(L"Lobby: data link closed"); // the server closed it (the lobby is done), or the game is closing
     return 0;
 }
 
@@ -764,19 +669,28 @@ bool patch16(std::uintptr_t at, std::uint16_t value)
     return true;
 }
 
-// polcore's own setup, by its code: false (reported) if this polcore isn't one VanaCore knows.
+// polcore's own setup, by its code: false (reported) if this polcore isn't one VanaCore knows. `profile_port` is the
+// stand-in profile server's; 0 with PlayOnline's relay, which takes the port polcore dials.
 bool prepare_polcore(HMODULE polcore, Command* table, std::uint16_t profile_port)
 {
     // Its connection lock, made once: the function called just before this code
     const std::uintptr_t mutex_site = scan::find(polcore, "8B 56 2C 8B 46 28 8B 4E 24 52 50 51");
     // Its connection object: cleared, with a buffer of its own for what it encrypts
     const std::uintptr_t connection_site = scan::find(polcore, "81 C6 38 03 00 00 83 C4 04 81 FE");
-    // The profile server's port (51220) in its two places (optional: connect_traced also redirects 127.0.0.1:51220 -> g_profile_port)
-    const std::uintptr_t port_site = scan::find(polcore, "66 C7 46 26 14 C8 88 46 09 8D 46 24");
-    const std::uintptr_t port_site2 = scan::find(polcore, "66 C7 05 BA 4A ?? ?? 14 C8");
-    if (mutex_site == 0 || connection_site == 0) {
-        report(L"this PlayOnline (polcore) isn't one VanaCore knows (not found:%ls%ls)",
-               mutex_site == 0 ? L" lock" : L"", connection_site == 0 ? L" connection" : L"");
+    // The profile server's port (51220) in its places: this machine's stand-in instead. Its store to a global (mov word
+    // [x],51220) goes to xxxx4ABA in CatsEyeXI's polcore 1.18.12, as before; the retail (Steam) build of 1.18.12 stores
+    // it to two other globals, 0xE25 bytes apart, and both are patched. Found, with the fix, by Keegan Petreman
+    // (petreman): https://github.com/CatsAndBoats/VanaCore/issues/13
+    const bool stand_in = profile_port != 0;
+    const std::uintptr_t port_site = stand_in ? scan::find(polcore, "66 C7 46 26 14 C8 88 46 09 8D 46 24") : 1;
+    const std::uintptr_t port_site2 =
+        stand_in ? scan::find(polcore, "66 C7 05 BA 4A ?? ?? 14 C8 | 66 C7 05 ?? ?? ?? ?? 14 C8") : 1;
+    const std::uintptr_t port_site3 =
+        stand_in && port_site2 != 0 ? scan::find(port_site2 + 9, 0x4000, "66 C7 05 ?? ?? ?? ?? 14 C8") : 0;
+    if (mutex_site == 0 || connection_site == 0 || port_site == 0 || port_site2 == 0) {
+        report(L"this PlayOnline (polcore) isn't one VanaCore knows (not found:%ls%ls%ls%ls)",
+               mutex_site == 0 ? L" lock" : L"", connection_site == 0 ? L" connection" : L"",
+               port_site == 0 ? L" profile port" : L"", port_site2 == 0 ? L" profile port 2" : L"");
         return false;
     }
 
@@ -801,22 +715,103 @@ bool prepare_polcore(HMODULE polcore, Command* table, std::uint16_t profile_port
     if (!install_folder(region))
         log::write(L"Game start: no PlayOnline folder in the registry (%hs\\InstallFolder)", registry_key(region));
     table[kSetInstallFolder](g_install_folder);
-    // polcore's own text for a taken character name is Japanese (the viewer would load the English
-    // from sqpolcts.bin): the English one, as xiloader 2.1.2 sets it
+    // PlayOnline's login to the server's profile server saves its messages through polcore's files, and its IRC is
+    // carried over TLS instead of polcore's cipher
+    if (!stand_in) {
+        table[pol::kFileInit]();
+        if (!pol::turn_off_cipher(polcore))
+            return false;
+    }
+    // polcore's own texts for its messages (a taken character name, PlayOnline's friends and groups) are Japanese (the
+    // viewer would load the English from its string table): the English ones, as xiloader sets them
     if (region != 0)
-        table[kSetMessageText](kNameUnavailable, "The name you entered is unavailable.\nPlease choose another name.");
+        pol::english_texts(table);
     table[kInetMutex]();
 
-    if (port_site != 0 && !patch16(port_site + 4, profile_port))
-        log::write(L"Profile: couldn't patch polcore profile port 1 (error %lu); connect() hook will redirect 127.0.0.1:51220 -> %u",
-                   GetLastError(), profile_port);
-    if (port_site2 != 0 && !patch16(port_site2 + 7, profile_port))
-        log::write(L"Profile: couldn't patch polcore profile port 2 (error %lu); connect() hook will redirect 127.0.0.1:51220 -> %u",
-                   GetLastError(), profile_port);
-    if (port_site == 0 || port_site2 == 0)
-        log::write(L"Profile: polcore profile port signature(s) absent on this retail polcore.dll; using Winsock connect() redirect 127.0.0.1:51220 -> %u",
-                   profile_port);
+    if (stand_in && (!patch16(port_site + 4, profile_port) || !patch16(port_site2 + 7, profile_port) ||
+                     (port_site3 != 0 && !patch16(port_site3 + 7, profile_port)))) {
+        report(L"couldn't point PlayOnline at the profile server (error %lu)", GetLastError());
+        return false;
+    }
     return true;
+}
+
+// PlayOnline's profile server: the relay to the server's own (GameLogin::profile_relay), else the stand-in on this
+// machine. False (reported) if it doesn't start; `port` is the stand-in's (0 with the relay).
+bool start_profile(HANDLE& thread, std::uint16_t& port)
+{
+    port = 0;
+    if (g_login.profile_relay != 0)
+        return profile_relay_start(thread);
+    port = listen_locally(g_profile);
+    if (port == 0) {
+        report(L"couldn't open PlayOnline's profile server on this machine (winsock error %d)", WSAGetLastError());
+        return false;
+    }
+    thread = CreateThread(nullptr, 0, &profile_server, nullptr, 0, nullptr);
+    log::write(L"Game start: PlayOnline's profile server is the stand-in on port %u", port);
+    return true;
+}
+
+// polcore, set up as the viewer would and, with the relay, logged in to the server's profile server; false (reported)
+// if it can't be. `polcore` and `table` are its object and function table.
+bool start_polcore(void*& polcore, Command*& table, std::uint16_t profile_port)
+{
+    const std::uint32_t region = g_login.language < 3 ? g_login.language : 1;
+    const HRESULT created =
+        CoCreateInstance(kPolCoreClass[region], nullptr, CLSCTX_ALL, kPolCoreInterface[region], &polcore);
+    if (FAILED(created) || polcore == nullptr) {
+        report(L"couldn't start PlayOnline (polcore, 0x%08lX). Check [client] pol= in vanacore.ini",
+               static_cast<unsigned long>(created));
+        return false;
+    }
+    call(polcore, kSetAreaCode, static_cast<long>(region));
+    // The stand-in: no arguments, as the xiloader 2.0.1 CatsEyeXI runs gives it in effect (it means
+    // " /game eAZcFcB -net 3 -port 54001", but a bug hands polcore stray text instead; 2.1 fixes that). The relay:
+    // xiloader 2.2's, with the lobby's view port.
+    if (g_login.profile_relay != 0)
+        sprintf_s(g_command_line, " /game eAZcFcB -net 3 -port %u", static_cast<unsigned>(g_login.view_port));
+    call(polcore, kSetParamInit, GetModuleHandleW(nullptr), static_cast<char*>(g_command_line));
+    if (FAILED(call(polcore, kGetCommonFunctionTable, reinterpret_cast<void***>(&table))) || table == nullptr) {
+        report(L"PlayOnline (polcore) gave no function table");
+        return false;
+    }
+    const HMODULE polcore_module = GetModuleHandleW(region == 2 ? L"polcoreeu.dll" : L"polcore.dll");
+    if (polcore_module == nullptr) {
+        report(L"PlayOnline's polcore isn't loaded");
+        return false;
+    }
+    if (!prepare_polcore(polcore_module, table, profile_port))
+        return false;
+    if (g_login.profile_relay != 0 && !pol::log_in(table))
+        return false;
+    log::write(L"Game start: PlayOnline ready");
+    return true;
+}
+
+// FFXI's calls VanaCore answers: polcore's error report (to the log first), the session value and, with the relay, its
+// poll (PlayOnline's connection dropping doesn't end the game)
+void hook_polcore_table(HMODULE polcore_module, Command* table)
+{
+    static_cast<void>(replace_entry(table, kShowError, reinterpret_cast<Command>(&show_error), g_show_error));
+    if (in_module_image(polcore_module, reinterpret_cast<const void*>(table[kDecryptPatchVer]))) {
+        Command orig_decrypt = nullptr;
+        if (replace_entry(table, kDecryptPatchVer, reinterpret_cast<Command>(&decrypt_patch_ver_observer), orig_decrypt))
+            g_decrypt_patch_ver = reinterpret_cast<DecryptPatchVerFn>(orig_decrypt);
+    }
+    Command polcores = nullptr;
+    if (!replace_entry(table, kSessionValue, reinterpret_cast<Command>(&session_value), polcores)) {
+        // polcore's zeros then, and the same in the 0xA2 key (asked for once the lobby starts): servers before
+        // LandSandBoat #11736 still take them
+        std::memset(g_session_value, 0, sizeof(g_session_value));
+        log::write(L"Game start: couldn't give FFXI the session value (error %lu): zeros, which servers since "
+                   L"LandSandBoat #11736 don't take (zoning stops at \"Downloading data\")",
+                   GetLastError());
+    }
+    if (g_login.profile_relay != 0 && !pol::keep_game_on_drops(table))
+        log::write(L"Game start: couldn't keep the game going through PlayOnline's drops (error %lu): one ends it "
+                   L"with POL-xxxx",
+                   GetLastError());
 }
 
 } // namespace
@@ -824,8 +819,6 @@ bool prepare_polcore(HMODULE polcore, Command* table, std::uint16_t profile_port
 int run_game(const BootInfo& boot)
 {
     g_login = boot.login;
-    g_server_host = boot.server;
-    g_view_relay_port = 0;
     g_startup_trace = boot.settings_ini[0] != L'\0' &&
                       GetPrivateProfileIntW(L"logging", L"startup.trace", 0, boot.settings_ini) != 0;
     if (g_startup_trace)
@@ -838,6 +831,7 @@ int run_game(const BootInfo& boot)
     in_addr server{};
     server.s_addr = g_login.server_address;
     InetNtopA(AF_INET, &server, g_server, sizeof(g_server));
+    g_server_host = boot.server[0] != L'\0' ? std::wstring(boot.server) : std::wstring(g_server, g_server + std::strlen(g_server));
     // The account's id isn't logged: a log is what a player sends for support
     log::write(L"Game start: on %hs (lobby %u and %u), PlayOnline region %u", g_server, g_login.view_port,
                g_login.data_port, g_login.language);
@@ -859,108 +853,32 @@ int run_game(const BootInfo& boot)
     }
 
     int result = kExitGameStartFailed;
-    HANDLE data_thread = nullptr, profile_thread = nullptr, view_relay_thread = nullptr;
+    HANDLE data_thread = nullptr, profile_thread = nullptr, view_thread = nullptr;
     void* polcore = nullptr;
     void* game = nullptr;
     do {
-        // The lobby's data link, optional TLS 1.3 view relay (xiloader v3.0+), and the profile server's stand-in
-        if (g_login.lobby_tls != 0) {
-            std::wstring tls_error;
-            const std::uint8_t* expected_key = g_login.has_server_key != 0 ? g_login.server_key_sha256 : nullptr;
-            if (!g_data_tls.connect(g_login.server_address, g_login.data_port, g_server_host, tls_error, expected_key,
-                                    15000, g_connect)) {
-                report(L"couldn't connect to the lobby at %hs:%u over TLS: %ls", g_server, g_login.data_port,
-                       tls_error.c_str());
-                break;
-            }
-            g_view_relay_port = listen_locally(g_view_relay);
-            if (g_view_relay_port == 0) {
-                report(L"couldn't open the local TLS 1.3 lobby view relay (winsock error %d)", WSAGetLastError());
-                break;
-            }
-            view_relay_thread = CreateThread(nullptr, 0, &view_relay_server, nullptr, 0, nullptr);
-            log::write(L"Game start: lobby data link open (%ls); view TLS relay on port %u",
-                       vanacore::tls::protocol_name(g_data_tls.negotiated_protocol()).c_str(), g_view_relay_port);
-        } else {
-            g_data = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
-            sockaddr_in to{};
-            to.sin_family = AF_INET;
-            to.sin_port = htons(g_login.data_port);
-            to.sin_addr = server;
-            if (g_data == INVALID_SOCKET ||
-                g_connect(g_data, reinterpret_cast<const sockaddr*>(&to), sizeof(to)) == SOCKET_ERROR) {
-                report(L"couldn't connect to the lobby at %hs:%u (winsock error %d)", g_server, g_login.data_port,
-                       WSAGetLastError());
-                break;
-            }
-        }
-        const std::uint16_t profile_port = listen_locally(g_profile);
-        if (profile_port == 0) {
-            report(L"couldn't open PlayOnline's profile server on this machine (winsock error %d)", WSAGetLastError());
+        // The lobby's data link (and its view relay, over TLS), and PlayOnline's profile server
+        std::uint16_t profile_port = 0;
+        if (!data_connect(server) || !view_relay_start(view_thread) || !start_profile(profile_thread, profile_port))
             break;
-        }
-        g_profile_port = profile_port;
         data_thread = CreateThread(nullptr, 0, &data_link, nullptr, 0, nullptr);
-        profile_thread = CreateThread(nullptr, 0, &profile_server, nullptr, 0, nullptr);
-        log::write(L"Game start: lobby data link open; profile server on port %u", profile_port);
+        log::write(L"Game start: lobby data link open");
 
         // PlayOnline
-        const std::uint32_t region = g_login.language < 3 ? g_login.language : 1;
-        HRESULT created = CoCreateInstance(kPolCoreClass[region], nullptr, CLSCTX_ALL, kPolCoreInterface[region], &polcore);
-        if (FAILED(created) || polcore == nullptr) {
-            report(L"couldn't start PlayOnline (polcore, 0x%08lX). Check [client] pol= in vanacore.ini",
-                   static_cast<unsigned long>(created));
-            break;
-        }
-        call(polcore, kSetAreaCode, static_cast<long>(region));
-        // No arguments, as the xiloader 2.0.1 CatsEyeXI runs gives it in effect: it means
-        // " /game eAZcFcB -net 3 -port 54001", but a bug hands polcore stray text instead (2.1 fixes that)
-        call(polcore, kSetParamInit, GetModuleHandleW(nullptr), static_cast<char*>(g_command_line));
         Command* table = nullptr;
-        if (FAILED(call(polcore, kGetCommonFunctionTable, reinterpret_cast<void***>(&table))) || table == nullptr) {
-            report(L"PlayOnline (polcore) gave no function table");
+        if (!start_polcore(polcore, table, profile_port))
             break;
-        }
-        const HMODULE polcore_module = GetModuleHandleW(region == 2 ? L"polcoreeu.dll" : L"polcore.dll");
-        if (polcore_module == nullptr) {
-            report(L"PlayOnline's polcore isn't loaded");
-            break;
-        }
-        if (!prepare_polcore(polcore_module, table, profile_port))
-            break;
-        log::write(L"Game start: PlayOnline ready");
 
         // FFXI, in this process: GameStart returns when the game closes
-        created = CoCreateInstance(kGameClass, nullptr, CLSCTX_ALL, kGameInterface, &game);
+        const HRESULT created = CoCreateInstance(kGameClass, nullptr, CLSCTX_ALL, kGameInterface, &game);
         if (FAILED(created) || game == nullptr) {
             report(L"couldn't start FFXI (FFXiEntry, 0x%08lX). Check [client] ffxi= in vanacore.ini",
                    static_cast<unsigned long>(created));
             break;
         }
         log::write(L"Game start: starting FFXI");
-        DWORD protect = 0;
-        if (VirtualProtect(&table[kShowError], sizeof(Command), PAGE_EXECUTE_READWRITE, &protect)) {
-            g_show_error = table[kShowError];
-            table[kShowError] = reinterpret_cast<Command>(&show_error);
-            VirtualProtect(&table[kShowError], sizeof(Command), protect, &protect);
-        }
-        if (in_module_image(polcore_module, reinterpret_cast<const void*>(table[kDecryptPatchVer])) &&
-            VirtualProtect(&table[kDecryptPatchVer], sizeof(Command), PAGE_EXECUTE_READWRITE, &protect)) {
-            g_decrypt_patch_ver = reinterpret_cast<DecryptPatchVerFn>(table[kDecryptPatchVer]);
-            table[kDecryptPatchVer] = reinterpret_cast<Command>(&decrypt_patch_ver_observer);
-            VirtualProtect(&table[kDecryptPatchVer], sizeof(Command), protect, &protect);
-        }
-        if (VirtualProtect(&table[kSessionValue], sizeof(Command), PAGE_EXECUTE_READWRITE, &protect)) {
-            table[kSessionValue] = reinterpret_cast<Command>(&session_value);
-            VirtualProtect(&table[kSessionValue], sizeof(Command), protect, &protect);
-        } else {
-            // polcore's zeros then, and the same in the 0xA2 key (asked for once the lobby starts): servers before
-            // LandSandBoat #11736 still take them
-            std::memset(g_session_value, 0, sizeof(g_session_value));
-            log::write(L"Game start: couldn't give FFXI the session value (error %lu): zeros, which servers since "
-                       L"LandSandBoat #11736 don't take (zoning stops at \"Downloading data\")",
-                       GetLastError());
-        }
+        const int region = g_login.language <= 2 ? static_cast<int>(g_login.language) : 1;
+        hook_polcore_table(GetModuleHandleW(region == 2 ? L"polcoreeu.dll" : L"polcore.dll"), table);
         const ULONGLONG started = GetTickCount64();
         if (g_startup_trace)
             log::write(L"Startup trace: invoking IFFXiEntry::GameStart (tid=%lu, t=%llu ms)",
@@ -994,28 +912,25 @@ int run_game(const BootInfo& boot)
         static_cast<IUnknown*>(game)->Release();
     if (polcore != nullptr)
         static_cast<IUnknown*>(polcore)->Release();
-    // Closing the sockets ends all lobby/profile threads
-    g_data_tls.shutdown_socket();
-    if (g_data != INVALID_SOCKET) {
-        closesocket(g_data);
-        g_data = INVALID_SOCKET;
-    }
-    if (g_view_relay != INVALID_SOCKET) {
-        closesocket(g_view_relay);
-        g_view_relay = INVALID_SOCKET;
-    }
-    g_view_relay_port = 0;
-    if (g_profile != INVALID_SOCKET) {
+    // Closing the sockets ends the threads
+    data_close();
+    view_relay_close();
+    profile_relay_close();
+    if (g_profile != INVALID_SOCKET)
         closesocket(g_profile);
-        g_profile = INVALID_SOCKET;
-    }
-    g_profile_port = 0;
-    for (HANDLE thread : {data_thread, profile_thread, view_relay_thread})
+    bool data_ended = data_thread == nullptr;
+    for (HANDLE thread : {data_thread, profile_thread, view_thread})
         if (thread != nullptr) {
-            WaitForSingleObject(thread, 1000);
+            const bool ended = WaitForSingleObject(thread, 1000) == WAIT_OBJECT_0;
+            if (thread == data_thread)
+                data_ended = ended;
             CloseHandle(thread);
         }
-    g_data_tls.close();
+    // the data link's TLS only once its thread is done with it
+    if (data_ended)
+        g_data_tls.reset();
+    else
+        static_cast<void>(g_data_tls.release());
     CoUninitialize();
     WSACleanup();
     return result;

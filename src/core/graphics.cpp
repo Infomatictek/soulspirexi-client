@@ -25,19 +25,23 @@
 #include <vanacore/boot_info.hpp>
 
 #include "../gfx/vanacore_gfx.h"
+#include "addons.hpp"
 #include "bumpmap.hpp"
 #include "camera.hpp"
 #include "chat.hpp"
 #include "compat/windower/objects.hpp"
 #include "d3d9.hpp"
+#include "crowd.hpp"
 #include "damagetext.hpp"
 #include "casters.hpp"
+#include "tall_trees.hpp"
 #include "zonebatch.hpp"
 #include "dats.hpp"
 #include "distance.hpp"
 #include "framerate.hpp"
 #include "game.hpp"
 #include "gmicons.hpp"
+#include "birds_assets.hpp"
 #include "grass_assets.hpp"
 #include "grass_floors.hpp"
 #include "imports.hpp"
@@ -49,6 +53,7 @@
 #include "others.hpp"
 #include "packets.hpp"
 #include "registry.hpp"
+#include "relief_pack.hpp"
 #include "scan.hpp"
 #include "settings.hpp"
 #include "shutdown.hpp"
@@ -60,6 +65,7 @@
 #include "window.hpp"
 #include "zoneweather.hpp"
 #include "zonefloor.hpp"
+#include "zonelights.hpp"
 #include "zonelines.hpp"
 #include "sparkles.hpp"
 
@@ -77,24 +83,25 @@ constexpr std::uintptr_t kAspectField = 0x2F0;
 
 // [graphics.effects]: upstream's scene-effect settings, by the same keys (xi-on-mac fx.txt: the effects,
 // then the lighting and the sun's shadows), then the cel look's and depth of field's (VanaCore's own)
-constexpr const char* kEffectKeys[] = {"ao",      "radius",      "grade",      "sat",     "contrast", "brightness", "shadows", "highlights", "warmth", "sharpen",
+constexpr const char* kEffectKeys[] = {"ao", "tex_sharp",      "radius",      "grade",      "sat",     "contrast", "brightness", "shadows", "highlights", "warmth", "sharpen",
                                        "filter",  "aniso",       "fog",        "fog_falloff", "fog_height", "fog_floor", "fog_max",
-                                       "fog_sun", "fog_g",
+                                       "fog_sunlight", "fog_glow",
                                        "bloom",   "threshold",   "rays",       "rays_decay",  "rays_length", "debug",
                                        "light",   "sun",   "sun_distance", "sun_near", "sun_mid", "sun_handoff",
-                                       "sun_soft", "sun_soft_chars", "sun_soft_zone", "sun_curved", "sun_face", "sun_min",    "sun_direct", "sun_dusk", "sun_moon", "sun_moon_strength", "sun_moon_casters", "sun_free", "sun_free_az", "sun_free_el", "sun_tilt", "sun_game_shading", "sun_centre", "sun_gate", "sun_seek", "sun_zone_mesh", "sun_cache", "sun_late", "sun_sharp", "sun_cull", "sun_casters", "moghouse", "temporal",
-                                       "dlss_compare", "dlss_preset", "dlss5_preset", "dlss5_style", "dlss5_intensity", "dlss5_tone", "dlss5_structure", "dlss5_skin", "dlss5_mask",
+                                       "sun_soft", "sun_soft_movers", "sun_soft_chars", "sun_soft_zone", "sun_curved", "sun_face", "sun_min",    "sun_direct", "sun_dusk", "sun_moon", "sun_moon_strength", "sun_moon_casters", "sun_free", "sun_free_az", "sun_free_el", "sun_tilt", "sun_game_shading", "sun_centre", "sun_gate", "sun_seek", "sun_zone_mesh", "sun_cache", "sun_late", "sun_sharp", "sun_cull", "sun_casters", "moghouse", "temporal",
+                                       "dlss_preset", "dlss5_preset", "dlss5_style", "dlss5_intensity", "dlss5_tone", "dlss5_structure", "dlss5_skin", "dlss5_mask",
                                        "dlss5_fx_out", "dlss5_fx_light", "dlss5_fx_gain", "dlss5_fx_actor", "dlss5_fx_cap", "dlss5_fx_norm", "dlss5_elight_post", "dlss_motion_all", "fg_fx_motion", "dlss_motion_plants", "dlss_motion_chars", "dlss_motion_batch", "dlss_reactive", "dlss_reactive_moving",
                                        "dlss5_passes", "dlss5_taper", "dlss5_mix", "dlss5_colour", "dlss5_brighten", "dlss5_rebuild", "dlss5_scale",
                                        "outline", "outline_width", "outline_depth", "outline_crease", "outline_fade", "outline_nograss", "outline_width_chars",
                                        "outline_grass", "outline_width_grass", "outline_depth_grass", "outline_fade_grass",
                                        "bands",  "band_soft",   "smooth",
                                        "dof",     "dof_focus",   "dof_player", "dof_range",  "dof_far",  "dof_near", "dof_sky",
-                                       "refl",    "refl_wet",    "refl_rough", "refl_dist", "refl_quality", "refl_sun", "refl_floors", "refl_bump", "refl_lift", "gi", "gi_radius", "gi_quality",
+                                       "refl",    "refl_wet",    "refl_rough", "refl_dist", "refl_quality", "refl_sun", "refl_floors", "refl_walkable", "refl_bump", "refl_bump_near", "refl_lift", "refl_rt", "refl_rt_res", "refl_rt_blur", "refl_rt_fx", "refl_rt_fx_level", "refl_no_rain", "gi", "gi_radius", "gi_quality", "gi_night",
                                        "midtones", "whites", "rolloff", "light_tint", "hue",
                                        "clarity", "elight", "elight_radius", "elight_warp", "elight_lantern", "elight_dim", "elight_actor",
-                                       "ao_quality", "ao_rings", "ao_ring_spacing", "ao_chars", "ao_soft_chars", "sun_rings", "sun_ring_spacing", "sun_detail", "sun_far_hold", "sun_near_hold", "sun_roll", "sun_plants", "sun_plants_still", "sun_fade", "normalmap", "normalmap_strength", "normalmap_view", "normalmap_refl", "normalmap_fx",
-                                       "moon_size", "moon_brightness", "night", "night_moon", "night_bright", "night_bright_ambient", "day_bright", "indoor_bright", "ambient_force", "day_night_warmth", "player_light", "player_light_radius", "player_light_warm", "player_light_day", "textbatch", "batch"};
+                                       "elight_spell", "elight_spell_radius", "elight_spell_block", "elight_lamp", "elight_lamp_radius", "elight_lamp_shadow", "elight_lamp_soft",
+                                       "ao_quality", "ao_chars", "ao_soft_chars", "sun_rings", "sun_ring_spacing", "sun_detail", "sun_far_hold", "sun_near_hold", "sun_roll", "sun_plants", "sun_plants_still", "sun_fade", "normalmap", "normalmap_strength", "normalmap_view", "normalmap_refl", "normalmap_fx", "pom", "pom_depth", "pom_shadow", "pom_refl",
+                                       "moon_size", "moon_brightness", "sun_disc", "sun_disc_size", "sun_disc_fade", "sun_glow", "sun_haze", "sun_haze_size", "sun_haze_line", "sun_haze_speed", "sun_shimmer", "night", "night_moon", "night_bright", "night_bright_ambient", "day_bright", "indoor_light", "ambient_force", "day_night_warmth", "player_light", "player_light_radius", "player_light_warm", "player_light_day", "textbatch", "batch"};
 
 std::wstring g_ini;
 std::wstring g_dir;          // VanaCore.exe's folder: relative paths start here
@@ -145,6 +152,7 @@ std::uintptr_t g_aspect_global = 0;
 bool g_aspect_searched = false;
 bool g_mouse_held = false;
 distance::Settings g_distance;                     // [graphics] drawdistance, drawdistance.mobs, fog
+crowd::Settings g_crowd;                           // [graphics] crowd, crowd.fps
 bumpmap::Mode g_bump = bumpmap::Mode::Game;        // [graphics] bump: game (the default), 1 or 0
 bool g_nameplates_fix = true; // [graphics] nameplates: fix or spaced (the default)
 bool g_nameplates_spaced = true; // ... spaced: the letters by their own widths (else the game's, a cell each)
@@ -362,18 +370,65 @@ void read_damage_colours(damagetext::Settings& damage)
     damage.outline_colour = or_default(colour(L"damage.outline.color"), defaults.outline_colour);
 }
 
-// [graphics.effects] <key>.enabled: 0 turns that effect off, keeping <key>'s value.
+// [graphics.effects] <key>.enabled: 0 turns that effect off, keeping <key>'s value; not /vana debug's picks, no switch of theirs (ini::session_only)
 bool effect_enabled(const wchar_t* key)
 {
-    return read_int(L"graphics.effects", (std::wstring(key) + L".enabled").c_str(), 1) != 0;
+    return ini::session_only(L"graphics.effects", key) || read_int(L"graphics.effects", (std::wstring(key) + L".enabled").c_str(), 1) != 0;
 }
+
+// [graphics.effects] indoor_lighting (0): the switch over the indoor light and the lamps ("Adjust Indoor & Dungeon Lighting"); off,
+// they are 0 and keep their values
+bool indoor_lighting()
+{
+    return effect_enabled(L"indoor_lighting") && read_int(L"graphics.effects", L"indoor_lighting", 0) != 0;
+}
+
+bool indoor_lighting_key(const std::wstring& key)
+{
+    return key == L"indoor_light" || key == L"elight_lamp";
+}
+
+// [graphics.effects] fog_glow=low|medium|high in place of a number (Henyey-Greenstein's g: 0.95 a small halo, 0.6 wide)
+bool effect_word(const char* key, const std::wstring& text, float& value)
+{
+    const wchar_t* t = text.c_str();
+    value = std::strcmp(key, "fog_glow") != 0 ? NAN : _wcsicmp(t, L"low") == 0 ? 0.95f : _wcsicmp(t, L"medium") == 0 ? 0.75f
+          : _wcsicmp(t, L"high") == 0 ? 0.6f : NAN;
+    return !std::isnan(value);
+}
+
+// The zones nothing reflects in (no_refl_zone): the setting as it is (NaN: not set), given back in the next zone
+float g_refl = NAN;
+bool g_refl_off = false;
 
 // An effect setting to the renderer, debug's kept as it has it (render_visual: the composite takes it as int(debug))
 void fx_set(const char* key, float value)
 {
+    if (std::strcmp(key, "refl") == 0) {
+        g_refl = value;
+        if (g_refl_off)
+            value = 0.0f;
+    }
     vanacore_gfx_fx_set(key, value);
     if (std::strcmp(key, "debug") == 0)
         g_render_visual = std::isnan(value) ? 0 : static_cast<int>(value); // not set: the renderer's default, off
+}
+
+// Promyvion (Holla, Dem, Mea, Vahzl): a black sky and dark sheets for a ceiling, which the reflections laid over the pale
+// floor, all of it black (Promyvion - Mea, 2026-11-30)
+bool no_refl_zone(unsigned zone)
+{
+    return zone == 16 || zone == 18 || zone == 20 || zone == 22;
+}
+
+// each frame, before the floors and the meshes the reflections want are asked for
+void track_refl_zone(unsigned zone)
+{
+    if (no_refl_zone(zone) == g_refl_off)
+        return;
+    g_refl_off = !g_refl_off;
+    fx_set("refl", g_refl);
+    log::write(g_refl_off ? L"Graphics: zone %u: reflections left off there (Promyvion)" : L"Graphics: zone %u: reflections as the settings have them", zone);
 }
 
 // aspect=auto|off|<w:h>
@@ -644,156 +699,13 @@ void apply_glow(When when)
     vanacore_gfx_fx_set("glow_quality", quality);
 }
 
-// [graphics] grass=0|1 (Mass Grass, experimental): tufts of grass on the zone's grass-textured ground round the player.
-// grass.textures: hex hashes of the
-// ground textures that are grass (empty, any mostly green one; grass.log=1 lists the ones it finds in the log and
-// logs\grass); grass.radius, grass.density (tufts to a square yalm), grass.tufts (the most tufts at once, in thousands), grass.height,
-// grass.slope (the steepest ground, in degrees, it grows on), grass.width, grass.variation (how much the heights differ), grass.brightness, grass.flowers (1: a tenth of the tufts with a
-// flower), grass.flower_brightness, grass.flowers_only,
-// grass.brightness.auto (dims through the Vana'diel night to grass.brightness.night of it: track_daylight)
-void apply_grass(When when)
-{
-    const bool on = flag(L"grass", false);
-    const std::string textures = narrow(read(L"graphics", L"grass.textures"));
-    static bool said = false;
-    if (on != said && when != When::Quiet)
-        log::write(on ? L"Graphics: grass on (grass)" : L"Graphics: grass off (grass)");
-    said = on;
-    // a zone the shipped data\grass_dirt.json says "grass": false of grows none, whatever grass says (Jeuno's cities); it follows
-    // the zone (track_focus)
-    const bool here = grass_assets::grows(static_cast<int>(g_grass_zone));
-    static unsigned bare_said = 0;
-    if (on && !here && bare_said != g_grass_zone)
-        log::write(L"Graphics: grass: none in zone %u (data\\grass_dirt.json)", g_grass_zone);
-    bare_said = on && !here ? g_grass_zone : 0;
-    VanaGrass grass{};
-    grass.enabled = on && here ? 1 : 0;
-    grass.textures = textures.c_str();
-    grass.radius = number(L"grass.radius", 150.0f, 4.0f, 500.0f);
-    grass.density = number(L"grass.density", 100.0f, 0.1f, 100.0f);
-    grass.height = number(L"grass.height", 0.4818f, 0.05f, 10.0f);
-    grass.width = number(L"grass.width", 1.0f, 0.1f, 10.0f);
-    grass.variation = number(L"grass.variation", 0.5f, 0.0f, 1.0f);
-    grass.brightness = number(L"grass.brightness", 1.0f, 0.05f, 10.0f);
-    {
-        const bool dims = flag(L"grass.brightness.auto", true);
-        const float night = number(L"grass.brightness.night", 0.5f, 0.05f, 1.0f);
-        if ((dims != g_grass_auto || (dims && night != g_grass_night)) && when != When::Quiet)
-            log::write(dims ? L"Graphics: the grass dims at night, to %.2f of its brightness (grass.brightness.auto, grass.brightness.night)"
-                            : L"Graphics: the grass keeps its brightness day and night (grass.brightness.auto)",
-                       night);
-        g_grass_auto = dims, g_grass_night = night;
-    }
-    // grass.flowers (0 to 1, default 0): 1 a tenth of the tufts with a flower (2026-11-22: it was the share itself, and 0.05,
-    // the panel's least step, was still too many)
-    grass.flowers = number(L"grass.flowers", 0.0f, 0.0f, 1.0f) * 0.1f;
-    grass.flower_brightness = number(L"grass.flower_brightness", 1.0f, 0.05f, 10.0f);
-    grass.flowers_only = flag(L"grass.flowers_only", false) ? 1 : 0;
-    // grass.tufts: a ceiling on the tufts at once, in thousands (1000: a million); unset or 0, none: as many as grass.radius and
-    // grass.density need (grass.c tuft_limit). grass.limit, in tufts, from before it, while it's unset
-    {
-        const float tufts = number(L"grass.tufts", number(L"grass.limit", 0.0f, 0.0f, 1000000.0f) / 1000.0f, 0.0f, 1000.0f);
-        grass.limit = tufts > 0.0f ? static_cast<unsigned>(tufts * 1000.0f + 0.5f) : 0u;
-    }
-    grass.slope = number(L"grass.slope", 40.0f, 5.0f, 85.0f);
-    // the rings: grass.ring.spacing (percent of grass.radius, 25 unless set) puts rings 1-3 at it, twice it and three times it;
-    // grass.ring1-3 (percent) put one where it says instead. grass.ring1-3.amount the share of tufts each keeps (percent; inside
-    // ring 1, all of them). grass.c keeps them in order, each keeping no more than the one inside it. grass.rings.show=1 draws
-    // them round the player (//vana's Debug)
-    {
-        static const float amount[3] = {80.0f, 50.0f, 30.0f};
-        const float spacing = number(L"grass.ring.spacing", 25.0f, 1.0f, 100.0f);
-        grass.rings_set = 1;
-        for (int i = 0; i < 3; ++i) {
-            const std::wstring key = L"grass.ring" + std::to_wstring(i + 1);
-            const float start = spacing * static_cast<float>(i + 1);
-            grass.ring[i] = number(key.c_str(), start < 100.0f ? start : 100.0f, 0.0f, 100.0f) / 100.0f;
-            grass.ring_amount[i] = number((key + L".amount").c_str(), amount[i], 0.0f, 100.0f) / 100.0f;
-        }
-        grass.show_rings = flag(L"grass.rings.show", false) ? 1 : 0;
-    }
-    // grass.cover.show=1 (//vana's Debug): the tufts a floor over them covers (a building's, laid over the ground; left out
-    // otherwise) drawn red, those with no floor at or under them to tell yellow
-    grass.show_cover = flag(L"grass.cover.show", false) ? 1 : 0;
-    grass.log = flag(L"grass.log", false) ? 1 : 0;
-    // grass.edges=1 (the default): near the brink of a drop steeper than grass.slope (a ledge, a rock's top) the tufts grow
-    // smaller, none hanging out over it
-    grass.edges = flag(L"grass.edges", true) ? 1 : 0;
-    // grass.edge.fade (yalms, 0 to 10, default 2; 0 off): tufts this near where the grass ends (a drop, a slope steeper than
-    // grass.slope, rock or stone after soil, the ground's texture turning from grass) grow shorter, to grass.edge.height percent
-    // of their height at it (5 to 100, default 25); climbing from half grass.slope to grass.slope they shorten the same
-    grass.edge_fade = number(L"grass.edge.fade", 2.0f, 0.0f, 10.0f);
-    grass.edge_low = number(L"grass.edge.height", 25.0f, 5.0f, 100.0f) / 100.0f;
-    // grass.cull=1 (the default): a square of tufts wholly outside the camera's view isn't drawn (it's still made and kept, so
-    // turning the camera shows it at once); 0 draws every square in reach
-    grass.cull = flag(L"grass.cull", true) ? 1 : 0;
-    // grass.match (0 to 1, default 0.75): how far the tufts are made the ground's colour under them, lit as the ground is (0 their own)
-    grass.match = number(L"grass.match", 0.75f, 0.0f, 1.0f);
-    // grass.dry=1 (default 0): the yellow-olive of dry grass (East Sarutabaruta's) counts as grass ground, not only green
-    // (outdoors alone, g_grass_outdoors: a Mog House's tan stone floor passed for it)
-    grass.dry = flag(L"grass.dry", false) && g_grass_outdoors ? 1 : 0;
-    grass.mega = flag(L"grass.mega", false) ? 1 : 0; // Mega dense: every spot of a grass floor (its collision) grows, whatever its colour
-    // grass.walkable=1 (the default): tufts only on ground the zone's collision says the player could stand on (path, grass,
-    // stone...), not on carts, crates, trees or roofs (grass_floors reads the zone's floors from its DAT)
-    grass.walkable = flag(L"grass.walkable", true) ? 1 : 0;
-    // grass.nowater=1 (the default): no grass on ground the zone's collision calls shallow water (the game's footsteps splash
-    // there: Dragon's Aery's meadow under its waterfalls, Pashhow's marsh), walkable or not; 0 grows it there as on grass
-    grass.nowater = flag(L"grass.nowater", true) ? 1 : 0;
-    // grass.moss=1 (default 0): low cushions of moss on that shallow water in place of the tufts (with grass.nowater)
-    grass.moss = flag(L"grass.moss", false) ? 1 : 0;
-    g_grass_floors = grass.enabled && (grass.walkable || grass.nowater);
-    // grass.overgrown=1 (an easter egg, default 0): dry grass ground grows on floors the game's footsteps call stone or metal
-    // throughout too, as the Nyzul portal in Alzadaal did (its gold is dry grass's colour); 0, only with soft ground under it
-    grass.overgrown = flag(L"grass.overgrown", false) ? 1 : 0;
-    // grass.shade=1 (the default): in grass ground, the texels in shadow (too dark to read as any colour) and the yellow-olive of
-    // dry grass as saturated as dry grass is grow too, not only the green ones (Bhaflau Thickets' forest floors)
-    grass.shade = flag(L"grass.shade", true) ? 1 : 0;
-    // grass.dry.saturation (0.05 to 1, default 0.25) and grass.dry.hue (1 to 70 degrees, default 30: East Sarutabaruta's pale straw is 28-39): where dry grass's
-    // yellow-olive starts, by its least mean saturation over a texture and its reddest hue
-    grass.dry_sat = number(L"grass.dry.saturation", 0.25f, 0.05f, 1.0f);
-    grass.dry_hue = number(L"grass.dry.hue", 30.0f, 1.0f, 70.0f);
-    // grass.pathpad (yalms, 0 to 4; /vana's Path padding): no tuft grows with a path's ground this near it, so paths read wider.
-    // The default for the zones data\grass_dirt.json gives no "pathpad" of their own (unset, its top-level one, 0.25); a zone's own
-    // always wins (the slider locked there). It follows the zone (track_focus)
-    grass.pathpad = grass_assets::pathpad(static_cast<int>(g_grass_zone), read(L"graphics", L"grass.pathpad").empty()
-                                                                               ? grass_assets::pathpad_default()
-                                                                               : number(L"grass.pathpad", 0.25f, 0.0f, 4.0f));
-    // grass.build (ms a frame, default 1.5; -1 no limit): the time a frame spends making squares of tufts, the rest of a
-    // square waiting for the next frame, so walking into a field or a ring's upgrade never stalls a frame
-    grass.build_ms = number(L"grass.build", 1.5f, -1.0f, 50.0f);
-    // grass.wind.speed (0 to 4, default 1): how fast the grass sways, times its own pace (0 stills it);
-    // grass.wind.turbulence (0 to 4, default 1): how much the sway differs from place to place (0 a field moving as one)
-    grass.wind_speed = number(L"grass.wind.speed", 1.0f, 0.0f, 4.0f);
-    grass.wind_turbulence = number(L"grass.wind.turbulence", 1.0f, 0.0f, 4.0f);
-    // grass.freecam=1 (the default): while the free camera (/freecam) is on, the grass grows round the ground under it, not round
-    // the player, so a flight over a field has grass all the way; 0 keeps it round the player
-    g_grass_freecam = flag(L"grass.freecam", true);
-    // the zone's dirt level: how colourful its ground has to be to grow grass (higher leaves more of it bare as dirt), VanaCore's
-    // own for each zone (data\grass_dirt.json), not a setting; it follows the zone (track_focus)
-    grass.dirt = grass_assets::dirt(static_cast<int>(g_grass_zone));
-    // grass.blended (unset: the zone's, from the same file; 1 every zone, 0 none): grass-textured ground the game draws blended
-    // grows grass too, a layer over other ground (The Sanctuary of Zi'Tah's moss over its soil), as much as its vertices' alpha
-    // shows of it. It follows the zone too
-    {
-        const std::wstring layered = read(L"graphics", L"grass.blended");
-        grass.blended = layered.empty() ? (grass_assets::blended(static_cast<int>(g_grass_zone)) ? 1 : 0) : (flag(L"grass.blended", false) ? 1 : 0);
-    }
-    // the zone's own grass ground (the same file's "ground"): textures that are grass there whatever their colours say (The
-    // Sanctuary of Zi'Tah's dark leaf-litter floor, taken for a plant's cut-outs by its darkness)
-    const std::string ground = grass_assets::ground(static_cast<int>(g_grass_zone));
-    grass.ground = ground.c_str();
-    // ... and what's never grass there ("not_grass": the zone's, and every zone's, as the Mog Houses' floors)
-    const std::string never = grass_assets::not_ground(static_cast<int>(g_grass_zone));
-    grass.not_ground = never.c_str();
-    vanacore_gfx_set_grass(&grass);
-    // the catalogue (addons\vanacore\vana\grass and the player's config\grass): its pictures, read once, and grass.asset.<id>
-    // (on or off) and grass.asset.<id>.amount (its share of the mix) each time
-    grass_assets::apply(g_ini, g_dir);
-}
+#include "graphics_grass.h"
+#include "graphics_birds.h"
 
 // The settings that take effect while the game runs: the effects, the shapes, vsync, antialias.
 #include "graphics_water.h"
 #include "graphics_rain.h"
+#include "graphics_names.h"
 
 void apply_live(When when)
 {
@@ -807,6 +719,10 @@ void apply_live(When when)
                                                      : aspect == 0 ? L"follows the window (aspect=auto)"
                                                                    : L"fixed (aspect=<w:h>)");
     g_aspect = aspect;
+    // Ashita's aspect addon writes the same field at each present, before on_frame's fix_aspect puts this one back
+    aspect >= 0 ? addons::notice("aspect", "VanaCore fits the 3D scene to the window itself (/vana > Graphics > Display > Aspect "
+                                           "ratio), so aspect has no effect. You can unload aspect.")
+                : addons::clear_notice("aspect");
     g_keep_game_shadows = _wcsicmp(read(L"graphics", L"gameshadows", L"auto").c_str(), L"keep") == 0;
     // widgets.log=1 (/vana > Client > Developer > World widgets): a frame that draws the widgets in the world unlike the
     // frame before goes to the log (widgets.cpp's watch)
@@ -837,10 +753,27 @@ void apply_live(When when)
         log::write(L"Graphics: bump=%ls isn't game, 1 or 0; game", bump.c_str());
         g_bump = bumpmap::Mode::Game;
     }
+    // ... and off with Stone Relief ([graphics] relief): the bump shaders draw the zone's ground, and Stone Relief lays its
+    // paving by the world only on the fixed-function ground (d3d8_kerb.h uvw_begin), so under them its stones followed the
+    // game's own coordinates, turned and shifted piece by piece (Lower Jeuno, 2026-12-09)
+    if (g_bump != bumpmap::Mode::Off && flag(L"relief", false)) {
+        static bool said = false;
+        if (!said && when != When::Quiet)
+            log::write(L"Graphics: bump mapping off while stone relief is on (relief)");
+        said = true;
+        g_bump = bumpmap::Mode::Off;
+    }
+    // crowd, crowd.fps: how many characters the game gives a model at once (crowd::apply, the next frame)
+    g_crowd.limit = static_cast<int>(number(L"crowd", 50.0f, 10.0f, 130.0f));
+    g_crowd.fps = static_cast<int>(number(L"crowd.fps", 0.0f, 0.0f, 1000.0f));
     // drawdistance.enabled=0 puts both back to 1x; the values are 5 when not set
     const bool distance_on = flag(L"drawdistance.enabled", true);
     g_distance.scenery = distance_on ? number(L"drawdistance", 5.0f, 0.0f, 100.0f) : 1.0f;
     g_distance.mobs = distance_on ? number(L"drawdistance.mobs", 5.0f, 0.0f, 100.0f) : 1.0f;
+    g_distance.objects = distance_on ? number(L"drawdistance.objects", 0.0f, 0.0f, 100.0f) : 0.0f; // 0: the game's
+    // Ashita's drawdistance addon writes the same multipliers, which distance::apply puts back every frame
+    addons::notice("drawdistance", "VanaCore sets the draw distance itself (/vana > Graphics > Draw distance), so "
+                                   "/drawdistance has no effect. You can unload drawdistance.");
     // drawdistance.ship: the zone's on a ferry (g_ship_zone; the panel's Boat rides), 1 (the game's) when not set: the whole
     // zone moves past the boat with no view lists, so the game draws all of it in view out to the distance. Read again as
     // the player boards or leaves one (apply_live from the zone's watch)
@@ -878,108 +811,7 @@ void apply_live(When when)
     g_distance.fog_end = number(L"fog.end", 400.0f, 0.0f, 5000.0f);
     if (g_distance.fog_end < g_distance.fog_start + 1.0f) // as the game keeps it: whole at least a unit farther
         g_distance.fog_end = g_distance.fog_start + 1.0f;
-    // nameplates=stretched (game, off) | fix (fixed) | spaced; nameplates.gap: spaced's gap between
-    // letters, in the font's pixels
-    const std::wstring nameplates = read(L"graphics", L"nameplates", L"spaced");
-    const wchar_t* const mode = nameplates.c_str();
-    const bool stretched = _wcsicmp(mode, L"stretched") == 0 || _wcsicmp(mode, L"game") == 0 || _wcsicmp(mode, L"off") == 0;
-    const bool fixed = _wcsicmp(mode, L"fix") == 0 || _wcsicmp(mode, L"fixed") == 0;
-    if (!stretched && !fixed && _wcsicmp(mode, L"spaced") != 0)
-        log::write(L"Graphics: nameplates=%ls isn't stretched, fix or spaced; spaced", mode);
-    g_nameplates_fix = !stretched;
-    const std::wstring gap_text = read(L"graphics", L"nameplates.gap", L"3");
-    wchar_t* gap_end = nullptr;
-    float gap = std::wcstof(gap_text.c_str(), &gap_end);
-    if (gap_end == gap_text.c_str() || *gap_end != L'\0' || !(gap >= -8 && gap <= 16)) {
-        log::write(L"Graphics: nameplates.gap=%ls isn't a number from -8 to 16; 3", gap_text.c_str());
-        gap = 3.0f;
-    }
-    g_nameplates_spaced = !stretched && !fixed;
-    g_nameplate_gap = gap;
-    g_names.hide_own = flag(L"nameplates.hideown", false);
-    g_names.hide_players = flag(L"nameplates.hideplayers", false);
-    g_names.hide_npcs = flag(L"nameplates.hidenpcs", false);
-    g_names.hide_monsters = flag(L"nameplates.hidemonsters", false);
-    g_names.hide_trusts = flag(L"nameplates.hidetrusts", false);
-    g_names.hide_pets = flag(L"nameplates.hidepets", false);
-    g_names.hide_party = flag(L"nameplates.hideparty", false);
-    g_names.hide_alliance = flag(L"nameplates.hidealliance", false);
-    g_names.bazaar = flag(L"nameplates.bazaar", true);
-    g_names.linkshell = flag(L"nameplates.linkshell", true);
-    g_names.mastery = flag(L"nameplates.mastery", true);
-    g_names.gm = flag(L"nameplates.gm", true); // staff's GM icons as CatsEyeXI's pictures (assets\gm), 0 the game's
-    gmicons::enable(g_names.gm);               // ... and the Target window's mark of a GM
-    g_names.gm_size = number(L"nameplates.gm.size", 1.25f, 0.5f, 3.0f);
-    g_names.gm_x = number(L"nameplates.gm.x", 0.0f, -100.0f, 100.0f);
-    g_names.gm_y = number(L"nameplates.gm.y", -2.0f, -100.0f, 100.0f);
-    // nameplates.stars.style=game | one | small: the job master's three stars as the game draws them, only the big middle one, or three small ones
-    const std::wstring star_style = read(L"graphics", L"nameplates.stars.style", L"game");
-    g_names.star_style = nameplates::StarStyle::game;
-    if (_wcsicmp(star_style.c_str(), L"one") == 0)
-        g_names.star_style = nameplates::StarStyle::one;
-    else if (_wcsicmp(star_style.c_str(), L"small") == 0)
-        g_names.star_style = nameplates::StarStyle::tiny;
-    else if (_wcsicmp(star_style.c_str(), L"game") != 0)
-        log::write(L"Graphics: nameplates.stars.style=%ls isn't game, one or small; game", star_style.c_str());
-    g_names.size = number(L"nameplates.size", 1.0f, 0.25f, 4.0f);
-    g_names.smooth = flag(L"nameplates.smooth", true);
-    g_names.distance = number(L"nameplates.distance", 100.0f, 0.0f, 100.0f) / 100.0f;
-    g_names.order = flag(L"nameplates.order", true);
-    g_names.blink = flag(L"nameplates.blink", true); // 0: the target's name doesn't pulse
-    g_names.pearl_x = number(L"nameplates.pearl.x", 38.0f, -100.0f, 100.0f);
-    g_names.pearl_y = number(L"nameplates.pearl.y", -1.0f, -100.0f, 100.0f);
-    g_names.pearl_size = number(L"nameplates.pearl.size", 0.45f, 0.1f, 2.0f);
-    // the bazaar bag from where and how big the pearl's settings make it
-    g_names.bazaar_x = number(L"nameplates.bazaar.x", 4.0f, -100.0f, 100.0f);
-    g_names.bazaar_y = number(L"nameplates.bazaar.y", -7.0f, -100.0f, 100.0f);
-    g_names.bazaar_size = number(L"nameplates.bazaar.size", 1.0f, 0.25f, 4.0f);
-    // nameplates.pearl.shape=16:9 | 4:3 | game | <w:h>: the pearl's and the bag's width over their height on the screen, the same in any window (game: as the game draws them, stretching with the window)
-    const std::wstring pearl_shape = read(L"graphics", L"nameplates.pearl.shape", L"16:9");
-    g_names.pearl_shape = 16.0f / 9.0f;
-    if (_wcsicmp(pearl_shape.c_str(), L"game") == 0)
-        g_names.pearl_shape = 0.0f;
-    else if (const float shape = parse_shape(pearl_shape); shape > 0.0f)
-        g_names.pearl_shape = shape;
-    else
-        log::write(L"Graphics: nameplates.pearl.shape=%ls isn't game or a shape (16:9); 16:9", pearl_shape.c_str());
-    g_names.centre = flag(L"nameplates.center", true);
-    g_names.characters_only = flag(L"nameplates.characteronly", true);
-    g_names.plate_x = number(L"nameplates.plate.x", 0.0f, -100.0f, 100.0f);
-    g_names.plate_y = number(L"nameplates.plate.y", 0.0f, -100.0f, 100.0f);
-    g_names.name_x = number(L"nameplates.name.x", 0.0f, -100.0f, 100.0f);
-    g_names.name_y = number(L"nameplates.name.y", 0.0f, -100.0f, 100.0f);
-    g_names.stars_x = number(L"nameplates.stars.x", 1.0f, -100.0f, 100.0f);
-    g_names.stars_y = number(L"nameplates.stars.y", 20.0f, -100.0f, 100.0f);
-    g_names.stars_spacing = number(L"nameplates.stars.spacing", 40.0f, 0.0f, 200.0f) / 100.0f; // percent of the game's
-    g_names.stars_size = number(L"nameplates.stars.size", 0.65f, 0.25f, 3.0f);
-    g_names.players = colour(L"nameplates.color.players");
-    g_names.npcs = colour(L"nameplates.color.npcs");
-    g_names.monsters = colour(L"nameplates.color.monsters");
-    g_names.claimed = colour(L"nameplates.color.claimed");
-    g_names.mine = colour(L"nameplates.color.mine");
-    g_names.trusts = colour(L"nameplates.color.trusts");
-    g_names.pets = colour(L"nameplates.color.pets");
-    // nameplates.font=game | sharp: the letters as VanaCore's own text (nameplates.family, .bold, .italic, .uppercase, .fontsize,
-    // .textspacing), at the screen's pixels; with Direct3D 12 the names are drawn over the scene at the size it's shown (names_native)
-    // (not [client] truefont.disable's: that's the interface's areas alone; the names and damage numbers keep their own
-    // switches, 2026-11-09)
-    const std::wstring font = read(L"graphics", L"nameplates.font", L"game");
-    g_names.sharp = _wcsicmp(font.c_str(), L"sharp") == 0;
-    if (_wcsicmp(font.c_str(), L"sharp") != 0 && _wcsicmp(font.c_str(), L"game") != 0)
-        log::write(L"Graphics: nameplates.font=%ls isn't game or sharp; game", font.c_str());
-    // its font, as every True Font area's: its own, else the default font ([client] truefont.family)
-    const std::wstring family = read(L"graphics", L"nameplates.family"), standard = read(L"client", L"truefont.family");
-    g_names.family = !family.empty() ? family : !standard.empty() ? standard : L"Segoe UI";
-    g_names.bold = flag(L"nameplates.bold", true);
-    g_names.italic = flag(L"nameplates.italic", false);
-    g_names.upper = flag(L"nameplates.uppercase", false);
-    // nameplates.fontsize: the interface's pixels, as every True Font area's; unset, nameplates.textsize's (the old Text size,
-    // times the game's letters) times 18 px, about the same
-    g_names.font_size = number(L"nameplates.fontsize", std::round(18.0f * number(L"nameplates.textsize", 1.0f, 0.5f, 2.0f)), 4.0f, 64.0f);
-    g_names.text_spacing = number(L"nameplates.textspacing", 0.0f, -8.0f, 16.0f);
-    g_names.trace = number(L"nameplates.trace", 0.0f, 0.0f, 60.0f);
-    // nameplates.framegen=0: frame generation's frames have the names where the game's next frame has them, as before
-    g_names.framegen = flag(L"nameplates.framegen", true);
+    read_names(when); // [graphics] nameplates*: the names over characters' heads (graphics_names.h)
     // damage.font=game | sharp: the numbers and "Miss!" over characters as they're hit, as VanaCore's own text
     // (damage.family, .bold, .italic, .textsize, .outline, kept between damage.min and damage.max pixels);
     // damage.crit: critical hits in damage.crit.color, damage.crit.size times bigger; damage.preview: samples on the screen
@@ -1075,15 +907,18 @@ void apply_live(When when)
     if (!spawn_always && !spawn_never && _wcsicmp(spawn.c_str(), L"cast") != 0)
         log::write(L"Graphics: trusts.spawn=%ls isn't cast, always or never; cast", spawn.c_str());
     trusts::set(spawn_always ? trusts::Spawn::Always : spawn_never ? trusts::Spawn::Never : trusts::Spawn::Cast);
-    // hide.players, hide.pets, hide.trusts: other players, their pets and their trusts left out (others.cpp)
+    // hide.players, hide.pets, hide.trusts: other players, their pets and their trusts left out; hide.owntrusts: your own
+    // party's trusts (others.cpp)
     {
         const unsigned hide = (flag(L"hide.players", false) ? others::kPlayers : 0u) | (flag(L"hide.pets", false) ? others::kPets : 0u) |
-                              (flag(L"hide.trusts", false) ? others::kTrusts : 0u);
+                              (flag(L"hide.trusts", false) ? others::kTrusts : 0u) |
+                              (flag(L"hide.owntrusts", false) ? others::kOwnTrusts : 0u);
         static unsigned said = 0;
         if (hide != said && when != When::Quiet)
-            log::write(L"Graphics: other players %ls, their pets %ls, their trusts %ls ([graphics] hide.players, hide.pets, hide.trusts)",
+            log::write(L"Graphics: other players %ls, their pets %ls, their trusts %ls, your party's trusts %ls ([graphics] "
+                       L"hide.players, hide.pets, hide.trusts, hide.owntrusts)",
                        hide & others::kPlayers ? L"left out" : L"shown", hide & others::kPets ? L"left out" : L"shown",
-                       hide & others::kTrusts ? L"left out" : L"shown");
+                       hide & others::kTrusts ? L"left out" : L"shown", hide & others::kOwnTrusts ? L"left out" : L"shown");
         said = hide;
         others::set(hide);
     }
@@ -1198,8 +1033,31 @@ void apply_live(When when)
         said = plain;
         vanacore_gfx_set_untextured(plain ? 1 : 0);
     }
+    // [graphics] relief=0|1 (Stone Relief, experimental): a texture pack's paving given depth (the parallax, from its .h.dds height
+    // maps, with [graphics.effects] pom), kerbs where one paving meets another (kerbs_<zone>.bin) and its paving laid by the world
+    // (<hash>_<w>x<h>.uv) - all of them off by default; the pack's textures and normal maps show either way
+    {
+        const bool relief = flag(L"relief", false);
+        static bool said = false;
+        if (relief != said && when != When::Quiet)
+            log::write(relief ? L"Graphics: stone relief on (relief)" : L"Graphics: stone relief off (relief)");
+        said = relief;
+        vanacore_gfx_set_relief(relief ? 1 : 0);
+    }
+    // [graphics] effects.grab=0|1 (on by default): the game's screen-grab particles (a spell's heat haze: Valor Minuet's) drawn from
+    // one copy of the scene a frame, no render target changed for each (src/gfx/d3d8_grab.h); 0 as the game draws them
+    {
+        const bool grab = flag(L"effects.grab", true);
+        static bool said = true;
+        if (grab != said && when != When::Quiet)
+            log::write(grab ? L"Graphics: screen-grab particles drawn from one copy of the scene (effects.grab)"
+                            : L"Graphics: screen-grab particles drawn as the game draws them (effects.grab)");
+        said = grab;
+        vanacore_gfx_set_grab(grab ? 1 : 0);
+    }
     // [graphics] grass*: Mass Grass (apply_grass)
     apply_grass(when);
+    apply_birds(when); // [graphics] birds*: MassBirds (graphics_birds.h)
     // [graphics] snow=0|1 (off by default): footprints pressed into ground the zone's collision calls snow, where players, NPCs and
     // monsters walk (src/gfx/snow.c); shading over the snow the game draws, nothing dug. snow.depth (yalms, how steep the walls look),
     // snow.strength (how dark), snow.fade (seconds a footprint takes to fill in with snow; 0 never)
@@ -1221,12 +1079,36 @@ void apply_live(When when)
         g_snow_floors_said = snow.enabled != 0;
         vanacore_gfx_set_snow(&snow);
     }
-    // [graphics] sky=0|1 (off by default): VanaCore's sky in place of the game's dome (src/gfx/sky.c; Direct3D 12): for now the
-    // dome's own colours drawn again (True Sky's first phase, research/true-sky.md). sky.log=1: a line as it takes the dome or not
+    // [graphics] sky=0|1 (off by default): VanaCore's sky in place of the game's dome (src/gfx/sky.c; Direct3D 12): the dome's own
+    // colours drawn again (True Sky's first phase, research/true-sky.md), and over them, with sky.clouds (on), VanaCore's clouds,
+    // moving with the wind, as many and as dark as the weather makes them: sky.clouds.amount (0 to 2, times the weather's),
+    // sky.clouds.speed (0 to 4), sky.clouds.size (0.25 to 4), sky.clouds.brightness (0 to 2),
+    // sky.clouds.height (0.5 to 3, how high they seem: higher, smaller overhead and more squeezed toward the horizon),
+    // sky.clouds.streaks (0 to 3, the high curling streaks, times the weather's). sky.gameclouds=1 keeps the game's
+    // own cloud layers over them (off: left out, they cover the whole sky). sky.clouds.below (0 to 2, 1: the Sky zones only).
+    // sky.log=1: a line as it takes the dome or not
     {
         VanaSky sky{};
         sky.enabled = flag(L"sky", false) ? 1 : 0;
         sky.log = flag(L"sky.log", false) ? 1 : 0;
+        sky.clouds = flag(L"sky.clouds", true) ? 1 : 0;
+        sky.amount = number(L"sky.clouds.amount", 1.0f, 0.0f, 2.0f);
+        sky.speed = number(L"sky.clouds.speed", 1.0f, 0.0f, 4.0f);
+        sky.size = number(L"sky.clouds.size", 1.0f, 0.25f, 4.0f);
+        sky.brightness = number(L"sky.clouds.brightness", 1.0f, 0.0f, 2.0f);
+        sky.height = number(L"sky.clouds.height", 1.0f, 0.5f, 3.0f);
+        sky.streaks = number(L"sky.clouds.streaks", 1.0f, 0.0f, 3.0f);
+        sky.gameclouds = flag(L"sky.gameclouds", false) ? 1 : 0;
+        // sky.clouds.below (1 as made): clouds under the camera too, seen looking down, in the Sky zones (Ru'Aun Gardens),
+        // where the ground floats above them; 0 none, 2 in every zone (for looking at them)
+        sky.below = static_cast<int>(number(L"sky.clouds.below", 1.0f, 0.0f, 2.0f));
+        // sky.clouds.hide_upper=0 (on): in the Sky zones, the clouds overhead kept as well as the ones below
+        sky.hide_upper = flag(L"sky.clouds.hide_upper", true) ? 1 : 0;
+        // sky.clouds.below.sun (0 to 1, 0.4): how much of the sun's light the clouds below take with the sun overhead (seen
+        // from above, their sunlit tops blow out white); all of it with the sun at the horizon
+        sky.below_sun = number(L"sky.clouds.below.sun", 0.4f, 0.0f, 1.0f);
+        // sky.clouds.below.streaks=0 (on): no high wisps and streaks over the clouds below
+        sky.below_streaks = flag(L"sky.clouds.below.streaks", true) ? 1 : 0;
         static int said = 0;
         if (sky.enabled != said && when != When::Quiet)
             log::write(sky.enabled ? L"Graphics: VanaCore's sky on (sky)" : L"Graphics: VanaCore's sky off (sky)");
@@ -1242,6 +1124,9 @@ void apply_live(When when)
         g_collision_show = show;
         vanacore_gfx_show_collision(show ? 1 : 0); // (the collision is read for the rain's shelter too: drawn only while shown)
     }
+    // [graphics] trees.extend=1 (off for now): the giant trees a zone cuts off where its fog hid them (the Sanctuary of Zi'Tah's
+    // cedars) going on up into the sky (tall_trees.cpp)
+    tall_trees::set_on(flag(L"trees.extend", false));
     read_water(when); // [graphics] water*: VanaCore's water (graphics_water.h)
     read_rain(when);  // [graphics] rain*: the characters wet in the rain (graphics_rain.h)
     if (when == When::Device) {
@@ -1257,7 +1142,7 @@ void apply_live(When when)
         const std::wstring wide(key, key + std::strlen(key));
         // <key>.enabled=0 turns it off and keeps its value (the /vana window's effect toggles); Bright night's General lighting
         // goes with Bright night's switch
-        if (!effect_enabled(wide == L"night_bright_ambient" ? L"night_bright" : wide.c_str())) {
+        if (!effect_enabled(wide == L"night_bright_ambient" ? L"night_bright" : wide.c_str()) || (indoor_lighting_key(wide) && !indoor_lighting())) {
             fx_set(key, 0.0f);
             changed += L" " + wide + L"=off";
             continue;
@@ -1268,8 +1153,8 @@ void apply_live(When when)
             continue;
         }
         wchar_t* end = nullptr;
-        const float value = wcstof(text.c_str(), &end);
-        if (end == text.c_str() || *end != L'\0') {
+        float value = wcstof(text.c_str(), &end);
+        if ((end == text.c_str() || *end != L'\0') && !effect_word(key, text, value)) {
             log::write(L"Graphics: [graphics.effects] %ls=%ls isn't a number; ignored", wide.c_str(), text.c_str());
             continue;
         }
@@ -1520,6 +1405,12 @@ void install(const wchar_t* ini, const wchar_t* install_dir)
     if (!normalmap.empty())
         set_env("FFXI_NORMALMAP", narrow(normalmap, CP_ACP));
 
+    // Stone Relief's own textures (relief_pack.hpp), with relief on at the start: ahead of textures=, so its paving is drawn
+    if (flag(L"relief", false)) {
+        const std::wstring relief = relief_pack::folder(g_dir);
+        if (!relief.empty())
+            vanacore_gfx_texture_pack(narrow(relief, CP_ACP).c_str());
+    }
     // textures=<folder>[;<folder>...]
     const std::wstring textures = read(L"graphics", L"textures");
     for (size_t start = 0; start < textures.size();) {
@@ -2124,6 +2015,17 @@ bool mover_box(int slot, float box[4])
     return g_active && vanacore_gfx_mover_box(slot, box) != 0;
 }
 
+void set_mover_parts(int slot, int count, const float* parts)
+{
+    if (g_active)
+        vanacore_gfx_set_mover_parts(slot, count, parts);
+}
+
+bool mover_part_box(int slot, int part, float box[4])
+{
+    return g_active && vanacore_gfx_mover_part_box(slot, part, box) != 0;
+}
+
 bool ui_size(unsigned& width, unsigned& height)
 {
     if (!g_active)
@@ -2253,6 +2155,7 @@ void track_daylight()
     // the sun's shadows round sunrise and sunset (sun_dusk: 05:30 to 06:30, the game's light being the moon's going out until
     // 06:00; 17:30 to 18:30, the game's light turning from the sun to the moon at 18:00)
     vanacore_gfx_set_vana_minute(static_cast<float>(minute));
+    zonelights::update(static_cast<float>(minute)); // the zone's own lights, street lamps by the hour
     vanacore_gfx_set_grass_light(g_grass_auto ? daylight(minute, g_grass_night) : 1.0f);
 }
 
@@ -2278,8 +2181,9 @@ bool track_fixed_light(unsigned zone)
     if (zone != looked) {
         looked = zone;
         std::vector<std::uint8_t> dat;
-        const std::uint32_t file = zone < 0x100 ? 100u + zone : 0x147B3u + (zone - 0x100u);
+        const std::uint32_t file = zone >= zone_casters::kRoom ? 100u + zone - zone_casters::kRoom : zone < 0x100 ? 100u + zone : 0x147B3u + (zone - 0x100u);
         const int light = zone != 0 && dats::read(file, dat) ? zonefloor::fixed_light(dat) : -1;
+        zonelights::set(dat, zone); // the lamp lights'
         if ((light == 1) != (fixed != 0))
             log::write(light == 1 ? L"Graphics: zone %u is lit by a fixed light alone (its DAT, file %u): the sun's shadows scaled by moghouse there"
                                   : L"Graphics: zone %u isn't lit by a fixed light alone (its DAT, file %u): the sun's shadows as its light has them",
@@ -2327,7 +2231,11 @@ void track_focus()
                    zone);
         apply_live(When::Quiet); // sun_casters and the game's own character shadows, as this zone has them
     }
-    const bool fixed = track_fixed_light(zone);
+    track_refl_zone(zone);
+    // a Mog House's own model DAT, not the city's whose zone id it has; none if the packet didn't say which room
+    const unsigned room = packets::mog_house_room();
+    const unsigned model = !packets::in_mog_house() ? zone : zone != 0 && room != 0 ? zone_casters::kRoom + room : 0;
+    const bool fixed = track_fixed_light(model);
     track_rain_weathers(zone); // rain in thunder weather only where the zone has rain (graphics_rain.h)
     // dry grass outdoors only: not in a Mog House (the party list names the city there) or a zone with no sky (its DAT's fixed light)
     const bool outdoors = !fixed && !packets::in_mog_house();
@@ -2337,9 +2245,19 @@ void track_focus()
     }
     vanacore_gfx_set_grass_zone(static_cast<int>(zone));
     grass_assets::set_zone(static_cast<int>(zone));
-    grass_floors::update(static_cast<int>(zone), g_grass_floors || g_snow_floors || g_water_floors || g_rain_shelter || (vanacore_gfx_floors_wanted() & 1) != 0); // (the rain's drops land on the floors)
-    grass_floors::update_collision(static_cast<int>(zone), g_collision_show || g_rain_shelter); // (the rain's shelter reads it too)
-    zone_casters::update(static_cast<int>(zone), g_effects || g_rain_shelter); // the zone's own meshes for the sun's shadows (sun_zone_mesh), and the rain's roofs
+    birds_assets::apply(g_birds_on, g_dir); // the bird, once the game's folder is known
+    // a Mog House keeps the city's zone id but not its ground: no floors or collision there (the city's put its canals' water under
+    // the Mog House's floor, which the water then took for a pond)
+    const int floors_zone = packets::in_mog_house() ? 0 : static_cast<int>(zone);
+    grass_floors::update(floors_zone, g_grass_floors || g_snow_floors || g_water_floors || g_rain_shelter || (vanacore_gfx_floors_wanted() & 1) != 0); // (the rain's drops land on the floors)
+    static bool s_rt_wanted = false;
+    const bool rt_wanted = (vanacore_gfx_floors_wanted() & 2) != 0; // the ray-traced reflections' tree is built as the collision is read
+    if (rt_wanted != s_rt_wanted) {
+        s_rt_wanted = rt_wanted;
+        grass_floors::update_collision(floors_zone, false); // let it go, so the next call reads it again (or lets the tree go)
+    }
+    grass_floors::update_collision(floors_zone, g_collision_show || g_rain_shelter || g_weather_shelter || rt_wanted); // (the rain's shelter reads it too)
+    zone_casters::update(static_cast<int>(model), g_effects || g_rain_shelter || g_weather_shelter, static_cast<int>(zone)); // the zone's own meshes for the sun's shadows (sun_zone_mesh), and the rain's roofs
     game::Entity self;
     const bool known = index != 0 && game::entity(index, self) && self.id == id;
     vanacore_gfx_set_focus(known ? self.x : 0.0f, known ? self.z : 0.0f, known ? self.y : 0.0f, known ? 1 : 0);
@@ -2349,7 +2267,10 @@ void track_focus()
     // the characters and fixtures (home points, lamps) within 60 yalms: an effect on a character (a spell, an ability)
     // lights its surroundings at [graphics.effects] elight_actor's share; one on a fixture as any other
     static float places[256 * 4];
-    vanacore_gfx_set_characters(places, index != 0 ? game::entity_places(places, 256, 60.0f) : 0);
+    static unsigned char players[256]; // ... and which are players: only they wear paths in the settled snow
+    const unsigned nplaces = index != 0 ? game::entity_places(places, 256, 60.0f, players) : 0;
+    vanacore_gfx_set_characters(places, nplaces);
+    vanacore_gfx_set_character_players(players, nplaces);
 }
 
 void on_frame()
@@ -2369,6 +2290,7 @@ void on_frame()
     }
     lod::apply();
     distance::apply(g_distance);
+    crowd::apply(g_crowd);
     bumpmap::apply(g_bump);
     nameplates::apply(g_nameplates_fix, g_nameplates_spaced, g_nameplate_gap, window_shape(), g_names);
     damagetext::apply(g_damage);

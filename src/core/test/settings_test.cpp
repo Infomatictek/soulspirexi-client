@@ -4,7 +4,7 @@
 //
 //   VanaCore.SettingsTest.exe        exit code 0: every check passed
 
-#include "../../shared/vanacore/tls_client.hpp"
+#include "../../shared/vanacore/tls.hpp"
 
 #include <cmath>
 #include <cstdarg>
@@ -344,18 +344,26 @@ int main()
     {
         namespace login = vanacore::login;
         check(login::kVersion == login::Version{3, 0, 0}, "default login protocol version matches xiloader 3.0.0");
+        check(login::lobby_tls({3, 0, 0}) && !login::lobby_tls({2, 2, 0}), "lobby_tls enabled for 3.x only");
+        check(login::profile_relay({2, 2, 0}) && !login::profile_relay({2, 1, 0}), "profile_relay enabled for 2.2+");
 
         login::Version parsed{};
         check(login::parse_version(L"3.0.0", parsed) && parsed == login::Version{3, 0, 0}, "parse_version accepts 3.0.0");
         check(login::parse_version(L"3.0", parsed) && parsed == login::Version{3, 0, 0}, "parse_version accepts 3.0");
         check(!login::parse_version(L"bad.ver", parsed), "parse_version rejects non-numeric version");
 
-        // Verify Windows Schannel SCH_CREDENTIALS v5 outbound credential handle acquisition (TLS 1.3 capable)
+        std::vector<std::pair<std::string, login::Field>> parsed_fields;
+        check(login::parse_object(R"({"result":1,"message":"ok"})", parsed_fields) && parsed_fields.size() == 2,
+              "parse_object parses flat JSON object");
+
+        // Verify Windows Schannel Credentials13 (dwVersion=5, TLS 1.3 capable) outbound credential acquisition
         CredHandle cred{};
-        bool used_v5 = false;
-        const SECURITY_STATUS cred_status = vanacore::tls::acquire_outbound_credentials(cred, used_v5);
-        check(cred_status == SEC_E_OK, "Schannel outbound credentials acquired cleanly");
-        check(used_v5, "Schannel acquired SCH_CREDENTIALS v5 (TLS 1.3 enabled)");
+        vanacore::tls::Credentials13 cred13{};
+        cred13.dwFlags = SCH_CRED_MANUAL_CRED_VALIDATION | SCH_CRED_NO_DEFAULT_CREDS | SCH_USE_STRONG_CRYPTO;
+        const SECURITY_STATUS cred_status =
+            AcquireCredentialsHandleW(nullptr, const_cast<wchar_t*>(UNISP_NAME_W), SECPKG_CRED_OUTBOUND, nullptr,
+                                      &cred13, nullptr, nullptr, &cred, nullptr);
+        check(cred13.dwVersion == 5 && cred_status == SEC_E_OK, "Schannel Credentials13 (v5, TLS 1.3) acquired cleanly");
         if (cred_status == SEC_E_OK)
             FreeCredentialsHandle(&cred);
 
@@ -367,6 +375,14 @@ int main()
 
         // Verify TCP connection refused classification on closed loopback port (zero secret leakage)
         const std::wstring secret_pw = L"SuperSecretRegressionPw!99";
+        login::Request req{};
+        req.command = login::Command::LogIn;
+        req.user = L"testuser";
+        req.password = secret_pw;
+        req.otp = L"123456";
+        req.new_password = L"AnotherSecret!88";
+        req.trust_token = "trust-token-secret";
+
         WSADATA wsa{};
         WSAStartup(MAKEWORD(2, 2), &wsa);
         SOCKET temp_sock = ::socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
@@ -383,13 +399,22 @@ int main()
         if (temp_sock != INVALID_SOCKET)
             closesocket(temp_sock);
         if (closed_port != 0) {
-            const login::Result tcp_res =
-                login::log_in(L"127.0.0.1", htonl(INADDR_LOOPBACK), closed_port, L"testuser", secret_pw);
-            check(tcp_res.outcome == login::Outcome::ServerProblem &&
-                      tcp_res.error_category == login::ErrorCategory::TcpConnectFailed,
-                  "closed loopback port classified as TcpConnectFailed");
+            login::Server closed_server{};
+            closed_server.host = L"127.0.0.1";
+            closed_server.address = htonl(INADDR_LOOPBACK);
+            closed_server.port = closed_port;
+            closed_server.timeout_ms = 2000;
+            const login::Result tcp_res = login::send(closed_server, req, login::kVersion, true, {});
+            check(tcp_res.outcome == login::Outcome::ServerProblem && !tcp_res.message.empty(),
+                  "closed loopback port classified as ServerProblem");
             check(tcp_res.message.find(secret_pw) == std::wstring::npos,
                   "TCP error message never leaks password");
+
+            vanacore::tls::Client tls_client;
+            std::wstring tls_err;
+            check(!tls_client.connect(htonl(INADDR_LOOPBACK), closed_port, L"127.0.0.1", vanacore::tls::Offer::Tls13,
+                                      1000, tls_err) && !tls_client.connected() && !tls_err.empty(),
+                  "tls::Client::connect fails before connected() on closed port");
         }
 
         // Verify TLS handshake failure classification against a non-TLS loopback listener
@@ -404,21 +429,28 @@ int main()
             ::getsockname(plain_listener, reinterpret_cast<sockaddr*>(&plain_addr), &plain_len) == 0) {
             const std::uint16_t plain_port = ntohs(plain_addr.sin_port);
             HANDLE srv = CreateThread(nullptr, 0, &plain_echo_server, reinterpret_cast<void*>(plain_listener), 0, nullptr);
-            const login::Result tls_res =
-                login::log_in(L"127.0.0.1", htonl(INADDR_LOOPBACK), plain_port, L"testuser", secret_pw);
+            login::Server plain_server{};
+            plain_server.host = L"127.0.0.1";
+            plain_server.address = htonl(INADDR_LOOPBACK);
+            plain_server.port = plain_port;
+            plain_server.timeout_ms = 2000;
+            const login::Result tls_res = login::send(plain_server, req, login::kVersion, true, {});
             if (srv != nullptr) {
                 WaitForSingleObject(srv, 3000);
                 CloseHandle(srv);
             }
             closesocket(plain_listener);
-            check(tls_res.outcome == login::Outcome::ServerProblem &&
-                      tls_res.error_category == login::ErrorCategory::TlsHandshakeFailed,
-                  "non-TLS server classified as TlsHandshakeFailed");
+            check(tls_res.outcome == login::Outcome::ServerProblem && !tls_res.message.empty(),
+                  "non-TLS server classified as ServerProblem");
             check(tls_res.message.find(secret_pw) == std::wstring::npos,
                   "TLS error message never leaks password");
         } else if (plain_listener != INVALID_SOCKET) {
             closesocket(plain_listener);
         }
+
+        req.wipe();
+        check(req.password.empty() && req.otp.empty() && req.new_password.empty() && req.trust_token.empty(),
+              "login::Request::wipe scrubs secret credential buffers");
         WSACleanup();
     }
 

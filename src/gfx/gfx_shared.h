@@ -132,11 +132,68 @@ int gfx_dlss_cpu_sync_wanted(void);
 
 /* VanaCore's player light ([graphics.effects] player_light, the composite's player_light): a light hung over the player, shining
  * down, a pool of light round them: through the Vana'diel night it lights the pool, by day what is round the pool goes darker.
- * From the scene `s` (its focus, view, night for the light, night_clock for the darkening: Night off at night does neither)
+ * From the scene `s` (its focus, view, night_clock for the light and the darkening, whatever Night is; night for the light's gain: more with Dark night on)
  * and the settings (strength 0 off, to 2; radius of the pool in world units; warm 0 white to 1 a torch's orange; day how dark round the pool by day, 0 to 1): plight = the player's feet in view space, w the
  * pool's radius (0: none this frame: off, no player); plight2 = its colour times its gain (0 by day), w the share of the light
  * taken off round the pool (0 at night). The light hangs max(0.8 radius, 3) over them. */
 void gfx_player_light(const GfxScene* s, float strength, float radius, float warm, float day, float plight[4], float plight2[4]);
+
+/* VanaCore's spell lights ([graphics.effects] elight_spell; the effects' light, fx_els and fx_elc): a spell or an ability on
+ * a character is a light where it is cast, and not only the screen-space bleed round its sprite (elight_actor). d3d8.c says
+ * where each of its additive draws is in the world (character_effect); here they are gathered into at most GFX_SPELL_LIGHTS
+ * places, the draws within SPELL_LIGHT_MERGE world units of one another counting as one light, and each place eased in and
+ * out so a light doesn't blink with the frames its particles happen to be drawn in. The light's colour and brightness are
+ * not here: they are read from the effect's own picture on the GPU (el_part(2), fx_els), so a spell lights the world in the
+ * colour it is drawn in.
+ *
+ * want: the back end says each frame whether it is going to read them (el_run). Off, add does nothing and the places are
+ * let go: nothing reads them, so nothing would ever clear what the draws kept adding.
+ * add: a draw's place in the world. lights: the places as they are now, each x, y, z and w = how far it is faded in (0..1;
+ * a place at 0 is let go), each in its own slot and not packed - the GPU keeps a light's colour by slot - and the live
+ * ones counted in the return; called once a frame, since it eases by the time since the last call. forget: all of them
+ * (the light turned off, or its targets let go). */
+#define GFX_SPELL_LIGHTS 4
+#define SPELL_LIGHT_MERGE 3.0f
+void gfx_spell_lights_want(int on);
+void gfx_spell_light_add(const float p[3]);
+unsigned gfx_spell_lights(float out[GFX_SPELL_LIGHTS][4]);
+void gfx_spell_lights_forget(void);
+
+/* VanaCore's lamp lights ([graphics.effects] elight_lamp; the same passes as the spell lights), two kinds:
+ * - the zone's own point lights, as its DAT has them (gfx_zone_lights_set: core/zonelights.cpp), where they are and in the colour they
+ *   are, lit whether or not the game draws their flames. pick: the GFX_ZONE_LIGHTS that matter most from `cam` (the world's),
+ *   each where it is and w how bright (its power, faded out toward the first one left out, so none pops), its colour and how
+ *   far it reaches (`reach` for the 10 units most of the game's have); the count.
+ * - a flame the zone has no light for (a lantern, a brazier): an additive draw no wider than a lamp (d3d8_lamps.h lamp_note) at
+ *   one of the zone's own effects' places and not by one of its lights. A character's effect is at none of them, wherever it is
+ *   drawn: told by what stood near it, a Lich's Ice Spikes lit the room as a lamp (2026-12-01). Gathered as the spell
+ *   lights are, into at most GFX_LAMP_LIGHTS places, the draws within LAMP_LIGHT_MERGE of one another one lamp; its place is
+ *   eased toward where its draws are. Once drawn for a second it is KEPT, lit on as the camera turns from it (the game draws a
+ *   flame only in view), until it has gone 10 seconds undrawn near and ahead of the camera, or the zone changes.
+ * add: a draw's place in the world. lights: as gfx_spell_lights, given where the camera is and which way it looks; a place taken
+ * this frame comes out once at w = 0, so the GPU lets the colour it kept for the slot's last lamp go. */
+#define GFX_LAMP_LIGHTS 8
+#define GFX_ZONE_LIGHTS 24
+#define LAMP_LIGHT_MERGE 2.5f
+void gfx_zone_lights_set(const float* lights, unsigned count, const float* places, unsigned nplaces);
+unsigned gfx_zone_lights_pick(float at[GFX_ZONE_LIGHTS][4], float color[GFX_ZONE_LIGHTS][4], const float cam[3], float reach);
+/* ... lit (1): the back end lights by them and this zone has some, so they stand in for the game's own point lights, which are the same */
+int gfx_zone_lights_lit(void);
+void gfx_lamp_lights_want(int on);
+void gfx_lamp_light_add(const float p[3], float far2);
+unsigned gfx_lamp_lights(float out[GFX_LAMP_LIGHTS][4], const float cam[3], const float ahead[3]);
+void gfx_lamp_lights_forget(void);
+/* ... and who stands in a lamp's light: the characters near the player as the game has them (d3d8_set_characters: where each
+ * stands and its hitbox's size; fixtures and characters the game doesn't draw left out), kept here for the back end. chars:
+ * the GFX_LAMP_CANDIDATES nearest `cam` (the world's), each where it stands and w = its body's radius as a shadow is cast from
+ * it; the count. The back end keeps GFX_LAMP_CHARS of them, those the lights fall on most (gfx_d3d12.c lamp_chars): the 8
+ * nearest the camera were taken whether lit or not, and in a town a lamp's NPC across the square cast nothing (2026-12-02).
+ * A character's shadow in a lamp's light is cast from this, not found on the screen: marched through the depth it was blocks
+ * that swung as the camera moved, since the screen knows only the side of a body the camera sees and nothing of how deep it is. */
+#define GFX_LAMP_CHARS 16
+#define GFX_LAMP_CANDIDATES 64
+void gfx_lamp_chars_set(const float* xyzr, unsigned count);
+unsigned gfx_lamp_chars(const float cam[3], float out[GFX_LAMP_CANDIDATES][4]);
 
 /* The ink lines on VanaCore's grass ([graphics.effects] outline_grass, outline_width_grass, outline_depth_grass, outline_fade_grass;
  * the composite's toon4), with the grass apart from the world's (outline_nograss): toon4 = how dark (a share of the lines'

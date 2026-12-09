@@ -14,8 +14,8 @@ remove a pattern, change its row here in the same commit.
 - [How it survives retail](#how-it-survives-retail): what keeps a pattern working across builds
 - [Watch list](#watch-list): what the audit can't check, and what could break on the next patch
 - [Adding a signature](#adding-a-signature)
-- [The catalogue](#the-catalogue): every feature, its patterns and what it does with them (132 sections, 457
-  pattern rows: about 390 different patterns, some used by more than one feature or by Ashita's table too)
+- [The catalogue](#the-catalogue): every feature, its patterns and what it does with them (133 sections, 461
+  pattern rows: about 392 different patterns, some used by more than one feature or by Ashita's table too)
 
 ## How it works
 
@@ -124,8 +124,9 @@ Two limits on that:
   `kWorldVolume`), `soundslots.cpp` (`kSetup`, `kClear`, `kThread`, `kCap`) and `gamesettings.cpp`'s `kEntry`. The
   catalogue notes others whose comments are dated after the audit (`gamesave.cpp`, `vanaclock.cpp`, `equipfirst.cpp`).
   Run the audit again before saying they work in retail.
-- **`tools\sigaudit.py` isn't in the repository.** It is referenced from `sigs.hpp` and `retail-signatures.md` but was
-  never committed, so only the person who has it can run the audit. It belongs under `tools\`.
+- **A pattern that is found isn't proof the value read from it is right.** Retail's 2026-11 build kept every pattern
+  and still moved the target's pointer (below). `tools\sigverify.py` checks that: see
+  [`retail-signatures.md`](retail-signatures.md#checking-what-is-read-toolssigverifypy).
 
 ## Watch list
 
@@ -139,7 +140,7 @@ feature's section below.
 
 | Address | What | Guard |
 |---|---|---|
-| `+0x8990` | IsXInputDevice (the slow WMI query), detoured so it runs once per product | its first 17 bytes, and the calls at `+0x580D`, `+0x587A` must be `E8` to it |
+| `+0x580D`, `+0x587A` | the calls to IsXInputDevice (the slow WMI query; `+0x8990` in CatsEyeXI's client, `+0x8AB0` in retail's), detoured so it runs once per product | both `E8` to the same function, whose first 17 bytes are checked |
 | `+0x55A0` | set the pad's GUID, called directly | its first 12 bytes and `C2 14 00` at `+0x4E` |
 | `+0x5490` | pad mode setter (its `A0` operand also gives the gamepad and XInput switch bytes) | head `83 EC 20 A0`, `C2 0C 00` at `+0x106` |
 | `+0x5130`, `+0x5320` | pad button setters | head `8B 54 24 04`, `C2 08 00` at `+0x1ED` / `+0x162` |
@@ -163,9 +164,9 @@ value is wrong and nothing notices:
 
 ### Fixed distances between places
 
-- `game.cpp` `kTargetPointer = 0x2F4`: the target's pointer is 0x2F4 bytes after the global the pattern finds. No code
-  names the second global, so the audit couldn't check it. **Not verified for retail**: check in game that the target
-  reads.
+- `game.cpp` `kTargetPointer = 0x2F4`: the target's pointer was 0x2F4 bytes after the global `kTargetPattern` finds. It
+  is 0x2F0 in retail's 2026-11 build, where the target index read garbage (YunaUI's target bar didn't draw). The pointer
+  is now read from code that names it (`kTargetPointerPattern`); the distance is only the fallback if that isn't found.
 - `chat.cpp`: the cancel key check must be exactly `0x521` after the chat calc. The chat history hooks sit at -0x70,
   +0x240, +0x110 and +0x90 from one match.
 - `camera.cpp` `kSites`: 30-odd sites from -0x740 to +0xCA6 around the zoom code. All of them are checked (opcode bytes,
@@ -193,9 +194,12 @@ Fields VanaCore reads or writes at fixed offsets, not read from code:
 - The game's options (`game_config.cpp`: table at `+4`, entries `0x2C`, `0x2394` long).
 - `_canUseMacro`'s object (`macrobar.cpp`, ~15 fields).
 
-The audit found entity fields `0xD8` and `0x120` unchanged in retail. The others weren't checked, and anything in the
-shifted ranges in `retail-signatures.md` (`+0x8` from `0x4630`, `+0x70` from `0x2D60C`, `+0x78` from `0x4423C` in the
-game's big object) is suspect.
+`tools\sigverify.py` checks these against each retail build (2026-11-28: none moved). It compares every structure
+offset the game's own code uses across the two builds and flags any hex constant in the source that moved there: the
+character object moves `+0x8` from `0x4630` and `+0x70` (2026-09) or `+0x120` (2026-11) from `0x2D60C`, the item data
+`+0x800`, and nothing in the source falls in those blocks except the item data's fields, which add
+`sigs::item_data_shift`. Ashita compat's `inventory_t` sits wholly in the `+0x8` block, whose start it reads from the
+code. Not covered: offsets written in decimal, or only as a structure's layout in `abi.hpp`.
 
 ### Changes made whatever the settings
 
@@ -890,7 +894,7 @@ Not scanned, only byte-compared to confirm a target: `kRequestStart` = `A0 ?? ??
 
 #### Sound slots (`src/core/soundslots.cpp`)
 
-**Setting:** always; `[ffxi] sound.max_sounds` (registry value `0029`, 12-100; `registry.cpp:83`) is the cap, applied live by `reload()`.
+**Setting:** always; `[ffxi] sound.max_sounds` (registry value `0029`, 12-100; `registry.cpp:83`) is the cap, applied live by `reload()`. `[client] sound.slots` (100, 20-100) is how many slots are made; at 20 nothing below is written (the sites are still found, and `kEvict` with them), so the game's sound is as it is without VanaCore.
 **What it does:** When the game starts its sound thread (seen as a `CreateThread` call whose start matches `kThread`, via an IAT hook of FFXiMain.dll's `CreateThread`), rewrites the 20-slot sound setup to 100 slots: the allocation size, slot counts, the clear, and 26 loop ends `0x1310`. Then swaps the 20-slot block the game made for a bigger one from the game's own `new`. The game's "max sounds" global is set to `sound.max_sounds` (up to 100) and the cap's forced `14h` to that, never under 20, at the start and on each settings reload. Also detours a world sound's position (`kPosition`, FUN_10038250) and stop (`kStop`, FUN_100369F0) to send a handle below 0 (a sound that couldn't start, which the sound thread takes as every sound) as 0. Not undone.
 
 | Signature | Finds | Pattern | Then |
@@ -900,6 +904,7 @@ Not scanned, only byte-compared to confirm a target: `kRequestStart` = `A0 ?? ??
 | `kThread` (`:35`) | the sound thread function (FUN_102441D0 = `+0x2441D0`), tested at the start address passed to `CreateThread` | `56 8B 74 24 08 8B 46 08 85 C0 74 ?? 57 8B 3D ?? ?? ?? ?? 8B 0D ?? ?? ?? ?? 6A 01 E8 ?? ?? ?? ?? 6A 10 FF D7` | match must start exactly at the thread's start; triggers `make_slots` once |
 | `kCap` (`:38-39`; `kCapSetting=2`, `kCapForced=25`) | the "max sounds" check (FUN_10038140 = `+0x38140`) | `8B 3D ?? ?? ?? ?? E8 ?? ?? ?? ?? 84 C0 74 ?? A0 ?? ?? ?? ?? 84 C0 74 05 BF 14 00 00 00 8B 0D ?? ?? ?? ?? 6A FF 6A FF 6A 05 E8` | `+25` (`mov edi,14h`) immediate rewritten to max(cap, 20); `operand(+2)` = the max-sounds global, written with the cap |
 | `kPosition` | a world sound's position, command 3 (FUN_10038250 = `+0x38250`) | `56 8B 35 ?? ?? ?? ?? 85 F6 74 1D 8B 4C 24 0C 8B 44 24 10 50 D9 01 E8` | detoured (first 7 bytes); a handle below 0 sent as 0 |
+| `kEvict` (`soundslots_cache.h:21`; `kEvictFiles=14`, `kEvictBytes=24`, `kEvictSlots=70`) | the least recently used sound file freed for the next (FUN_10248320 = `+0x248320`) | `56 57 68 ?? ?? ?? ?? FF 15 ?? ?? ?? ?? A1 ?? ?? ?? ?? 33 F6 33 D2 8D B8 08 01 00 00 83 38 00 74 0B 8B 48 08 3B D1 7D 04 8B D1 8B F0 83 C0 0C 3B C7 72 E9 85 F6 74 44 8B 16 85 D2 74 3C 8B 46 08 85 C0 7E 35 8B 0D ?? ?? ?? ?? 8B C1 39 50 08 74 28 05 F4 00 00 00 8D B9 ?? ?? ?? ?? 3B C7 72 EC` | not patched, read twice a second: `operand(+14)` = the global pointing at the loaded files (`0x1063445C`, entries of `0xC`: the file, its id, its age), `operand(+24)` = their bytes (`0x108` = 22 entries), `operand(+70)` = the slots' global, which must be `kSetupSlots`' or the function is left alone. The slots' own walk end (`8D B9 ?? ?? ?? ??`) is one of the 26 rewritten, hence `??`; a slot's file is at its `+8` |
 | `kStop` | a world sound's stop, command 5 (FUN_100369F0 = `+0x369F0`) | `A0 ?? ?? ?? ?? C6 05 ?? ?? ?? ?? 01 84 C0 74 0F 8B 0D ?? ?? ?? ?? 85 C9 74 05 E9 ?? ?? ?? ?? C2 08 00` | detoured (first 5 bytes); a handle below 0 sent as 0 |
 
 Not a pattern: `find_walks` scans every byte from `setup - 0x6000` to `setup + 0x1000` (`kWalksBefore/After`) for the dword `0x1310` (`kGameEnd = 20 * 0xF4`) in `lea r,[r+1310h]`, `add r,1310h` or `add eax,1310h` (`walk_end`, opcode and modrm checks). It needs exactly 26 walks (`kWalks`) plus exactly 1 debug list (`add ecx,1310h; add esi,74h`, left at 20), else the feature is skipped. Each is rewritten to `slots*0xF4`.
@@ -930,14 +935,15 @@ Not a pattern: `find_walks` scans every byte from `setup - 0x6000` to `setup + 0
 | `kEntityCountPattern` (`:24`) | `inc edi; cmp edi,900h; jl` | `47 81 FF ?? ?? ?? ?? 7C ?? 89` | operand at `+3` = number of slots (read from the code; falls back to 0x900 if 0 or over 0x4000) |
 | `kPartyPattern` (`:27`) | `lea eax,[ecx*4+members]` | `0F BE C3 8D 0C 52 56 57 8B F5 8D 04 48` | operand at `+23` (`kPartyOffset`) = the first of 18 party members (0x7C bytes each) |
 | `kPlayerPattern` (`:30`) | `call ...; mov eax,[player]` | `6A 01 8D 44 24 2C 68 80 80 80 80 66 83 ?? ?? 50 66 83 ?? ?? 51 52 E8 ?? ?? ?? ?? A1` | operand at `+28` (`kPlayerOffset`) = the player's stats (HPMax first) |
-| `kTargetPattern` (`:34`) | `mov ecx,[global]` in the target code | `53 56 8B F1 8B 48 04 33 DB 3B CB 75 06 5E 33 C0 5B 59 C3 8B 0D` | operand at `+45` (`kTargetOffset`) = a global; the pointer to the target data (0xD4 bytes, game-allocated) is read from `global + 0x2F4` (`kTargetPointer`) |
+| `kTargetPointerPattern` | `mov eax,[target]; xor bl,bl; mov cl,[eax+22h]` | `13 00 88 44 24 16 A1 ?? ?? ?? ?? 32 DB 8A 48 22 8B 46 70 85 C0 88 4C 24 17` | operand at `+7` (`kTargetPointerOffset`) = the global pointing to the target data. One match in CatsEyeXI's and retail's 2026-09 and 2026-11 clients |
+| `kTargetPattern` (`:34`), the fallback | `mov ecx,[global]` in the target code | `53 56 8B F1 8B 48 04 33 DB 3B CB 75 06 5E 33 C0 5B 59 C3 8B 0D` | operand at `+45` (`kTargetOffset`) = a global; the pointer to the target data (0xD4 bytes, game-allocated) is read from `global + 0x2F4` (`kTargetPointer`) |
 | `kPetPattern` (`:40`) | the pet status packet (0x068) handler's copy of the packet | `8B 44 24 0C 56 57 66 8B 48 04 8D 70 04 8B C1 83 E0 3F 83 E8 02` | operand at `+61` (`kPetOffset`) = the game's pet copy (24 bytes) |
 | `kJobLevelPattern` (`:44`) | the job level getter, `uint8_t __cdecl(int job)` | `8B 0D ?? ?? ?? ?? 85 C9 74 ?? 8B 44 24 04 3C 10 73 ?? 25 FF 00 00 00` | the match itself is the function; called directly for each job 0-23 |
 | `kJobMasterLevelPattern` (`:45`) | the master level getter | `8B 0D ?? ?? ?? ?? 85 C9 74 ?? 8B 44 24 04 3C 18 73 ?? 25 FF 00 00 00` | the match itself is the function; called directly |
 | `kMissionsPattern` (`:48`) | the mission log packet (0x056) handler | `8B 54 24 0C 56 57 66 8B 42 24 66 3D FF FF 0F 85 ?? ?? ?? ?? 8A 42 04 A2` | operand at `+24` (`kMissionsOffset`) = the nation byte; the missions block starts 6 bytes before it (`kMissionsNation`), 0x28 bytes read |
 
 **CatsEyeXI address:** not recorded (logged at run time only).
-**Retail:** every address comes from `operand()`, but four offsets reach well past the end of their pattern, so the operand lies in code the pattern does not check: `kPartyOffset` 23 (pattern is 13 bytes), `kTargetOffset` 45 (pattern is 21), `kPetOffset` 61 (pattern is 21), `kPlayerOffset` 28 (the byte right after the pattern's `A1`, fine). If the instruction stream between differs (as with `kKeyTable`'s register change) the wrong dword is read silently; a missing pattern logs `Game data: <what> not found in FFXiMain.dll`. `docs/retail-signatures.md` says `kTargetPointer = 0x2F4` (the distance between two globals) was **not verified for retail**: check the target reads in game. Hard-coded structure offsets, all assumed identical in retail (the docs say the entity fields `0xD8` and `0x120` were checked, the rest are not recorded):
+**Retail:** every address comes from `operand()`, but four offsets reach well past the end of their pattern, so the operand lies in code the pattern does not check: `kPartyOffset` 23 (pattern is 13 bytes), `kTargetOffset` 45 (pattern is 21), `kPetOffset` 61 (pattern is 21), `kPlayerOffset` 28 (the byte right after the pattern's `A1`, fine). If the instruction stream between differs (as with `kKeyTable`'s register change) the wrong dword is read silently; a missing pattern logs `Game data: <what> not found in FFXiMain.dll`. `kTargetPointer = 0x2F4` (the distance between two globals) is 0x2F0 in retail's 2026-11 build: the target is read through `kTargetPointerPattern` now, the distance only if that isn't found. Hard-coded structure offsets, all assumed identical in retail (the docs say the entity fields `0xD8` and `0x120` were checked, the rest are not recorded):
 - Entity: record read `kEntitySize = 0x20C`, the whole record `0x2AC`, tail at `0x2A0` (`kTail`); index `0x74`, server id `0x78`, name `0x7C` (24), x/z/y `0x04/0x08/0x0C`, speed `0x98`, anim speed `0x9C`, distance `0xD8`, heading `0xE4`, hpp `0xEC`, type `0xEE`, race `0xEF`, models `0xFC`, render flags `0x120`, name flags `0x124`/`0x128`, status server `0x16C`, status `0x170`, claim `0x188`, zone `0x18C`, spawn flags `0x1D0`, targeted index `0x1F8`, pet index `0x1FA`, model size `0x204`, hitbox `0x208`, plus the minor fields at `game.cpp:71-74`. Entity slot logic assumes 0x900 slots with player characters from 0x400 (`entity_places`, `gm_places`).
 - Party member: 0x7C bytes x 18, with name `0x06`, id `0x18`, target index `0x1C`, hp/mp/tp `0x24/0x28/0x2C`, hpp/mpp `0x30/0x31`, zone `0x32`, flags `0x38`, jobs `0x6D-0x70`, active `0x7A`; alliance record pointer at member `+0` (0x18 bytes, party counts at `0x13`).
 - Player: `kPlayerSize = 0x438`, fields listed at `game.cpp:90-97` (e.g. job `0x08`, `kStatusIcons 0x2CC`, `kBuffs 0x3F8`). "read live against the game's on 2026-10-25."
@@ -1026,6 +1032,14 @@ Not scanned, byte-compared once the table is read: `kDrawStart` = `56 8B F1 6A 0
 | `g_line_sites[2]` (`chat.cpp:346`) | `add eax,-10h` | `83 C0 F0 89 44 24 2C 8B 44 24 10 8D 4C 24 30 8D 54 24 34 51 8B 48 18 52` | `site+2` = `-height` |
 | `g_line_sites[3]` (`chat.cpp:347`) | `sub edx,10h` | `83 EA 10 3B C1 89 44 24 14 89 54 24 2C 0F 8C ?? ?? ?? ?? E8` | `site+2` = height |
 | height site (`chat.cpp:2558`) | the window sizing code (`sub edi,8 ... shl edi,4`) | `83 EF 08 8D 4C 24 28 C1 E7 04 66 2B 7E 26` | `site..+2` and `site+7..+9` rewritten (see above) |
+| `g_hold_sites[0]` (`chat_lineheight.h`) | the hold window's draw (Chat Filters "Hold", `spoolmsg`/`splmsg2`): last row's place, `lea edx,[eax+ecx-12h]` | `0F BF 46 6C 0F BF 4E 36 0F BF 3B 8D 54 08 EE` | `site+14` = `-(height+2)` |
+| `g_hold_sites[1]` | its row step, `sub esi,10h` | `83 C4 58 83 EE 10 83 C7 04 45` | `site+5` = height |
+| `g_hold_sites[2]` | its height, rows * 16 + 4 (`shl cx,4`) | `66 8B 47 1C 66 C1 E1 04 83 C1 04 51` | `site+4..+7` = `imul cx,cx,height` |
+| `g_hold_sites[3]` | the same height in its fit test (`shl eax,4`) | `0F BF C0 8B 52 04 C1 E0 04 03 C1 3B D0` | `site+6..+8` = `imul eax,eax,height` |
+| `g_hold_sites[4]` | the log's top rows given to the hold window, 16 each (`shl ebx,4`) | `2A C3 C1 E3 04 66 01 5E 42` | `site+2..+4` = `imul ebx,ebx,height` |
+| `g_typing_site` | the row kept for the chat line while typing or in a menu (`mov eax,-10h`) | `B8 F0 FF FF FF 66 01 46 46 66 01 46 2E` | `site+1..+4` = `-height`, or 0 while `input.move` has the chat line off both logs (`line_room`, `chat_place.h`) |
+| `g_slide_site` | a new line's slide in, a row's worth (`shl ecx,4`) | `0F BF CA C1 E1 04 F7 E9 C1 FA 03` | `site+3..+5` = `imul ecx,ecx,height` |
+| `g_hold_time_site` (`[client] chat.hold`) | a held line's time, read from the log's `+0x54` (180 sixtieths of a second) in its set-up | `8B 8E 4C 01 00 00 C7 86 44 01 00 00 7F 7F 7F 7F 5F 0F BF 51 54 66 89 86 4A 01 00 00 89 96 40 01 00 00` | `site..+5` = `mov edx,seconds*60; nop`, `site+17..+20` = nop |
 
 **CatsEyeXI address:** chat draw 0x10160da0 (FFXiMain.dll+0x160DA0), sizing 0x10161490 (FFXiMain.dll+0x161490).
 **Retail:** no `??` except the jump sizes; all four sites must be found or the feature is off (log line). Fragile: `site+2`, `site+7` offsets; the height patch's bytes are written blind (no check of the original bytes).
@@ -1037,7 +1051,7 @@ Not scanned, byte-compared once the table is read: `kDrawStart` = `56 8B F1 6A 0
 
 | Signature | Finds | Pattern | Then |
 |---|---|---|---|
-| colours (`chat.cpp:2546`) | the text colour lookup | `A0 ?? ?? ?? ?? 33 C9 84 C0 74 ?? 0F BF 54 24 04 25 FF 00 00 00 3B C2` | detour, 9 bytes |
+| colours (`chat_indent.h`) | the text colour lookup | `A0 ?? ?? ?? ?? 33 C9 84 C0 74 ?? 0F BF 54 24 04 25 FF 00 00 00 3B C2` | detour, 9 bytes |
 
 **CatsEyeXI address:** not recorded.
 **Retail:** `??` over the global and jump size. Not found: log line, colour setting does nothing.
@@ -1049,7 +1063,7 @@ Not scanned, byte-compared once the table is read: `kDrawStart` = `56 8B F1 6A 0
 
 | Signature | Finds | Pattern | Then |
 |---|---|---|---|
-| indent (`chat.cpp:2550`) | the mode-indent lookup | `A1 ?? ?? ?? ?? 33 C9 66 85 C0 74 ?? 8B 54 24 04 81 E2 FF 00 00 00 0F BF C0 3B C2` | detour, 7 bytes |
+| indent (`chat_indent.h`) | the mode-indent lookup | `A1 ?? ?? ?? ?? 33 C9 66 85 C0 74 ?? 8B 54 24 04 81 E2 FF 00 00 00 0F BF C0 3B C2` | detour, 7 bytes |
 
 **CatsEyeXI address:** add-line 0x10127740, wrapper 0x10129f60, mode table 0x1036c890, indent string 0x1036d128 (comments only); the lookup itself not recorded.
 **Retail:** `??` over the table global. Not found: log line.
@@ -1184,7 +1198,7 @@ Hard-coded: manager `+0x8C` (anchors), `+0xA0` (anchor tops), window `+0x88` mar
 
 #### Chat window hide and Escape pin (`src/core/chat.cpp`)
 
-**Setting:** `[client] chat.hide`, `chat2.hide`; fancychat's Lua state (`kFancyChatAsk`, `chat_legacy.h`); `vana.gameui.hide('chat_log')`
+**Setting:** `[client] chat.hide`, `chat2.hide`; fancychat's Lua state (`kFancyChatAsk`, `chat_legacy.h`); the XIUI+ plugin loaded; `vana.gameui.hide('chat_log')`
 **What it does:** Detours the chat window's calc so a pinned log has its line timer (`+0x34`) and `+0x59` zeroed after the game's frame, and redirects the calc's cancel-key check call (`call_target(site+0x1D)`) to `chat_cancel_check`, which says "not pressed" while pinned. Hook stays on; behaviour only changes while pinned. `chat_legacy.h` and `chat_raw.h` contain no scans (Lua strings, `/raw` text parsing).
 
 | Signature | Finds | Pattern | Then |
@@ -2370,14 +2384,29 @@ Also `table[kCharacterSlots]` (entry 0xD3): reads the 32-bit address at +31 of t
 **CatsEyeXI address:** not recorded.
 **Retail:** `??` over every global and displacement; reads each operand back. Fragile: **+22, +25 (autofollow), +61, +25 (recasts), +0x24, +0x0C, +0xF8** are fixed distances past the patterns' ends and would need the function compare; hard-coded sizes (0x80 key item words, 0xE0 ability bytes, 0x400 spell bits, 31 ability recasts, 0x401 default spell recasts). Hard-coded structure fields come from the SDK's `abi.hpp` layouts (entity, party member 0x7C stride is `FFXI::partymember_t`, not stated here); docs/retail-signatures.md says the entity fields checked did not move. Not found: the structure reads null / returns 0.
 
-#### Gamepad: fixed addresses in FFXiMain (`src/core/input.cpp`, with `input_background.hpp`)
+#### Windower compat: Lua-side patterns (`src/core/lua/compat/windower.lua`)
 
-**Setting:** `[input] gamepad.*` (search interval, mode, buttons, GUID selection, `gamepad.disable`, `gamepad.disableenumeration`), and always for the XInput check hook.
-**What it does:** Uses **fixed RVAs** in the unpacked CatsEyeXI client, each guarded by a head-byte check (and a RET check) and skipped when the check fails. It detours the XInput-device check (0x8990, 6 bytes) so the slow WMI query runs once per product; it calls the game's pad setters directly (live gamepad settings and pad choice); and it reads two switch bytes to know the game's "works while inactive" setting. The detour is installed from the first controller search and not removed.
+**Setting:** Windower addons (the `windower.*` API over `vana.*`).
+**What it does:** Three places the compat reads straight out of the game, from Lua, through `vana.memory.find` (the same scanner, `scan::find`) and `vana.memory.read_*`. Each is found once per game and cached in the file's `places` table (`game_place`). Nothing is patched. Everything else the compat needs comes through `vana.game`, which uses `game.cpp`'s patterns.
 
 | Signature | Finds | Pattern | Then |
 |---|---|---|---|
-| none: `kIsXInputAt` 0x8990 (`input.cpp:155`) | FUN_10008990 (IsXInputDevice, `__cdecl` GUID) | head bytes `81 EC 84 00 00 00 53 55 56 57 33 DB B9 13 00 00 00`; callers at 0x580D and 0x587A must be `E8` to it | detour of 6 bytes (`sub esp,0x84`), answers cached per GUID |
+| `entity_pointer` (`windower.lua`, `game_place('entities')`) | the entity pointer array | `8B 56 0C 8B 04 2A 8B 04 85` | dword at +9 (just past the pattern); `[array + index*4]` is the entity, `set_mob_name` writes its name at +0x7C, `toggle_walk` the walk flag at `[entity+0xA0] + 0xFA` |
+| `auto_follow` (`game_place('autofollow')`) | the auto-follow structure (`run`, `follow`) | `8B CF E8 ?? ?? ?? ?? 8B 0D ?? ?? ?? ?? E8 ?? ?? ?? ?? 8B E8 85 ED 75 0C B9` | dword at +25 (just after the pattern's `B9`), as `compat/ashita/memory.cpp`'s `kAutoFollowPattern` |
+| `get_mob_list` (`game_place('mob_list')`, `'mob_list.count'`) | the zone's mob-name list and how many entries it has | `C1 E8 05 C1 E0 05 C1 EE 05 50 89 35 ?? ?? ?? ?? E8 ?? ?? ?? ?? 8B 0D ?? ?? ?? ?? 83 C4 04 A3` | dword at +12 = the count global, dword at +31 = the list global. Both are set side by side where the game reads the zone's mob-name file: the size is rounded up to 32 (`shr 5` / `shl 5`), the count is the size / 32 (`shr esi,5`), then alloc, then the result into the list global. 32 bytes an entry: the name first (NUL-terminated, 28 at most), the server id at +0x1C, the target index its low 12 bits |
+| `get_item_display` (`game_place('item_display')`) | the item description window's object | `66 8B 56 20 8D 4E 2C 51 8B 0D` | dword at +10 = the global holding the window; `[global]` is the object. +0x14 non-zero while a description is up, +0x24 the item id (u16), +0x26 the index in its bag (0 when the item isn't the player's) and +0x340 the bag, +0x2C the signature and +0x1B8 the augment, both NUL-terminated |
+
+**CatsEyeXI address:** the mob-list pattern matched once, at `FFXiMain.dll+0x951F0` (list global `+0x485CF0`, count `+0x47E978`), and the item-display pattern once, at `+0x12E323` (global `+0x576094`), 30 November 2026. The other two are as recorded for `memory.cpp`. Windower's own LuaCore.dll carries labelled patterns for the same two places (`MobList`, `ItemDisplay`); its mob-list pattern reads the same pair of globals as the one above, from a different function.
+**Retail:** `??` over every global; each operand is read back from the code. `tools/sigaudit.py` reads `.lua` too, so these four are in the audit. The mob-list offsets **+12 and +31, and the item display's +10, are fixed distances inside their patterns** (every operand is covered), so only a rewrite of that code would move them; the walk flag's `+0xA0` and `+0xFA`, the name's `+0x7C` and the description window's fields are structure fields, not checked. Not found: `get_mob_list` returns an empty table, `get_item_display` nil, `toggle_walk` does nothing.
+
+#### Gamepad: fixed addresses in FFXiMain (`src/core/input.cpp`, with `input_background.hpp`)
+
+**Setting:** `[input] gamepad.*` (search interval, mode, buttons, GUID selection, `gamepad.disable`, `gamepad.disableenumeration`), and always for the XInput check hook.
+**What it does:** Uses **fixed RVAs** in the unpacked CatsEyeXI client, each guarded by a head-byte check (and a RET check) and skipped when the check fails. It detours the XInput-device check (found from its two callers at 0x580D and 0x587A: 0x8990 in CatsEyeXI's client, 0x8AB0 in retail's; 6 bytes) so the slow WMI query runs once per product; it calls the game's pad setters directly (live gamepad settings and pad choice); and it reads two switch bytes to know the game's "works while inactive" setting. The detour is installed from the first controller search and not removed.
+
+| Signature | Finds | Pattern | Then |
+|---|---|---|---|
+| none: `kIsXInputCalls` 0x580D, 0x587A (`input.cpp`) | IsXInputDevice (`__cdecl` GUID): FUN_10008990 in CatsEyeXI's client, FUN_10008AB0 in retail's | both callers must be `E8` to the same function, its head bytes `81 EC 84 00 00 00 53 55 56 57 33 DB B9 13 00 00 00` | detour of 6 bytes (`sub esp,0x84`), answers cached per GUID |
 | none: `0x55A0` (`input.cpp:1676`) | FUN_100055A0 (set pad GUID, `__stdcall` ret 0x14) | `56 57 B9 04 00 00 00 8D 7C 24 0C BE`, and `code[0x4E..0x50] = C2 14 00` | called directly |
 | none: `kModeSetter` 0x5490 (`input.cpp:1602`) | pad mode setter | head `83 EC 20 A0`, RET at +0x106 (`C2 0C 00`) | called directly; its `A0 <addr>` at +4 gives the gamepad switch byte (+4 the XInput one), read as `at` and `at+4` (FUN_10005490's 0x10453AC4/8) |
 | none: `kButtonsSetter` 0x5130 | pad buttons setter | head `8B 54 24 04`, RET at +0x1ED (`C2 08 00`) | called directly |

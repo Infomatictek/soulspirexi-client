@@ -110,7 +110,7 @@ M.FA = {
     puzzle = 0xF12E, plug = 0xF1E6, info = 0xF05A, wand = 0xE2CA, seedling = 0xF4D8, comment = 0xF075, keyboard = 0xF11C,
     down = 0xF078, up = 0xF077, right = 0xF054, close = 0xF00D, check = 0xF00C, reset = 0xF0E2, reload = 0xF021,
     folder = 0xF07C, bolt = 0xF0E7, gauge = 0xF625, chip = 0xF2DB, camera = 0xF030, half = 0xF042, question = 0xF059,
-    bug = 0xF188, globe = 0xF0AC, discord = 0xF392, github = 0xF09B, minus = 0xF068, plus = 0xF067, map = 0xF279,
+    bug = 0xF188, terminal = 0xF120, globe = 0xF0AC, discord = 0xF392, github = 0xF09B, minus = 0xF068, plus = 0xF067, map = 0xF279,
     layers = 0xF5FD, search = 0xF002, cat = 0xF6BE, heart = 0xF004, save = 0xF0C7, trash = 0xF1F8, download = 0xF019,
     gamepad = 0xF11B, crown = 0xF521, sliders = 0xF1DE, lock = 0xF023, warning = 0xF071, chart = 0xF201, tree = 0xF1BB, arrow = 0xF061,
     arrow_down = 0xF063, -- Client > Characters: the Main's down to the copies, down to the Alt's
@@ -125,6 +125,7 @@ M.FA = {
     pen = 0xF304, -- the HUD Manager's edit, after its presets
     eject = 0xF052, -- an addon's Unload, on its page's heading
     font = 0xF031, -- the True Font page
+    clock = 0xF017, -- the Time of Day bar's, in the window's header
     play = 0xF04B, -- a Preview button's (Zone Name's, Load Screen's)
     lock_open = 0xF3C1, pointer = 0xF245, -- an addon window's Lock and No Pointer Events (pointer_off: DRAWN)
 }
@@ -342,6 +343,42 @@ function M.measure(str, font, size)
 end
 local measure = M.measure
 
+-- An icon's ink: the middle of its glyph as drawn, from where its text is placed. The icon font's glyphs have 4 px of
+-- spacing after them (gui.cpp add_fonts, as Ashita's) and sit a little high in their line, so an icon centred by its text
+-- box was drawn 2 px left and high of the middle it's centred on, and the box that takes its click looked to reach further
+-- right and down than up and left. Kept as measure's are; the text box's middle when the glyph can't be read.
+local inked, inked_scale = {}, nil
+function M.ink(str, font, size)
+    if inked_scale ~= M.scale then
+        inked, inked_scale = {}, M.scale
+    end
+    local key = tostring(font) .. '|' .. tostring(size) .. '|' .. str
+    local entry = inked[key]
+    if entry == nil then
+        local b1, b2, b3 = str:byte(1, 3)
+        local glyph
+        if #str == 3 and b1 >= 0xE0 then -- a code point of three bytes, as Font Awesome's are (utf8 above)
+            push(font, size)
+            local ok, found = pcall(function ()
+                return imgui.GetFontBaked():FindGlyph((b1 - 0xE0) * 4096 + (b2 - 0x80) * 64 + (b3 - 0x80))
+            end)
+            pop()
+            if ok and found ~= nil and found.X1 > found.X0 and found.Y1 > found.Y0 then
+                glyph = found
+            end
+        end
+        if glyph ~= nil then
+            entry = { (glyph.X0 + glyph.X1) / 2, (glyph.Y0 + glyph.Y1) / 2 }
+        else
+            local w, h = measure(str, font, size)
+            entry = { w / 2, h / 2 }
+        end
+        inked[key] = entry
+    end
+    return entry[1], entry[2]
+end
+local ink = M.ink
+
 function M.text(dl, x, y, str, color, font, size, alpha)
     push(font, size)
     dl:AddText({ x, y }, u32(color, alpha), str)
@@ -495,6 +532,20 @@ function DRAWN.outline(dl, cx, cy, size, c)
     pop()
 end
 
+-- Thickness (the Buttons' Shadow, before its value): a fat A, as Outline's is a hollow one: the letter in `c` with its edge
+-- grown a pixel all round
+function DRAWN.thickness(dl, cx, cy, size, c)
+    local face = fonts.bold or fonts.semi or fonts.text
+    local w, h = measure('A', face, size)
+    local x, y = cx - w / 2, cy - h / 2 - lift(h)
+    local o = math.max(1, math.floor(M.scale + 0.5))
+    push(face, size)
+    for _, d in ipairs({ { -o, 0 }, { o, 0 }, { 0, -o }, { 0, o }, { -o, -o }, { o, -o }, { -o, o }, { o, o }, { 0, 0 } }) do
+        dl:AddText({ x + d[1], y + d[2] }, c, 'A')
+    end
+    pop()
+end
+
 -- a space bar's key symbol: a bracket open at the top
 function DRAWN.space(dl, cx, cy, size, c)
     local w = size * M.scale * 0.6
@@ -510,9 +561,9 @@ end
 -- to top-right (across the arrow, which points up-left)
 function DRAWN.pointer_off(dl, cx, cy, size, c)
     local str = fa('pointer')
-    local w, h = measure(str, fonts.icons, size)
+    local mx, my = ink(str, fonts.icons, size)
     push(fonts.icons, size)
-    dl:AddText({ cx - w / 2, cy - h / 2 }, c, str)
+    dl:AddText({ math.floor(cx - mx + 0.5), math.floor(cy - my + 0.5) }, c, str)
     pop()
     local r = size * M.scale * 0.6
     dl:AddLine({ cx - r, cy + r }, { cx + r, cy - r }, c, math.max(1, size * M.scale * 0.14))
@@ -524,8 +575,8 @@ function M.icon_centred(dl, cx, cy, name, color, size, alpha)
         return
     end
     local str = fa(name)
-    local w, h = measure(str, fonts.icons, size)
-    text(dl, cx - w / 2, cy - h / 2, str, color, fonts.icons, size, alpha)
+    local mx, my = ink(str, fonts.icons, size) -- by its ink, not its text box (M.ink)
+    text(dl, math.floor(cx - mx + 0.5), math.floor(cy - my + 0.5), str, color, fonts.icons, size, alpha)
 end
 local icon_centred = M.icon_centred
 
@@ -672,7 +723,43 @@ end
 M.SW_W, M.SW_H = 32, 17
 
 -- `colour`: the track's when on (row.colour: the Buttons tabs' Enable, light green), the accent's if none
-function M.switch(id, x, cy, on, enabled, alpha_scale, colour)
+-- a round-ended pill shaded left to right, `from` to `to` (colours), one rectangle for each pixel row of the corners and one
+-- for the rest, so there's no seam. `scale` its alpha.
+local function pill_gradient(dl, x, y, w, h, from, to, scale)
+    local r, top, rows = math.max(1, math.floor(h / 2 + 0.5)), math.floor(y + 0.5), math.floor(h + 0.5)
+    local function strip(a, b, inset)
+        local l, rr = u32(mix(from, to, inset / w), scale), u32(mix(from, to, (w - inset) / w), scale)
+        dl:AddRectFilledMultiColor({ x + inset, a }, { x + w - inset, b }, l, rr, rr, l)
+    end
+    for k = 0, r - 1 do
+        local inset = r - math.sqrt(r * r - (r - k - 0.5) ^ 2)
+        strip(top + k, top + k + 1, inset)
+        strip(top + rows - k - 1, top + rows - k, inset)
+    end
+    strip(top + r, top + rows - r, 0)
+end
+
+-- an inset on a pill: a shadow along its top fading down (and a little down its sides' curve), a faint light on its bottom edge, so
+-- it looks pressed into the page. `alpha` scales both.
+local function pill_inset(dl, x, y, w, h, alpha)
+    local r, top, rows = math.max(1, math.floor(h / 2 + 0.5)), math.floor(y + 0.5), math.floor(h + 0.5)
+    local depth = math.max(3, math.floor(h * 0.4 + 0.5))
+    local function row(k, colour, a) -- the pill's k-th pixel row from its top
+        local e = math.min(k, rows - 1 - k) -- (from the nearer edge: by the top's alone the bottom row ran past the round corners)
+        local inset = e < r and r - math.sqrt(r * r - (r - e - 0.5) ^ 2) or 0
+        dl:AddRectFilled({ x + inset, top + k }, { x + w - inset, top + k + 1 }, u32(colour, a))
+    end
+    for k = 0, depth - 1 do
+        row(k, '#000000', 0.42 * (1 - k / depth) * alpha)
+    end
+    row(rows - 1, '#FFFFFF', 0.12 * alpha)
+end
+
+M.SW_GREEN = { '#1B6B3A', '#62D68F' } -- a category's switch on: dark green to light green, left to right
+
+-- `colour`: the track's when on (row.colour: the Buttons tabs' Enable, light green), the accent's if none. `gradient`: { dark, light }
+-- shades the track instead (M.SW_GREEN: the headings' switches)
+function M.switch(id, x, cy, on, enabled, alpha_scale, colour, gradient)
     local w, h = S(M.SW_W), S(M.SW_H)
     local y = cy - h / 2
     local hovered, clicked = hit(id, x, y, w, h)
@@ -684,12 +771,23 @@ function M.switch(id, x, cy, on, enabled, alpha_scale, colour)
     local t = ease(id, on and 1 or 0)
     local dl = imgui.GetWindowDrawList()
     local alpha = (enabled and 1 or 0.4) * (alpha_scale or 1)
-    fill(dl, x, y, w, h, mix(P.off, colour or P.accent, t), h / 2, 0, alpha)
+    if gradient ~= nil then
+        fill(dl, x, y, w, h, P.off, h / 2, 0, alpha)
+        if t > 0.01 then
+            pill_gradient(dl, x, y, w, h, gradient[1], gradient[2], t * alpha)
+        end
+        pill_inset(dl, x, y, w, h, alpha)
+    else
+        fill(dl, x, y, w, h, mix(P.off, colour or P.accent, t), h / 2, 0, alpha)
+    end
     if hovered and enabled then
         fill(dl, x, y, w, h, '#FFFFFF', h / 2, 0, 0.08)
     end
     local r = (h - S(4)) / 2
     local kx = x + S(2) + r + (w - S(4) - r * 2) * t
+    if gradient ~= nil then -- (a small shadow under the knob, sunk in its track)
+        circle(dl, kx, y + h / 2 + S(1), r, '#000000', 0.35 * alpha)
+    end
     circle(dl, kx, y + h / 2, r, P.knob, alpha)
     return on, changed
 end
@@ -720,28 +818,36 @@ end
 
 -- A slider. `opts`: text (the value as shown), reset (a reset icon before the track, lit when `can_reset`), marks
 -- ({ { value, name }, ... } under the track), alpha, width (the whole, SLIDER_W unless given) and value_w (the value's
--- column, 48 unless given). Returns value, changed (while dragged), released (the drag ended), value_clicked (the
+-- column, 48 unless given), under (the value under the track's middle instead, small, the track the whole width: the
+-- HUD Manager's X, Y and Scale on one line), curve (the power its value goes up by along the track: 2 gives the low end more of it; straight
+-- unless given). Returns value, changed (while dragged), released (the drag ended), value_clicked (the
 -- value's text pressed: a typed number), reset_clicked.
 function M.slider(id, x, cy, value, min, max, step, enabled, opts)
     opts = opts or {}
     local dl = imgui.GetWindowDrawList()
     local alpha = (enabled and 1 or 0.4) * (opts.alpha or 1)
     local changed, released, value_clicked, reset_clicked = false, false, false, false
+    local curve = opts.curve or 1
+    local function along(v) -- where a value is on the track, 0 to 1
+        return math.max(0, math.min(1, (v - min) / (max - min))) ^ (1 / curve)
+    end
     if opts.reset then
         reset_clicked = M.reset_icon(id .. '.reset', x, cy, opts.can_reset, enabled, opts.alpha)
         x = x + S(M.RESET_W)
     end
-    local value_w = opts.value_w or S(48)
-    local track_w = (opts.width or S(M.SLIDER_W)) - value_w - S(8) - (opts.reset and S(20) or 0)
+    local value_w = opts.under and 0 or opts.value_w or S(48)
+    local track_w = (opts.width or S(M.SLIDER_W)) - (opts.under and 0 or value_w + S(8)) - (opts.reset and S(20) or 0)
     local h = S(18)
     -- the press area runs past the track's ends up to the reset icon and the value, so the knob at either end (drawn half
     -- past it) is the slider's and not the window's background (a press there dragged the window)
     local hovered, _, active = hit(id, x - S(4), cy - h / 2, track_w + S(4) + S(8), h)
     local was_active = M.st.sliding == id
+    local held = nil -- (a curved one's knob goes with the mouse while it's held: its low values' steps are far apart on the track)
     if active and enabled then
         local mx = imgui.GetMousePos()
         local f = math.max(0, math.min(1, (mx - x) / track_w))
-        local v = min + (max - min) * f
+        held = opts.curve ~= nil and f or nil
+        local v = min + (max - min) * f ^ curve
         if step and step > 0 then
             v = math.floor((v - min) / step + 0.5) * step + min
         end
@@ -755,8 +861,7 @@ function M.slider(id, x, cy, value, min, max, step, enabled, opts)
         M.st.sliding = nil
         released = true
     end
-    local f = (value - min) / (max - min)
-    f = math.max(0, math.min(1, f))
+    local f = held or along(value)
     local th = S(4)
     fill(dl, x, cy - th / 2, track_w, th, P.off, th / 2, 0, alpha)
     if f > 0 then
@@ -766,8 +871,7 @@ function M.slider(id, x, cy, value, min, max, step, enabled, opts)
         -- a tick at each mark; its name under it when it doesn't run into the one before
         local last_right = -1
         for _, mark in ipairs(opts.marks) do
-            local mf = math.max(0, math.min(1, (mark[1] - min) / (max - min)))
-            local mx = x + track_w * mf
+            local mx = x + track_w * along(mark[1])
             M.vline(dl, mx, cy + S(4), cy + S(7), P.faint, alpha)
             local tw = measure(mark[2], fonts.text, SMALL - 2.5)
             local tx = math.max(x, math.min(x + track_w - tw, mx - tw / 2))
@@ -782,6 +886,17 @@ function M.slider(id, x, cy, value, min, max, step, enabled, opts)
     local lit = ease(id .. '.lit', (hovered or active) and enabled and 1 or 0)
     circle(dl, kx, cy, kr + S(1) * lit, active and P.accent2 or mix(P.knob, P.accent2, lit * 0.5), alpha)
     -- the value: a press on it opens a typed number
+    if opts.under then
+        local shown = opts.text or tostring(value)
+        local tw = measure(shown, fonts.text, SMALL - 1)
+        local tx, ty = x + (track_w - tw) / 2, cy + S(9)
+        local uhov, uclick = hit(id .. '.value', tx - S(4), ty, tw + S(8), S(15))
+        if uhov and enabled then
+            fill(dl, tx - S(4), ty, tw + S(8), S(15), P.hover, S(3))
+        end
+        text(dl, tx, ty + S(1), shown, P.text2, fonts.text, SMALL - 1, alpha)
+        return value, changed, released, uclick and enabled, reset_clicked
+    end
     local vx = x + track_w + S(8)
     local vhov, vclick = hit(id .. '.value', vx, cy - S(10), value_w, S(20))
     if vhov and enabled then
@@ -792,8 +907,67 @@ function M.slider(id, x, cy, value, min, max, step, enabled, opts)
     return value, changed, released, value_clicked, reset_clicked
 end
 
+-- A slider with two pins, a least and a most (vana.lua's kind 'range': MassBirds' Bird size, each flock its own between them):
+-- the track lit between them, each pin dragged on its own, never past the other. A press takes the nearer pin (the one on its
+-- side when they're together) and drags it. `opts` as M.slider's: text, reset, can_reset, alpha, width, value_w. Returns lo, hi,
+-- changed (while dragged), released (the drag ended), reset_clicked.
+function M.range_slider(id, x, cy, lo, hi, min, max, step, enabled, opts)
+    opts = opts or {}
+    local dl = imgui.GetWindowDrawList()
+    local alpha = (enabled and 1 or 0.4) * (opts.alpha or 1)
+    local changed, released, reset_clicked = false, false, false
+    local function along(v) -- where a value is on the track, 0 to 1
+        return math.max(0, math.min(1, (v - min) / (max - min)))
+    end
+    if opts.reset then
+        reset_clicked = M.reset_icon(id .. '.reset', x, cy, opts.can_reset, enabled, opts.alpha)
+        x = x + S(M.RESET_W)
+    end
+    local value_w = opts.value_w or S(48)
+    local track_w = (opts.width or S(M.SLIDER_W)) - value_w - S(8) - (opts.reset and S(20) or 0)
+    local h = S(18)
+    local hovered, _, active = hit(id, x - S(4), cy - h / 2, track_w + S(4) + S(8), h)
+    local was_active = M.st.sliding == id
+    if active and enabled then
+        local f = math.max(0, math.min(1, (imgui.GetMousePos() - x) / track_w))
+        if not was_active then
+            local dlo, dhi = math.abs(f - along(lo)), math.abs(f - along(hi))
+            M.st.range_pin = (dlo < dhi or (dlo == dhi and f < along(lo))) and 1 or 2
+        end
+        local v = min + (max - min) * f
+        if step and step > 0 then
+            v = math.floor((v - min) / step + 0.5) * step + min
+        end
+        v = math.max(min, math.min(max, v))
+        if M.st.range_pin == 1 then
+            v = math.min(v, hi)
+            changed, lo = changed or v ~= lo, v
+        else
+            v = math.max(v, lo)
+            changed, hi = changed or v ~= hi, v
+        end
+        M.st.sliding = id
+    elseif was_active then
+        M.st.sliding = nil
+        released = true
+    end
+    local th = S(4)
+    local fl, fh = along(lo), along(hi)
+    fill(dl, x, cy - th / 2, track_w, th, P.off, th / 2, 0, alpha)
+    fill(dl, x + track_w * fl, cy - th / 2, math.max(th, track_w * (fh - fl)), th, P.accent, th / 2, 0, alpha)
+    local kr = S(5.5)
+    local lit = ease(id .. '.lit', (hovered or active) and enabled and 1 or 0)
+    for pin, at in ipairs({ fl, fh }) do
+        local held = active and M.st.range_pin == pin
+        circle(dl, x + track_w * at, cy, kr + S(1) * lit, held and P.accent2 or mix(P.knob, P.accent2, lit * 0.5), alpha)
+    end
+    text_right_mid(dl, x + track_w + S(8) + value_w, cy, opts.text or (tostring(lo) .. ' - ' .. tostring(hi)), P.text2, fonts.text,
+                   SMALL + 0.5, alpha)
+    return lo, hi, changed, released, reset_clicked
+end
+
 M.SEG_SIZE = BODY - 1 -- the segments' text
-M.SEG_PAD = 10        -- either side of each word
+M.SEG_PAD = 6         -- either side of each word (10 until 2026-12-07: Josh, tighter all round)
 
 function M.segments_width(labels, size)
     size = size or M.SEG_SIZE
@@ -1435,8 +1609,7 @@ function M.button(id, x, cy, label, icon_name, kind, enabled, alpha_scale, heigh
         return clicked and enabled ~= false, w
     end
     if icon_name then
-        -- a glyph a pixel lower: centred on its line it sits above the label's letters (a drawn icon is centred on cy)
-        icon_centred(dl, at + S(4), DRAWN[icon_name] and cy or cy + S(1), icon_name, fg, 10, alpha)
+        icon_centred(dl, at + S(4), cy, icon_name, fg, 10, alpha)
         at = at + S(14)
     end
     text_mid(dl, at, cy, label, fg, font, size, alpha)
@@ -1502,4 +1675,128 @@ function M.pill(dl, x, cy, label, alpha)
     outline(dl, x, cy - ph / 2, pw, ph, P.accent_lo, ph / 2, 0, 1, alpha)
     text_centred(dl, x, cy - ph / 2, pw, ph, label, P.accent2, fonts.semi, SMALL - 2, alpha)
     return pw, ph
+end
+
+-- a chip: a state at the end of a row (Stone Relief's Textures), a dot and a short label in a rounded box faintly its tone's
+-- colour (a banner's tones), its right edge at `right`; returns its left
+function M.state_chip(dl, right, cy, label, tone, alpha)
+    local color = P[M.BANNER_TONES[tone] or 'dim']
+    local w, h = measure(label, fonts.semi, SMALL) + S(27), S(20)
+    local x, y = right - w, cy - h / 2
+    fill(dl, x, y, w, h, color, h / 2, 0, 0.14 * (alpha or 1))
+    outline(dl, x, y, w, h, color, h / 2, 0, 1, 0.35 * (alpha or 1))
+    circle(dl, x + S(11), cy, S(3), color, alpha)
+    M.text_mid(dl, x + S(18), cy, label, color, fonts.semi, SMALL, alpha)
+    return x
+end
+
+-------------------------------------------------------------------------------
+-- The banner
+-------------------------------------------------------------------------------
+
+-- `text` (row.text) broken at word ends into lines that fit `room` pixels, kept on the row until the room or text changes
+-- (a page's notes and the banners)
+function M.wrap_lines(row, room)
+    if row.wrap_room == room and row.wrap_lines ~= nil and row.wrap_text == row.text then
+        return row.wrap_lines
+    end
+    local lines, line = {}, ''
+    for word in tostring(row.text):gmatch('%S+') do
+        local try = line == '' and word or line .. ' ' .. word
+        if line ~= '' and measure(try, fonts.text, BODY - 1) > room then
+            lines[#lines + 1] = line
+            line = word
+        else
+            line = try
+        end
+    end
+    lines[#lines + 1] = line
+    row.wrap_room, row.wrap_lines, row.wrap_text = room, lines, row.text
+    return lines
+end
+
+-- THE BANNER STANDARD. Every notice on a page is this one banner (kinds warning, callout, alert, notice, hint; data.lua's
+-- callout(title, text, tone) is the one to use): the rows' own width (lx to right), its tone's colour fading left to right
+-- over the panel with a faint edge of it, no bar, no icon; a title in capitals in the tone's colour, the text wrapped under
+-- it close up. Five tones (row.tone): 'warning' orange, 'success' green, 'basic' grey, 'notice' blue, 'danger' red. Don't
+-- draw a box of any other style for a notice. Its spacing, in pixels before the scale:
+M.BANNER = {
+    TOP = 15,   -- from the box's top to the middle of its first line
+    TITLE = 16, -- from the title's middle to the first text line's: a line (13) and a 3 px margin (2026-11-28)
+    LINE = 13,  -- from one text line's middle to the next's (2026-11-28; 17 till then, 20 till 11-27)
+    BOTTOM = 15, -- from the last line's middle to the box's bottom
+    INSET = 10, -- the text in from the box's left edge
+}
+M.BANNER_KINDS = { warning = true, callout = true, alert = true, notice = true, hint = true }
+M.BANNER_TONES = { warning = 'amber', success = 'green', basic = 'dim', notice = 'accent', danger = 'rose' }
+M.BANNER_OLD = { warn = 'warning', muted = 'basic', grey = 'basic' } -- the tones' old names
+
+function M.banner_tone(row)
+    local t = M.BANNER_OLD[row.tone] or row.tone
+    if M.BANNER_TONES[t] then
+        return t
+    end
+    return (row.kind == 'warning' or row.kind == 'alert') and 'danger' or row.kind == 'hint' and 'basic'
+        or row.kind == 'notice' and 'notice' or 'warning'
+end
+
+-- A banner that has a switch (row.switch: get, set) and a state (row.state() -> tone, text: Buttons' Enable): its tone and text
+-- from the state, now, and its text's room less the switch's
+function M.banner_room(row, room)
+    if row.state ~= nil then
+        local ok, tone, text = pcall(row.state)
+        if ok then
+            row.tone, row.text = tone, text
+        end
+    end
+    return row.switch ~= nil and room - S(M.SW_W) - S(20) or room
+end
+
+-- its height in a page's rows (4 px above and below the box), `room` the width its text wraps to
+function M.banner_height(row, room)
+    local B = M.BANNER
+    local lines = math.max(1, #M.wrap_lines(row, M.banner_room(row, room)))
+    return S(4) + S(B.TOP) + (row.title and S(B.TITLE) or 0) + (lines - 1) * S(B.LINE) + S(B.BOTTOM) + S(4)
+end
+
+-- draws it: the row at y, `h` its height (banner_height), from lx to right; `room` the width its text wraps to; `tip` its
+-- tooltip while hovered (or nil). Its switch's change is set at once and the page built again
+function M.banner(dl, id, row, lx, right, y, h, room, alpha, tip)
+    local B = M.BANNER
+    room = M.banner_room(row, room) -- (also sets its tone and text from its state)
+    local color = P[M.BANNER_TONES[M.banner_tone(row)]]
+    local lines = M.wrap_lines(row, room)
+    local bx, by, bw, bh, r = lx, y + S(4), right - lx, h - S(8), S(4)
+    local steps = 24
+    fill(dl, bx, by, r * 2, bh, color, r, CORNERS.left, 0.18 * alpha)
+    fill(dl, bx + bw - r * 2, by, r * 2, bh, color, r, CORNERS.right, 0.03 * alpha)
+    for k = 0, steps - 1 do
+        local x1 = bx + r * 2 + math.floor((bw - r * 4) * k / steps)
+        local x2 = bx + r * 2 + math.floor((bw - r * 4) * (k + 1) / steps)
+        fill(dl, x1, by, math.max(1, x2 - x1), bh, color, 0, 0, (0.18 - 0.15 * (k + 0.5) / steps) * alpha)
+    end
+    outline(dl, bx, by, bw, bh, color, r, 0, 1, 0.22 * alpha)
+    local tx = bx + S(B.INSET)
+    local ly = by + S(B.TOP)
+    if row.title then
+        text_mid(dl, tx, ly, tostring(row.title):upper(), color, fonts.semi, BODY - 1, alpha)
+        ly = ly + S(B.TITLE)
+    end
+    for _, line in ipairs(lines) do
+        text_mid(dl, tx, ly, line, P.text, fonts.text, BODY - 1, alpha)
+        ly = ly + S(B.LINE)
+    end
+    if row.switch ~= nil then
+        -- its switch at the banner's right end, in the middle of its height
+        local ok, on = pcall(row.switch.get)
+        local new, flipped = M.switch(id, right - S(M.SW_W) - S(10), by + bh / 2, ok and on or false, true, alpha, nil, M.SW_GREEN)
+        if flipped then
+            M.flush()
+            pcall(row.switch.set, new)
+            M.rebuild()
+        end
+        if tip ~= nil then
+            tooltip(tip)
+        end
+    end
 end

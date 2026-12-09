@@ -29,8 +29,12 @@ constexpr size_t kPartyOffset = 23;
 // ... call / mov eax,[player]: the player's stats (HPMax first).
 constexpr char kPlayerPattern[] = "6A 01 8D 44 24 2C 68 80 80 80 80 66 83 ?? ?? 50 66 83 ?? ?? 51 52 E8 ?? ?? ?? ?? A1";
 constexpr size_t kPlayerOffset = 28;
-// ... mov ecx,[global]: the target data (0xD4 bytes, allocated by the game) is pointed to by the
-// global 0x2F4 bytes after that one.
+// mov [esp+16h],al / mov eax,[target] / xor bl,bl / mov cl,[eax+22h]: the global pointing to the target data (0xD4 bytes,
+// allocated by the game), read from the code. One match in CatsEyeXI's client and retail's of 2026-09 and 2026-11.
+constexpr char kTargetPointerPattern[] = "13 00 88 44 24 16 A1 ?? ?? ?? ?? 32 DB 8A 48 22 8B 46 70 85 C0 88 4C 24 17";
+constexpr size_t kTargetPointerOffset = 7;
+// Without it: ... mov ecx,[global], the global kTargetPointer bytes before that one. The distance is CatsEyeXI's and
+// retail's of 2026-09; retail's of 2026-11 has it 0x2F0 (a global before it went), and its target index read garbage.
 constexpr char kTargetPattern[] = "53 56 8B F1 8B 48 04 33 DB 3B CB 75 06 5E 33 C0 5B 59 C3 8B 0D";
 constexpr size_t kTargetOffset = 45;
 constexpr size_t kTargetPointer = 0x2F4;
@@ -108,7 +112,7 @@ std::uintptr_t g_entities = 0;  // address of the entity pointer array
 unsigned g_entity_count = 0;
 std::uintptr_t g_party = 0;     // address of the first party member
 std::uintptr_t g_player = 0;    // address of the player's stats
-std::uintptr_t g_target_base = 0;  // the global 0x2F4 bytes before the one pointing to the target data
+std::uintptr_t g_target_pointer = 0; // the global pointing to the target data
 std::uintptr_t g_pet = 0;       // the game's copy of the pet's status packet
 std::uintptr_t g_missions = 0;  // the current missions
 std::uintptr_t g_job_level = 0; // the game's getters: a job's level, and its master level
@@ -164,7 +168,10 @@ void resolve()
         g_entity_count = g_entities != 0 ? 0x900 : 0;
     g_party = operand(game, kPartyPattern, kPartyOffset, L"the party");
     g_player = operand(game, kPlayerPattern, kPlayerOffset, L"the player");
-    g_target_base = operand(game, kTargetPattern, kTargetOffset, L"the target");
+    if (scan::find(game, kTargetPointerPattern) != 0)
+        g_target_pointer = operand(game, kTargetPointerPattern, kTargetPointerOffset, L"the target");
+    else if (const std::uintptr_t base = operand(game, kTargetPattern, kTargetOffset, L"the target"))
+        g_target_pointer = base + kTargetPointer;
     g_pet = operand(game, kPetPattern, kPetOffset, L"the pet");
     if (const std::uintptr_t nation = operand(game, kMissionsPattern, kMissionsOffset, L"the missions"))
         g_missions = nation - kMissionsNation;
@@ -176,7 +183,7 @@ void resolve()
         return address >= reinterpret_cast<std::uintptr_t>(game) ? address - reinterpret_cast<std::uintptr_t>(game) : 0;
     };
     log::write(L"Game data: entities at FFXiMain.dll+0x%X (%u), party +0x%X, player +0x%X, target +0x%X", at(g_entities),
-               g_entity_count, at(g_party), at(g_player), at(g_target_base));
+               g_entity_count, at(g_party), at(g_player), at(g_target_pointer));
 }
 
 // The record's fields past the first dozen (see Entity), `raw` its first kEntitySize bytes, `pointer` where it is
@@ -276,7 +283,31 @@ unsigned entity_index_by_id(std::uint32_t id)
     return 0;
 }
 
-unsigned entity_places(float* out, unsigned most, float within)
+int entity_index_by_name(const char* name)
+{
+    resolve();
+    const size_t length = name != nullptr ? std::strlen(name) : 0;
+    if (g_entities == 0 || g_entity_count == 0 || length == 0 || length >= entity_field::kNameLength)
+        return -1;
+    static std::uint32_t pointers[0x900];
+    const unsigned count = g_entity_count < 0x900 ? g_entity_count : 0x900;
+    if (!copy(pointers, g_entities, count * 4))
+        return -1;
+    const auto lower = [](unsigned char c) { return c >= 'A' && c <= 'Z' ? static_cast<unsigned char>(c + 32) : c; };
+    for (unsigned index = 0; index < count; ++index) {
+        char found[entity_field::kNameLength];
+        if (pointers[index] == 0 || !copy(found, pointers[index] + entity_field::kName, sizeof(found)))
+            continue;
+        size_t at = 0;
+        while (at < length && lower(static_cast<unsigned char>(found[at])) == lower(static_cast<unsigned char>(name[at])))
+            ++at;
+        if (at == length && found[at] == '\0')
+            return static_cast<int>(index);
+    }
+    return -1;
+}
+
+unsigned entity_places(float* out, unsigned most, float within, unsigned char* players)
 {
     resolve();
     if (g_entities == 0 || g_entity_count == 0 || most == 0)
@@ -291,11 +322,19 @@ unsigned entity_places(float* out, unsigned most, float within)
     for (unsigned index = 0; index < count && n < most; ++index) {
         if (pointers[index] == 0)
             continue;
-        unsigned char raw[kType + 1];
+        unsigned char raw[kRenderFlags + 4];
         float hitbox = 0.0f;
         if (!copy(raw, pointers[index], sizeof(raw)) || get<std::uint32_t>(raw, kTargetIndex) != index ||
             get<float>(raw, kDistance) > within2)
             continue;
+        // a character the game doesn't draw (0x200 clear or 0x4000 set: a hidden NPC, a mob whose body has faded) is left out:
+        // it cast a lamp shadow from nothing and took one of the few places for them, and a spell's light where it had
+        // stood stayed lit (character_effect)
+        const std::uint32_t render = get<std::uint32_t>(raw, kRenderFlags);
+        if (raw[kType] <= 1 && ((render & 0x200) == 0 || (render & 0x4000) != 0))
+            continue;
+        if (players)
+            players[n] = index >= 0x400 && index < 0x700; // the player characters' slots (their pets and trusts are above)
         float* at = out + n++ * 4;
         at[0] = get<float>(raw, kX), at[1] = get<float>(raw, kZ), at[2] = get<float>(raw, kY);
         if (raw[kType] > 1) { // a fixed model or a door: a home point, a waypoint, a streetlamp
@@ -689,7 +728,7 @@ bool target(Target& out)
     resolve();
     std::uint32_t address = 0;
     unsigned char raw[kTargetSize];
-    if (g_target_base == 0 || !copy(&address, g_target_base + kTargetPointer, sizeof(address)) ||
+    if (g_target_pointer == 0 || !copy(&address, g_target_pointer, sizeof(address)) ||
         !copy(raw, address, sizeof(raw)))
         return false;
     using namespace target_field;
@@ -717,7 +756,7 @@ bool target(Target& out)
 Addresses addresses()
 {
     resolve();
-    return {g_entities, g_entity_count, g_party, g_player, g_target_base != 0 ? g_target_base + kTargetPointer : 0};
+    return {g_entities, g_entity_count, g_party, g_player, g_target_pointer};
 }
 
 } // namespace vanacore::game

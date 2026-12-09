@@ -11,6 +11,7 @@
 #include <cstring>
 #include <deque>
 #include <mutex>
+#include <new>
 #include <string>
 #include <thread>
 #include <utility>
@@ -19,8 +20,11 @@
 #include "chat.hpp"
 #include "d3d8.hpp"
 #include "game.hpp"
+#include "plugins.hpp"
 #include "graphics.hpp"
 #include "log.hpp"
+
+#include "../gfx/vanacore_gfx.h"
 
 #pragma comment(lib, "windowscodecs.lib")
 #pragma comment(lib, "ole32.lib")
@@ -55,6 +59,53 @@ void report(std::string message)
     g_results.push_back(std::move(message));
 }
 
+// A row of a Direct3D 8 surface as 24-bit BGR; false for a format a back buffer or the scene's target doesn't have.
+bool row_to_bgr(DWORD format, const BYTE* row, UINT width, BYTE* out)
+{
+    for (UINT x = 0; x < width; ++x, out += 3) {
+        switch (format) {
+        case d3d8::kFormatX8R8G8B8:
+        case d3d8::kFormatA8R8G8B8:
+            std::memcpy(out, row + x * 4, 3); // B, G, R
+            break;
+        case d3d8::kFormatR5G6B5: {
+            const std::uint16_t v = reinterpret_cast<const std::uint16_t*>(row)[x];
+            out[0] = static_cast<BYTE>((v & 31) * 255 / 31);
+            out[1] = static_cast<BYTE>(((v >> 5) & 63) * 255 / 63);
+            out[2] = static_cast<BYTE>(((v >> 11) & 31) * 255 / 31);
+            break;
+        }
+        case d3d8::kFormatX1R5G5B5:
+        case d3d8::kFormatA1R5G5B5: {
+            const std::uint16_t v = reinterpret_cast<const std::uint16_t*>(row)[x];
+            out[0] = static_cast<BYTE>((v & 31) * 255 / 31);
+            out[1] = static_cast<BYTE>(((v >> 5) & 31) * 255 / 31);
+            out[2] = static_cast<BYTE>(((v >> 10) & 31) * 255 / 31);
+            break;
+        }
+        default:
+            return false;
+        }
+    }
+    return true;
+}
+
+// `frame` made width x height from a surface's rows, `pitch` bytes apart; false and why for a format that isn't read.
+bool fill(Frame& frame, DWORD format, UINT width, UINT height, const BYTE* bits, size_t pitch, std::string& error)
+{
+    frame.width = width;
+    frame.height = height;
+    frame.stride = (width * 3 + 3) & ~3u;
+    frame.pixels.assign(static_cast<size_t>(frame.stride) * height, 0);
+    for (UINT y = 0; y < height; ++y) {
+        if (!row_to_bgr(format, bits + y * pitch, width, frame.pixels.data() + static_cast<size_t>(y) * frame.stride)) {
+            error = "the picture's format (" + std::to_string(format) + ") isn't supported";
+            return false;
+        }
+    }
+    return true;
+}
+
 // Copies the back buffer into `frame`. Render targets can't be locked, so it goes through a system
 // memory surface of the same format.
 bool capture(void* device, Frame& frame, std::string& error)
@@ -86,47 +137,18 @@ bool capture(void* device, Frame& frame, std::string& error)
         error = "the frame couldn't be read";
         return false;
     }
-    frame.width = desc.width;
-    frame.height = desc.height;
-    frame.stride = (desc.width * 3 + 3) & ~3u;
-    frame.pixels.assign(static_cast<size_t>(frame.stride) * desc.height, 0);
-    bool supported = true;
-    for (UINT y = 0; y < desc.height && supported; ++y) {
-        const BYTE* row = static_cast<const BYTE*>(locked.bits) + static_cast<size_t>(y) * locked.pitch;
-        BYTE* out = frame.pixels.data() + static_cast<size_t>(y) * frame.stride;
-        for (UINT x = 0; x < desc.width; ++x, out += 3) {
-            switch (desc.format) {
-            case d3d8::kFormatX8R8G8B8:
-            case d3d8::kFormatA8R8G8B8:
-                std::memcpy(out, row + x * 4, 3); // B, G, R
-                break;
-            case d3d8::kFormatR5G6B5: {
-                const std::uint16_t v = reinterpret_cast<const std::uint16_t*>(row)[x];
-                out[0] = static_cast<BYTE>((v & 31) * 255 / 31);
-                out[1] = static_cast<BYTE>(((v >> 5) & 63) * 255 / 63);
-                out[2] = static_cast<BYTE>(((v >> 11) & 31) * 255 / 31);
-                break;
-            }
-            case d3d8::kFormatX1R5G5B5:
-            case d3d8::kFormatA1R5G5B5: {
-                const std::uint16_t v = reinterpret_cast<const std::uint16_t*>(row)[x];
-                out[0] = static_cast<BYTE>((v & 31) * 255 / 31);
-                out[1] = static_cast<BYTE>(((v >> 5) & 31) * 255 / 31);
-                out[2] = static_cast<BYTE>(((v >> 10) & 31) * 255 / 31);
-                break;
-            }
-            default:
-                supported = false;
-            }
-        }
+    bool supported = false;
+    try {
+        supported = fill(frame, desc.format, desc.width, desc.height, static_cast<const BYTE*>(locked.bits),
+                         static_cast<size_t>(locked.pitch), error);
+    } catch (const std::bad_alloc&) { // the copy goes back either way: it's another 16 MB at 2560x1600
+        call(copy, slot::SurfaceUnlockRect);
+        call<ULONG>(copy, slot::Release);
+        throw;
     }
     call(copy, slot::SurfaceUnlockRect);
     call<ULONG>(copy, slot::Release);
-    if (!supported) {
-        error = "the back buffer's format (" + std::to_string(desc.format) + ") isn't supported";
-        return false;
-    }
-    return true;
+    return supported;
 }
 
 // Writes `frame` to `path` as a PNG. Runs on its own thread.
@@ -298,17 +320,30 @@ void add_ui_layer(Frame& frame)
     }
 }
 
-void take(void* device, bool with_ui)
+// What a capture says when the picture's memory can't be had: a 2560x1600 frame is 12 MB in one piece, and the 32-bit
+// game can be short of a piece that size (a frame copy that wrote through no memory crashed the game, 2026-12-06)
+constexpr char kNoMemory[] = "not enough memory for a picture this size";
+
+// capture() and, `with_ui`, VanaCore's drawing laid over it; false and why when it couldn't be had, never an exception
+// out of the game's Present
+bool capture_frame(void* device, bool with_ui, Frame& frame, std::string& error)
 {
-    Frame frame;
-    std::string error;
-    if (!capture(device, frame, error)) {
-        log::write(L"Screenshot: %hs", error.c_str());
-        report("Screenshot failed: " + error);
-        return;
+    try {
+        if (!capture(device, frame, error))
+            return false;
+        if (with_ui)
+            add_ui_layer(frame);
+        return true;
+    } catch (const std::bad_alloc&) {
+        frame = Frame{};
+        error = kNoMemory;
+        return false;
     }
-    if (with_ui)
-        add_ui_layer(frame);
+}
+
+// `frame` written as a PNG under screenshots\ (and put on the clipboard), off the game's thread; the chat log says where
+void save(Frame frame)
+{
     std::wstring relative;
     const std::wstring path = shot_path(relative);
     // Encoding a PNG takes a while: off the game's thread.
@@ -334,6 +369,18 @@ void take(void* device, bool with_ui)
     }).detach();
 }
 
+void take(void* device, bool with_ui)
+{
+    Frame frame;
+    std::string error;
+    if (!capture_frame(device, with_ui, frame, error)) {
+        log::write(L"Screenshot: %hs", error.c_str());
+        report("Screenshot failed: " + error);
+        return;
+    }
+    save(std::move(frame));
+}
+
 // ---- settings --------------------------------------------------------------------------------
 
 bool read_overlays(const wchar_t* ini)
@@ -356,6 +403,9 @@ void install(const wchar_t* install_dir, const wchar_t* ini)
     g_copy_to_clipboard = read_clipboard(ini);
     log::write(L"Screenshots: Print Screen takes them (a key bind, /bind printscreen /screenshot); copied to the clipboard: %d",
                g_copy_to_clipboard ? 1 : 0);
+    // Ashita's Screenshot plugin answers /screenshot, which VanaCore's commands take first (addons.cpp)
+    plugins::notice("screenshot", "VanaCore takes /screenshot and Print Screen itself (screenshots\\ beside VanaCore.exe), "
+                                  "so this plugin's /screenshot doesn't run. You can unload Screenshot.");
 }
 
 void open_folder()
@@ -398,11 +448,47 @@ std::mutex g_captures_lock;
 std::vector<CodeCapture> g_captures;
 std::atomic<bool> g_capture_waiting{false};
 
-void run_captures(void* device, bool overlays)
+// Each caller its frame: the last one takes the frame's pixels, the others a copy (12 MB each at 2560x1600: one that can't be
+// had fails that caller). A caller running out of memory itself is logged, not let out into the game's Present.
+void deliver(const std::vector<Captured*>& callers, bool ok, Frame& frame, const std::string& error)
 {
-    if (!g_capture_waiting)
-        return;
+    for (size_t i = 0; i < callers.size(); ++i) {
+        bool each_ok = ok;
+        std::string each_error = error;
+        std::vector<unsigned char> pixels;
+        try {
+            if (i + 1 == callers.size())
+                pixels = std::move(frame.pixels);
+            else if (ok)
+                pixels = frame.pixels;
+        } catch (const std::bad_alloc&) {
+            each_ok = false;
+            each_error = kNoMemory;
+        }
+        try {
+            (*callers[i])(each_ok, each_ok ? frame.width : 0, each_ok ? frame.height : 0, each_ok ? frame.stride : 0,
+                          std::move(pixels), std::move(each_error));
+        } catch (const std::bad_alloc&) {
+            log::write(L"Screenshot: a caller ran out of memory with the picture");
+        }
+    }
+}
+
+void deliver(std::vector<CodeCapture>& due, bool ok, Frame& frame, const std::string& error)
+{
+    std::vector<Captured*> callers;
+    callers.reserve(due.size());
+    for (CodeCapture& each : due)
+        callers.push_back(&each.done);
+    deliver(callers, ok, frame, error);
+}
+
+// capture()'s requests with (or without) VanaCore's drawing, taken off the list
+std::vector<CodeCapture> due_captures(bool overlays)
+{
     std::vector<CodeCapture> due;
+    if (!g_capture_waiting)
+        return due;
     {
         const std::lock_guard lock(g_captures_lock);
         for (auto it = g_captures.begin(); it != g_captures.end();) {
@@ -415,38 +501,183 @@ void run_captures(void* device, bool overlays)
         }
         g_capture_waiting = !g_captures.empty();
     }
+    return due;
+}
+
+// The shots with VanaCore's drawing (Print Screen's, capture()'s overlays true), taken after it
+void run_captures(void* device)
+{
+    std::vector<CodeCapture> due = due_captures(true);
     if (due.empty())
         return;
     Frame frame;
     std::string error;
-    const bool ok = capture(device, frame, error);
-    if (ok && overlays)
-        add_ui_layer(frame);
-    for (CodeCapture& each : due)
-        each.done(ok, frame.width, frame.height, frame.stride, frame.pixels, error);
+    const bool ok = capture_frame(device, true, frame, error);
+    if (!ok)
+        log::write(L"Screenshot (asked by code): %hs", error.c_str());
+    deliver(due, ok, frame, error);
+}
+
+// The shots without VanaCore's drawing (Print Screen's with /screenshot hide or overlays=0, capture()'s overlays false): the
+// frame copied before VanaCore draws, held, then VanaCore's True Font text over the game's windows laid on it once that's
+// drawn (game_text_drawn), as it's the game's own interface in another font, not an overlay: the chat log's lines, the
+// menus', lists' and bars' text. VanaCore's layer holds that alone then: its label, the FPS counter and ImGui come after,
+// addons' and plugins' text is in the frame after the copy. Given out without it at after_overlay if that never came (the
+// interface hidden).
+struct Held {
+    bool active = false;
+    bool file = false; // a PNG (Print Screen's)
+    std::vector<CodeCapture> code;
+    Frame frame;
+    bool ok = false;
+    std::string error;
+};
+Held g_held;
+
+void hold(void* device)
+{
+    const bool file = g_pending == 0;
+    if (file)
+        g_pending = -1;
+    std::vector<CodeCapture> code = due_captures(false);
+    if (!file && code.empty())
+        return;
+    g_held = Held{};
+    g_held.active = true, g_held.file = file, g_held.code = std::move(code);
+    g_held.ok = capture_frame(device, false, g_held.frame, g_held.error);
+}
+
+void give_held(bool with_text)
+{
+    if (!g_held.active)
+        return;
+    Held held = std::move(g_held);
+    g_held = Held{};
+    if (held.ok && with_text) {
+        try {
+            add_ui_layer(held.frame);
+        } catch (const std::bad_alloc&) {
+            log::write(L"Screenshot: no memory for True Font's text over the picture: taken without it");
+        }
+    }
+    if (!held.ok) {
+        log::write(L"Screenshot: %hs", held.error.c_str());
+        if (held.file)
+            report("Screenshot failed: " + held.error);
+    } else if (held.file) {
+        if (held.code.empty()) {
+            save(std::move(held.frame));
+        } else {
+            try {
+                save(held.frame); // (a copy: the code's callers have the frame below)
+            } catch (const std::bad_alloc&) {
+                log::write(L"Screenshot: %hs", kNoMemory);
+                report(std::string("Screenshot failed: ") + kNoMemory);
+            }
+        }
+    }
+    if (!held.code.empty())
+        deliver(held.code, held.ok, held.frame, held.error);
+}
+
+// capture()'s requests for the scene without the game's interface (ui false). The renderer copies a frame's scene just before
+// the interface is drawn (vanacore_gfx_scene_shot): asked for at one Present, taken while the next frame is drawn, read at that
+// frame's Present. A screen with no 3D scene (the title's menus, a loading screen) never has one: given up after kSceneWait.
+std::vector<Captured> g_scene_captures; // under g_captures_lock
+std::atomic<bool> g_scene_waiting{false};
+ULONGLONG g_scene_asked = 0;           // when the renderer was asked (the game's thread); 0: not yet
+constexpr ULONGLONG kSceneWait = 3000; // milliseconds
+
+// The renderer's copy into `frame`, once there is one. True when the wait is over: `ok` and `error` then say how.
+bool take_scene(Frame& frame, bool& ok, std::string& error)
+{
+    ok = false;
+    if (!graphics::active()) {
+        error = "the scene without the game's interface needs renderer=d3d12 or d3d11";
+        return true;
+    }
+    const ULONGLONG now = GetTickCount64();
+    if (g_scene_asked == 0) {
+        vanacore_gfx_scene_shot_want(1);
+        g_scene_asked = now;
+        return false;
+    }
+    uint32_t width = 0, height = 0, format = 0;
+    if (!vanacore_gfx_scene_shot(&width, &height, &format, nullptr, 0)) {
+        if (now - g_scene_asked < kSceneWait)
+            return false;
+        vanacore_gfx_scene_shot_want(0);
+        g_scene_asked = 0;
+        error = "no 3D scene was drawn in 3 seconds (a screen that is all interface?): take it with ui true";
+        return true;
+    }
+    g_scene_asked = 0;
+    const size_t pitch = static_cast<size_t>(width) * 4; // (two bytes a pixel in a 16-bit mode: room for either)
+    std::vector<BYTE> rows(pitch * height, 0);
+    vanacore_gfx_scene_shot(&width, &height, &format, rows.data(), static_cast<uint32_t>(pitch));
+    ok = fill(frame, format, width, height, rows.data(), pitch, error);
+    return true;
+}
+
+void run_scene_captures()
+{
+    if (!g_scene_waiting)
+        return;
+    Frame frame;
+    std::string error;
+    bool ok = false;
+    try {
+        if (!take_scene(frame, ok, error))
+            return;
+    } catch (const std::bad_alloc&) {
+        frame = Frame{};
+        ok = false;
+        error = kNoMemory;
+    }
+    if (!ok)
+        log::write(L"Screenshot (scene, asked by code): %hs", error.c_str());
+    std::vector<Captured> due;
+    {
+        const std::lock_guard lock(g_captures_lock);
+        due.swap(g_scene_captures);
+        g_scene_waiting = false;
+    }
+    std::vector<Captured*> callers;
+    callers.reserve(due.size());
+    for (Captured& done : due)
+        callers.push_back(&done);
+    deliver(callers, ok, frame, error);
 }
 
 } // namespace
 
-void capture(bool overlays, Captured done)
+void capture(bool overlays, Captured done, bool ui)
 {
     const std::lock_guard lock(g_captures_lock);
-    g_captures.push_back({overlays, std::move(done)});
-    g_capture_waiting = true;
+    if (ui) {
+        g_captures.push_back({overlays, std::move(done)});
+        g_capture_waiting = true;
+    } else {
+        g_scene_captures.push_back(std::move(done));
+        g_scene_waiting = true;
+    }
 }
 
 void before_overlay(void* device)
 {
-    run_captures(device, false);
-    if (g_pending == 0) {
-        g_pending = -1;
-        take(device, false);
-    }
+    run_scene_captures();
+    hold(device);
+}
+
+void game_text_drawn()
+{
+    give_held(true);
 }
 
 void after_overlay(void* device)
 {
-    run_captures(device, true);
+    give_held(false); // (the interface hidden: no True Font text was drawn)
+    run_captures(device);
     if (g_pending == 1) {
         g_pending = -1;
         take(device, true);

@@ -8,7 +8,8 @@ namespace vanacore::input {
 // Reads [input] from `ini` and hooks the game's input handling to match:
 //   gamepad.disableenumeration=1  controllers aren't looked for at all (fixes the stutter of the
 //                                 game's periodic device search; no controller works while on)
-//   keyboard.windowskeyenabled=1  the Windows keys work normally instead of being swallowed (the default)
+//   keyboard.windowskeyenabled=1  the Windows keys work normally (the default); 0 keeps them from Windows while the
+//                                 game is in front, in any window mode (binds still get them)
 //   keyboard.hookthread=1         the game's low-level keyboard hook runs on a thread of its own (the default; 0 under
 //                                 Wine); 0 keeps it on the game's thread, as the game sets it
 //   mouse.unhook=1 (default)      the game can't move the mouse cursor (menus jumping it around)
@@ -18,7 +19,8 @@ void install(const wchar_t* ini);
 
 // true when a mouse button goes down on the game window's frame (its title bar, edges), false when
 // Windows is done moving or sizing it: meanwhile the game's DirectInput mouse reads nothing, and
-// what it buffered is dropped, so dragging the window doesn't turn the camera.
+// what it buffered is dropped, so dragging the window doesn't turn the camera. (pollogin.cpp holds it down too while it logs
+// in to PlayOnline: PlayOnline's DirectInput mouse reads nothing meanwhile.)
 void frame_press(bool down);
 
 // true when a modal window over the game (an addon's file dialog, a message box) disables the game's window, false when
@@ -102,5 +104,12 @@ bool apply_gamepad(const GamepadSettings& settings, std::string& why);
 void disable_gamepads(bool off);
 // true while no controller works (gamepad.disable, or gamepad.disableenumeration from the start)
 bool gamepads_disabled();
+
+// [input] keyboard.windowskeyenabled read again from the settings file (overlay's reload): live, no restart
+void reload(const wchar_t* ini);
+// ... as it is now, and set for this session (an Ashita plugin's IKeyboard::SetWindowsKeyEnabled): the file's value comes
+// back when it's read again with another
+bool windows_key_enabled();
+void set_windows_key_enabled(bool on);
 
 } // namespace vanacore::input

@@ -135,8 +135,14 @@ end
 local tasks = {}
 local frame_count = 0
 local SLEEP = {}
+-- Seconds of a frame that tasks carrying on from a plain yield may take, or nil: a plain yield waits for the next frame.
+-- Windower's compat sets it (vana.tasks.native_yield_soon): Windower runs an addon's coroutines on a thread of its
+-- own, where a plain yield goes straight back in the queue. FindAll yields once per bag per character, ~200 times a
+-- search, which one a frame made an 8-second wait.
+local yield_budget = nil
 
--- A task waiting to run (again): at `at` seconds, or at frame `frame`.
+-- A task waiting to run (again): at `at` seconds, or at frame `frame`. Windower's compat (coroutine.schedule) hands
+-- addons `co` and may swap in a coroutine of the addon's own before it starts.
 local function schedule(fn, args, seconds, frames)
     local task = {
         co = coroutine.create(function () return fn(unpack(args, 1, args.n)) end),
@@ -162,6 +168,9 @@ local function after_resume(task, ok, ...)
     if marker == SLEEP then
         task.at = seconds and (vana.time.clock() + seconds) or nil
         task.frame = frames and (frame_count + frames) or nil
+        task.soon = nil
+    elseif yield_budget ~= nil then
+        task.at, task.frame, task.soon = nil, frame_count, true -- a plain yield: again this frame, while there's time
     else
         task.at, task.frame = nil, frame_count + 1 -- a plain yield: next frame
     end
@@ -243,23 +252,43 @@ function coroutine.sleepf(frames)
     coroutine.yield(SLEEP, nil, tonumber(frames) or 0)
 end
 
-local function run_tasks()
-    if #tasks == 0 then
-        return
-    end
+-- One pass over the queue: the tasks due run (after the first pass, only those carrying on from a plain yield). Returns
+-- true if one of them yielded plainly again.
+local function run_due(first)
     local now = vana.time.clock()
     local due = tasks
+    local again = false
     tasks = {}
     for _, task in ipairs(due) do
         if task.cancelled then
             task.queued = false
-        elseif (task.at ~= nil and now < task.at) or (task.frame ~= nil and frame_count < task.frame) then
+        elseif (task.at ~= nil and now < task.at) or (task.frame ~= nil and frame_count < task.frame)
+            or (not first and not task.soon) then
             tasks[#tasks + 1] = task
         else
             task.queued = false
             after_resume(task, coroutine.resume(task.co))
+            again = again or (task.queued and task.soon == true)
         end
     end
+    return again
+end
+
+local function run_tasks()
+    if #tasks == 0 then
+        return
+    end
+    local start = vana.time.clock()
+    local again = run_due(true)
+    while again and vana.time.clock() - start < yield_budget do
+        again = run_due(false)
+    end
+end
+
+-- For the Windower compat only (it takes it away): a plain coroutine.yield() carries on in the same frame while the
+-- frame's tasks have taken under `seconds`.
+function vana.tasks.native_yield_soon(seconds)
+    yield_budget = tonumber(seconds)
 end
 
 -- Functions that run first in every frame (lua/net.lua's: what the network threads finished). They must not raise.
@@ -353,7 +382,9 @@ if vana.gameui ~= nil then
     local native_on, native_off = gameui.native_on, gameui.native_off
     gameui.native_on, gameui.native_off = nil, nil
     local triggers = {} -- id -> fn
-    local EVENTS = { up = 1, down = 2, right = 3, left = 4, select = 5, cancel = 6, menu = 0x1C }
+    -- the game's numbers: its keys give 2 for up, 1 for down, 3 for left and 4 for right (FFXiMain's 0x101A9F80), and a
+    -- window's row goes to its link at +0x17, +0x18, +0x19 or +0x1A for 2, 1, 3, 4 (0x1011AE20)
+    local EVENTS = { up = 2, down = 1, left = 3, right = 4, select = 5, cancel = 6, menu = 0x1C }
     local EVENT_NAMES = {}
     for name, code in pairs(EVENTS) do
         EVENT_NAMES[code] = name

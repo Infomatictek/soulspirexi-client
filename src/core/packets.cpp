@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cstdio>
 #include <cstring>
 #include <deque>
 #include <iterator>
@@ -15,7 +16,9 @@
 #include "addon_trace.hpp"
 #include "addons.hpp"
 #include "damagetext.hpp"
+#include "decorations.hpp"
 #include "equipstats.hpp"
+#include "freezewatch.hpp"
 #include "game.hpp"
 #include "imports.hpp"
 #include "log.hpp"
@@ -69,6 +72,7 @@ struct Waiting {
     std::uint16_t id;
     std::vector<std::uint8_t> data;
     std::vector<std::string> from; // the Ashita plugins and addons that added it, and the packets it came from (see inject())
+    std::string sender;            // the addon or plugin that added it, for [logging] packets.addons (packets_log.h)
 };
 
 // Packets waiting to go, each way, past which something is adding them without end (a plugin and its own packets
@@ -127,6 +131,8 @@ void forget_counters(std::uint16_t counter)
     g_counter_next = 1;
 }
 
+#include "packets_log.h"
+
 FILETIME ini_time()
 {
     WIN32_FILE_ATTRIBUTE_DATA data{};
@@ -136,6 +142,7 @@ FILETIME ini_time()
 
 void read_settings(bool first)
 {
+    read_addon_log_setting();
     const bool keep = GetPrivateProfileIntW(L"client", L"packets.keepactions", 1, g_ini.c_str()) != 0;
     if (!first && keep == g_keep_actions.load())
         return;
@@ -219,6 +226,11 @@ struct Last {
 std::mutex g_last_lock;
 Last g_last[2][0x200]; // [0] sent, [1] received
 double g_last_at = 0;
+// The job data packet (0x044) comes as a pair, the main job's then the sub job's (its byte 5): the last of its id is
+// the sub job's, so each job's is kept apart too ([0] the main job's, [1] the sub job's), or the main job's blue magic
+// was lost until the server sent it again on a spell change (get_mjob_data's spells empty, reported 2026-12-06)
+constexpr std::uint16_t kJobData = 0x044;
+Last g_job_data[2];
 // When the server's last zone-out packet (0x00B) came (GetTickCount64), 0 once the character is back (see zoning())
 std::atomic<ULONGLONG> g_zone_out_at{0};
 // When the last buffer from the server came (GetTickCount64), 0 before the first (see server_silence())
@@ -240,6 +252,9 @@ constexpr ULONGLONG kZoneInPatience = 60000;
 // rubymatrix/xi-on-anything, host64.c moghouse_tap). The next zone-in, leaving it, clears it.
 constexpr size_t kMogHouse = 0x80;
 std::atomic<bool> g_in_mog_house{false};
+// ... and which room it is (its MyroomMapNo: 0x120 the Windurst rental one), whose model DAT is file 100 + it
+constexpr size_t kMogHouseRoom = 0xAA;
+std::atomic<unsigned> g_mog_house_room{0};
 // A home point's teleport: the destination picked (the home point event's reply 0x05B with option 2), from then until the
 // zone-out (0x00B), when its effect - the bright pillars round the character - plays; 0 none (warping())
 std::atomic<ULONGLONG> g_warp_at{0};
@@ -249,6 +264,7 @@ void zone_in(const std::uint8_t* packet, size_t length)
 {
     if (length > kMogHouse)
         g_in_mog_house = packet[kMogHouse] == 1; // 1 in it, 2 elsewhere: not merely nonzero
+    g_mog_house_room = length >= kMogHouseRoom + 2 ? word(packet + kMogHouseRoom) : 0;
     if (length < 0x34)
         return;
     const std::uint16_t zone = word(packet + 0x30); // ZoneNo (32 bits; zone ids fit in 16)
@@ -259,31 +275,50 @@ void zone_in(const std::uint8_t* packet, size_t length)
     g_zone_in = {zone, listed, listed != zone ? GetTickCount64() : 0};
 }
 
-void remember(bool incoming, const std::uint8_t* packet, size_t length)
+// The last packet of its id, for packets::last (Windower's last_incoming/last_outgoing)
+void keep_last(bool incoming, const std::uint8_t* packet, size_t length)
 {
     if (length < 4 || length > kMaxPacket)
         return;
-    if (incoming && (word(packet) & 0x1FF) == 0x00B)
-        g_zone_out_at = GetTickCount64(), g_warp_at = 0;
-    // (the option's low 16 bits: its high ones are the destination; a home point's menu is event 8700 to 8703 - 8701 in
-    // Lower Jeuno - so another NPC's option 2 isn't taken for one)
-    if (!incoming && (word(packet) & 0x1FF) == 0x05B && length >= 0x14 && word(packet + 0x08) == 2 &&
-        (word(packet + 0x12) & 0xFFFC) == 0x21FC)
-        g_warp_at = GetTickCount64();
-    if (incoming && (word(packet) & 0x1FF) == 0x00A)
-        zone_in(packet, length);
-    if (incoming && (word(packet) & 0x1FF) == 0x0C9)
-        equipstats::inspected(packet, length); // (a /check's gear, for the stats under the Check window)
-    mcp::on_packet(incoming, packet, length); // the MCP server's packets tool
-    game::on_packet(incoming, packet, length); // linkshells and merits, which the game keeps no readable copy of
-    maxhp::on_packet(incoming, packet, length); // the server's answers to an addon's or plugin's max HP request
-    zoneload::on_packet(incoming, packet, length); // a zone change's timeline (logs\zoneload-*.log)
     const std::lock_guard lock(g_last_lock);
     Last& last = g_last[incoming][word(packet) & 0x1FF];
     std::memcpy(last.data, packet, length);
     last.length = static_cast<std::uint16_t>(length);
     g_last_at = std::max(static_cast<double>(GetTickCount64()) / 1000.0, g_last_at + 0.000001);
     last.at = g_last_at;
+    if (incoming && (word(packet) & 0x1FF) == kJobData && length > 5)
+        g_job_data[packet[5] != 0 ? 1 : 0] = last;
+}
+
+void remember(bool incoming, const std::uint8_t* packet, size_t length)
+{
+    if (length < 4 || length > kMaxPacket)
+        return;
+    // The zone-out's byte 4 is its type (GP_GAME_LOGOUT_STATE): 2 a zone change (the new zone's server follows it), 3 into
+    // the Mog House (retail sends it; LandSandBoat sends 2 for that too), 1 the character leaving play (the title screen,
+    // /shutdown). Only a zone change is a gap to wait through; a logout is a logout at once, so the login status doesn't
+    // read "between zones" for two minutes at the title screen.
+    if (incoming && (word(packet) & 0x1FF) == 0x00B) {
+        const bool zone_change = length <= 4 || packet[4] == 2 || packet[4] == 3;
+        g_zone_out_at = zone_change ? GetTickCount64() : 0;
+        g_warp_at = 0;
+    }
+    // (the option's low 16 bits: its high ones are the destination; a home point's menu is event 8700 to 8703 - 8701 in
+    // Lower Jeuno - so another NPC's option 2 isn't taken for one)
+    if (!incoming && (word(packet) & 0x1FF) == 0x05B && length >= 0x14 && word(packet + 0x08) == 2 &&
+        (word(packet + 0x12) & 0xFFFC) == 0x21FC)
+        g_warp_at = GetTickCount64();
+    if (incoming && (word(packet) & 0x1FF) == 0x00A) {
+        zone_in(packet, length);
+        freezewatch::zone_in();
+    }
+    if (incoming && (word(packet) & 0x1FF) == 0x0C9)
+        equipstats::inspected(packet, length); // (a /check's gear, for the stats under the Check window)
+    mcp::on_packet(incoming, packet, length); // the MCP server's packets tool
+    game::on_packet(incoming, packet, length); // linkshells and merits, which the game keeps no readable copy of
+    maxhp::on_packet(incoming, packet, length); // the server's answers to an addon's or plugin's max HP request
+    zoneload::on_packet(incoming, packet, length); // a zone change's timeline (logs\zoneload-*.log)
+    keep_last(incoming, packet, length);
 }
 
 // Every packet in a buffer (its header first) as it goes by untouched
@@ -334,7 +369,11 @@ size_t process(bool incoming, const std::uint8_t* buffer, size_t size, std::uint
     const std::uint32_t chunk_size = static_cast<std::uint32_t>(size - kHeader);
     std::memcpy(out, original.data(), kHeader);
     size_t written = kHeader;
-    std::uint16_t sequence = word(original.data()); // for added packets when the buffer has none
+    // An added packet's sequence. Sent: the buffer's own (the first word of its header), as Windower's Hook.dll gives the
+    // packets it adds (0x1006D7D0), and not the last packet's: the last one in a buffer isn't always a new one, and the
+    // server leaves out a packet whose number it has had (an addon's packet from a typed command, with nothing of the
+    // game's beside it, was then lost). Received: the last packet's, or the buffer's when it has none.
+    std::uint16_t sequence = word(original.data());
     std::uint8_t modified[kPluginPacket];
     std::uint8_t received[kPluginPacket]; // a received packet's own copy, the plugins' `data`
 
@@ -355,7 +394,8 @@ size_t process(bool incoming, const std::uint8_t* buffer, size_t size, std::uint
             keep(packet, size - at);
             break;
         }
-        sequence = word(packet + 2);
+        if (incoming)
+            sequence = word(packet + 2);
         // the /checkparam lines the Equipment window's stats asked for (equipstats.cpp): kept from the game and the addons
         if (incoming && equipstats::swallow(packet, length)) {
             at += length;
@@ -397,6 +437,10 @@ size_t process(bool incoming, const std::uint8_t* buffer, size_t size, std::uint
             else
                 log::write(L"Packets: no room for a %ls packet 0x%03X; dropped", incoming ? L"received" : L"sent",
                            head & 0x1FF);
+        } else if (incoming) {
+            // Still the server's last of its id: an addon that blocks a packet may read it back with last_incoming
+            // (PorterPacker blocks the Porter Moogle's 0x034, then reads it on each 0x05C to answer the event)
+            keep_last(incoming, packet, length);
         }
         at += length;
     }
@@ -445,10 +489,12 @@ size_t process(bool incoming, const std::uint8_t* buffer, size_t size, std::uint
         if (!blocked && !keep(modified, length)) {
             // No room in this buffer: it goes in the next. (Already seen by the plugins: they see it again then, but
             // not the one that added it.)
+            addon_log(next.sender, incoming, modified, length, "no room in this buffer: held for the next");
             const std::lock_guard lock(g_waiting_lock);
-            g_waiting[incoming].push_front({next.id, std::vector<std::uint8_t>(modified, modified + length), next.from});
+            g_waiting[incoming].push_front({next.id, std::vector<std::uint8_t>(modified, modified + length), next.from, next.sender});
             break;
         }
+        addon_log(next.sender, incoming, modified, length, blocked ? "blocked by an addon or plugin" : nullptr);
         if (!blocked)
             remember(incoming, modified, length);
     }
@@ -481,6 +527,7 @@ int __cdecl decrypt(std::uint8_t* out, std::uint32_t capacity, void* key, void* 
     packetwatch::on_received(out, static_cast<size_t>(result)); // the buffer as the server sent it, before anything of ours
     craftlog::on_received(out, static_cast<size_t>(result));    // [Craft:] crystals, clusters and synthesis in vanacore.log
     trusts::on_received(out, static_cast<size_t>(result));
+    decorations::on_received(out, static_cast<size_t>(result));
     // (other players left out before the plugins see them: they never hear of them, as the game doesn't)
     const size_t kept = others::on_received(out, static_cast<size_t>(result), capacity - static_cast<std::uint32_t>(result));
     const size_t length = process(true, out, kept, out, capacity);
@@ -528,8 +575,14 @@ void install()
 
 } // namespace
 
-void configure(const wchar_t* ini)
+void configure(const wchar_t* ini, const wchar_t* install_dir)
 {
+    if (install_dir != nullptr && install_dir[0] != L'\0') {
+        g_logs = install_dir;
+        if (g_logs.back() != L'\\')
+            g_logs += L'\\';
+        g_logs += L"logs\\";
+    }
     g_ini = ini != nullptr ? ini : L"";
     if (g_ini.empty())
         return;
@@ -561,7 +614,8 @@ std::uint32_t buffer_number(bool incoming)
     return g_buffer_number[incoming].load(std::memory_order_relaxed);
 }
 
-void inject(bool incoming, std::uint16_t id, std::uint32_t size, const std::uint8_t* data, std::string_view from)
+void inject(bool incoming, std::uint16_t id, std::uint32_t size, const std::uint8_t* data, std::string_view from,
+            std::string_view sender)
 {
     if (data == nullptr || size < 4 || size > kMaxPacket)
         return;
@@ -584,9 +638,15 @@ void inject(bool incoming, std::uint16_t id, std::uint32_t size, const std::uint
             log::write(L"Packets: %hs keeps adding %ls packets (%zu waiting, last 0x%03X); the rest are dropped",
                        from.empty() ? "something" : std::string(from).c_str(), incoming ? L"received" : L"sent", waiting.size(), id);
         }
+        addon_log(sender_name(sender), incoming, data, size, "dropped: too many packets waiting");
         return;
     }
-    waiting.push_back({id, std::vector<std::uint8_t>(data, data + size), std::move(chain)});
+    waiting.push_back({id, std::vector<std::uint8_t>(data, data + size), std::move(chain), sender_name(sender)});
+}
+
+void log_queued(std::string_view sender, const std::uint8_t* packet, std::uint32_t size)
+{
+    addon_log(sender_name(sender), false, packet, size, "in the game's own queue: the game sends it, its sequence written then");
 }
 
 bool ready()
@@ -633,6 +693,11 @@ bool in_mog_house()
     return g_in_mog_house;
 }
 
+unsigned mog_house_room()
+{
+    return g_in_mog_house ? g_mog_house_room.load() : 0;
+}
+
 ULONGLONG server_silence()
 {
     const ULONGLONG at = g_incoming_at.load();
@@ -649,6 +714,15 @@ std::string last(bool incoming, std::uint16_t id, double* at)
 {
     const std::lock_guard lock(g_last_lock);
     const Last& last = g_last[incoming][id & 0x1FF];
+    if (at != nullptr)
+        *at = last.at;
+    return std::string(reinterpret_cast<const char*>(last.data), last.length);
+}
+
+std::string last_job_data(bool sub, double* at)
+{
+    const std::lock_guard lock(g_last_lock);
+    const Last& last = g_job_data[sub ? 1 : 0];
     if (at != nullptr)
         *at = last.at;
     return std::string(reinterpret_cast<const char*>(last.data), last.length);

@@ -15,6 +15,7 @@
 #include "asm_text.hpp"
 #include "buttonspace.hpp"
 #include "chat.hpp"
+#include "compat/ashita/xiuiplus.hpp"
 #include "equipstats.hpp"
 #include "imports.hpp"
 #include "itemlist.hpp"
@@ -25,6 +26,7 @@
 #include "partyrows.hpp"
 #include "scan.hpp"
 #include "statuswindow.hpp"
+#include "../gfx/vanacore_gfx.h"
 
 namespace vanacore::hudwin {
 namespace {
@@ -207,7 +209,6 @@ constexpr std::ptrdiff_t kLinkButton = 0x14, kLinkDrawn = 0x18;
 using ButtonPlace = void(__thiscall*)(void* window, short* rect, int button, int pressed, int nudge);
 constexpr char kLogOpened[] = "83 EC 08 53 56 57 8B F1 E8 ?? ?? ?? ?? 66 8B 46 58 33 DB C6 46 60 01 89 5E 64 89 5E 20";
 constexpr std::ptrdiff_t kLogRows = 0x58, kLogRowsShown = 0x1C, kLogHeight = 0x5C;
-constexpr int kLogRowUnits = 16;
 constexpr std::ptrdiff_t kWinOwner = 0xC, kOwnerWindow = 8;
 constexpr std::ptrdiff_t kTitleRect = 0x14, kTitleText = 0x9C, kTitleTextAgain = 0xFC, kTitleRoom = 0x104;
 using WindowRect = void(__thiscall*)(void* window, short* rect);
@@ -239,6 +240,7 @@ struct Window {
     double x = 0, y = 0;
     double width = 0; // a percent of the interface's width, 0 the game's
     double height = 0; // a percent of the interface's height, 0 the game's
+    double scale = 1;  // <id>.scale: drawn this many times its size, about its anchor point (hudwin_scale.h)
     bool frame = true; // <id>.background (kFrame; kFollow without kFrame: mainmenu.background)
     bool frame_logged = false;
     bool solid = false; // <id>.solid: without its frame, its buttons drawn solid (kFrame; kFollow without kFrame: mainmenu.solid)
@@ -538,10 +540,39 @@ void corner(const Window& w, double px, double py, int width, int height, int& l
 Window* window_named(const char* id);
 char* open_window(const char* name);
 
+bool wanted_at(const Window& w, bool move, int width, int height, int& left, int& top);
+
+// The windows XIUI+ takes for its HUD's, not its menus: its "Keep menus above chat" never lifts them (above_plugin_chat).
+// And Menu Content's box, a space for many windows, which XIUI+ lifts each on its own
+constexpr const char* kNotLifted[] = {"party", "alliance1", "alliance2", "hpgauge", "helptitle", "helpbar", "netwin",
+                                      "fulllog", "menucontent"};
+
+// Window `w` at `left`, `top`, `width` x `height`, put where the XIUI+ plugin's "Keep menus above chat" would lift it:
+// above its chat (xiuiplus::chat_lift). It does every frame from wherever the window is, so one put here over its chat went
+// there and back each frame, a frame at VanaCore's place when it opened (the Action Menu moved, reported 2026-12-08).
+// Where XIUI+ would lift it, it's left there
+void above_plugin_chat(const Window& w, int width, int height, int left, int& top)
+{
+    for (const char* id : kNotLifted)
+        if (std::strcmp(w.id, id) == 0)
+            return;
+    const unsigned right = at<std::uint16_t>(g_manager, kAreaLeft + 4), bottom = at<std::uint16_t>(g_manager, kAreaLeft + 6);
+    top -= xiuiplus::chat_lift(right, bottom, left, top, left + width, top + height);
+}
+
 // Where window `w` goes, `width` x `height`: its top-left corner, by its X and Y while move is on, else where the main
 // menu is for one that follows it (while the main menu is moved), else on the chat at its left for one pinned there
-// (chat.<id>), else the game's place; false if the area is empty
+// (chat.<id>), else the game's place, lifted over the XIUI+ plugin's chat as it would (above_plugin_chat); false if the
+// area is empty
 bool wanted(const Window& w, bool move, int width, int height, int& left, int& top)
+{
+    if (!wanted_at(w, move, width, height, left, top))
+        return false;
+    above_plugin_chat(w, width, height, left, top);
+    return true;
+}
+
+bool wanted_at(const Window& w, bool move, int width, int height, int& left, int& top)
 {
     int area_left = 0, area_top = 0, area_w = 0, area_h = 0;
     if (!area(area_left, area_top, area_w, area_h))
@@ -665,14 +696,17 @@ char* log_handler(const Window& w, char* window)
 }
 
 // The chat log resized to `height`: its rows and height as its open works them out for that height, a row more or fewer
-// for each 16 units (a part row left out), from what the game made it with (w.game_rows, w.game_h)
+// for each row's units (a part row left out), from what the game made it with (w.game_rows, w.game_h). A row is 16 units,
+// or chat.lineheight's (the open's rows are by it then too): by 16, 20 px rows came 4 short of the window, a gap over the
+// first line (seen 2026-11-26: made 1136 tall with 56 rows, resized to 876 it kept 39, where 43 fit)
 void log_resized(const Window& w, char* window, int height)
 {
     char* handler = log_handler(w, window);
     if (handler == nullptr || w.game_rows <= 0)
         return;
     const int grown = height - w.game_h;
-    const int rows = std::max(1, w.game_rows + (grown >= 0 ? grown / kLogRowUnits : -((-grown + kLogRowUnits - 1) / kLogRowUnits)));
+    const int unit = std::max(1, chat::line_height()); // the game's 16, or chat.lineheight's (its rows then are too)
+    const int rows = std::max(1, w.game_rows + (grown >= 0 ? grown / unit : -((-grown + unit - 1) / unit)));
     at<int>(handler, kLogRows) = rows;
     at<int>(handler, kLogRowsShown) = rows;
     at<int>(handler, kLogHeight) = height;
@@ -1215,6 +1249,10 @@ void __fastcall button_rect_set_hook(char* handle, void* edx, short* rect)
 #include "hudwin_comment.h" // commentwin.keep: the bazaar message kept up over an item
 #include "hudwin_hide.h"    // hide.windows: any window by its layout's name
 
+namespace {
+void scale_reload(const wchar_t* ini); // (hudwin_scale.h: <id>.scale)
+} // namespace
+
 void reload(const wchar_t* ini)
 {
     hidden_read(ini);
@@ -1257,6 +1295,7 @@ void reload(const wchar_t* ini)
     g_hide_gil = GetPrivateProfileIntW(L"client", L"menucontent.hidegil", 0, ini) != 0;
     g_hide_titles = GetPrivateProfileIntW(L"client", L"titles.hide", 0, ini) != 0;
     g_keep_comment = GetPrivateProfileIntW(L"client", L"commentwin.keep", 0, ini) != 0;
+    scale_reload(ini);
 }
 
 void install(const wchar_t* ini)
@@ -1549,6 +1588,8 @@ void locate(const void* window, int& x, int& y)
 }
 
 #include "hudwin_up.h" // up: the HUD Manager's Open only
+
+#include "hudwin_scale.h" // <id>.scale: a window drawn bigger or smaller, the mouse's tests of it mapped back
 
 #include "hudwin_outline.h" // outline: a table window's box, Shift + drag moving it
 

@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstdint>
 #include <string>
 
 namespace vanacore {
@@ -22,12 +23,31 @@ struct Settings {
     std::wstring retail_region; // [client] retail.region= jp, us or eu; default: the first install the registry has
     std::wstring retail_args;   // [client] retail.args=   pol.exe's arguments; default /game eAZcFcB (FFXI's quick start button)
     std::wstring retail_pol; // [client] retail.pol= PlayOnline's folder in place of the registry's; empty: the registry's
+    bool retail_large_memory = true; // [client] retail.largememory= 0: pol.exe's large address aware flag cleared (2 GB);
+                                     //                   default 1: set before it starts (4 GB), large_memory.hpp
+    std::wstring pol;        // [client] pol=   PlayOnline's folder (VanaCore.Core loads it; --diagnose looks at it), absolute
+    std::wstring ffxi;       // [client] ffxi=  FINAL FANTASY XI's, the same; empty: the registry's install
     std::wstring server;     // [server] server=     default: play.soulspirexi.com
     std::wstring user;       // [server] user=       the login's (--user); interactive prompt if omitted
     std::wstring password;   // always empty from INI (plaintext [server] password= is refused for security)
     bool plaintext_password_in_ini = false; // true when [server] password= was present in INI
-    std::wstring login_version; // [server] loginversion= the version VanaCore's login reports (2.0.1);
-                                //                        default: its own, 2.1.2
+    std::wstring login_version; // [server] loginversion= the version VanaCore's login reports (3.0.0);
+                                //                        default: its own, 3.0.0
+    std::uint16_t auth_port = 0; // [server] authport=   the login server's port (xiloader's --authport); 0: 54231
+    std::uint16_t data_port = 0; // [server] dataport=   the lobby's data port; 0: 54230
+    std::uint16_t view_port = 0; // [server] viewport=   the lobby's view port; 0: 54001
+    std::uint16_t profile_port = 0; // [server] profileport= the server's PlayOnline profile server's port (2.2 and
+                                    //                     up); 0: 51220
+    bool key_check = false;      // [server] keycheck=1  the login server is held to the key on record
+                                 //                      (login\servers.ini); 0: the record only follows the server's key
+    std::wstring fingerprint;    // [server] fingerprint= the key the login server must present (SHA256:...), whatever
+                                 //                      keycheck says; default: none
+    bool hairpin = false;        // [server] hairpin=1   xiloader's hairpin fix: the map server's packets go to the login
+                                 //                      server's address (a server on this network naming its public one)
+    // From --json only (xiloader's settings file)
+    std::wstring otp;            // "otp": the one-time password
+    std::wstring language;       // "language": JP, US or EU (0, 1 or 2), as --lang
+    bool trust = false;          // "trust_this_computer": a one-time password asks for a trust token without asking
 };
 
 // `ini`'s settings (vanacore.ini, or --ini's). The bootloader path comes back absolute and normalised, or empty.

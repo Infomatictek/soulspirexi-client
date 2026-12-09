@@ -17,8 +17,10 @@
 #include "castbar.hpp"
 #include "hudwin.hpp"
 #include "tpbar.hpp"
+#include "mousewalk.hpp"
 #include "noblink.hpp"
 #include "fishing.hpp"
+#include "folders.hpp"
 #include "autologin.hpp"
 #include "macrobar.hpp"
 #include "menuhover.hpp"
@@ -57,6 +59,7 @@
 #include "mousediag.hpp"
 #include "loader.hpp"
 #include "log.hpp"
+#include "logclean.hpp"
 #include "mcp.hpp"
 #include "helpbar.hpp"
 #include "targetwin.hpp"
@@ -111,6 +114,7 @@ void install_diagnostics()
     vanacore::stats::install(g_boot.install_dir);
     vanacore::hwmon::install(g_boot.install_dir);
     vanacore::zoneload::install(g_boot.settings_ini, g_boot.install_dir); // after pivot's: its CreateFile hooks call pivot's
+    vanacore::logclean::install(g_boot.settings_ini, g_boot.install_dir); // [logging] keep.days: the old logs deleted
 }
 
 } // namespace
@@ -203,7 +207,7 @@ extern "C" DWORD WINAPI VanaCoreInstall(LPVOID param)
     vanacore::window::dpi_aware(g_boot.settings_ini); // before the game makes any window
     vanacore::window::hook_metrics();
     vanacore::frametime::install(g_boot.settings_ini); // [logging] frametimes
-    vanacore::session::install(g_boot.attached != 0);
+    vanacore::session::install(g_boot.attached != 0, g_boot.retail != 0);
 
     if (g_boot.settings_ini[0] != L'\0') {
         vanacore::client::install(g_boot.settings_ini, g_boot.retail != 0); // [client] retail, --retail: before anything that serves what a server's setup stands in for
@@ -229,10 +233,11 @@ extern "C" DWORD WINAPI VanaCoreInstall(LPVOID param)
         vanacore::profilewin::install(g_boot.settings_ini); // [client] profile.*: the Profile panel's title bars and layout
         vanacore::alliancelist::install(g_boot.settings_ini); // [client] alliance.macrobar: the alliance lists stay with the macro bar
         vanacore::tpbar::install(g_boot.settings_ini); // [client] party.tpbar: a TP bar for members with no spells (and partylist)
+        vanacore::mousewalk::install(g_boot.settings_ini); // [input] mouse.noleftwalk: a left drag doesn't walk
         vanacore::noblink::install(g_boot.settings_ini); // [client] blink.disable: your character doesn't blink on a gear change
         vanacore::fishing::install(g_boot.settings_ini); // [input] fishing.dpad: the D-pad fights a hooked fish
         vanacore::sound::install(g_boot.settings_ini); // [client] sound.follow: the game's sound moves with Windows' default output
-        vanacore::soundslots::install(); // 100 sound slots, [ffxi] sound.max_sounds live; failed sounds' -1
+        vanacore::soundslots::install(g_boot.settings_ini); // the sound slots, sound.max_sounds live; failed sounds' -1
         vanacore::autologin::install(g_boot.settings_ini); // [client] autologin: the title screen goes by on its own
         vanacore::helpbar::install(g_boot.settings_ini); // [client] helpbar.*: the help bar's frame, title, text, caption
         vanacore::targetwin::install(g_boot.settings_ini); // [client] target.move: the Target window at the top middle
@@ -259,8 +264,8 @@ extern "C" DWORD WINAPI VanaCoreInstall(LPVOID param)
     vanacore::layout::install(g_boot.install_dir); // where their windows were moved to (config\layout.json)
     vanacore::graphics::install(g_boot.settings_ini, g_boot.install_dir); // before overlay: Direct3DCreate8
     vanacore::overlay::install(g_boot.settings_ini, name, L"SoulspireXI Client (based on " + name + L")",
-                               std::wstring(g_boot.install_dir) + L"\\addons\\vanacore\\vana\\logo.png",
-                               std::wstring(g_boot.install_dir) + L"\\VanaCore.exe");
+                               std::wstring(g_boot.install_dir) + L"\\addons\\vanacore\\vana\\logo.png");
+    vanacore::folders::install(g_boot.install_dir); // where addons and plugins go: addons\ashita, addons\windower, plugins\...
     vanacore::addons::install(g_boot.install_dir, g_boot.settings_ini);
     vanacore::plugins::install(g_boot.install_dir, g_boot.settings_ini);
     vanacore::shutdown::install(); // ExitProcess: addons and plugins unloaded first
@@ -270,7 +275,7 @@ extern "C" DWORD WINAPI VanaCoreInstall(LPVOID param)
     vanacore::framepacing::install(g_boot.settings_ini); // [client] framepacing: 60 FPS timing kept to the clock
     vanacore::packetflow::install(g_boot.settings_ini); // [client] packetflow: the game sends sooner once the server answers
     vanacore::packetwatch::install(g_boot.settings_ini); // [client] packets.watch: the server's packets logged as they come
-    vanacore::packets::configure(g_boot.settings_ini); // [client] packets.keepactions: an action an addon blocked still plays
+    vanacore::packets::configure(g_boot.settings_ini, g_boot.install_dir); // [client] packets.keepactions: an action an addon blocked still plays
     vanacore::soulspire::install(g_boot.install_dir, g_boot.settings_ini); // [soulspire] enabled: VanaCore-native Soulspire engine
     vanacore::mcp::install(g_boot.install_dir, g_boot.settings_ini); // [mcp] enabled: the MCP server
     vanacore::discord::install(g_boot.settings_ini); // [discord] enabled: the character and zone on Discord

@@ -11,23 +11,32 @@
 #include <climits>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
-#include <cwchar>
 #include <initializer_list>
-#include <iterator>
 #include <string>
+#include <utility>
+#include <vector>
 
+#include "account.hpp"
 #include "inject.hpp"
+#include "install.hpp"
+#include "large_memory.hpp"
 #include "login.hpp"
 #include "playonline.hpp"
+#include "prompt.hpp"
+#include "report.hpp"
 #include "settings.hpp"
 
 namespace {
 
-// The login server's ports: TLS login, then the lobby's data and view (the game's own).
-constexpr std::uint16_t kAuthPort = 54231;
+// The lobby's ports: data and view (the game's own). The login's is login::kAuthPort.
 constexpr std::uint16_t kDataPort = 54230;
 constexpr std::uint16_t kViewPort = 54001;
+constexpr std::uint16_t kProfilePort = 51220;
+
+// log_in()'s return for the menu's Exit: nothing to start
+constexpr int kNothingToStart = -1;
 
 std::wstring exe_path()
 {
@@ -104,30 +113,12 @@ constexpr WORD kMagenta = vanacore::kConsoleMagenta;
 constexpr WORD kRed = vanacore::kConsoleRed;
 constexpr WORD kGrey = vanacore::kConsoleGrey;
 
-vanacore::LogFile g_log; // logs\vanacore.log, shared with VanaCore.Core in the game
 bool g_detached = false; // attached=0 and the game is up: VanaCore left it running
 bool g_refused = false;  // the login failed and a message box said so: nothing to wait for
 
-// A line in vanacore.log only, marked as VanaCore.exe's.
-void note(const std::wstring& message)
-{
-    g_log.write(L"[VanaCore.exe] " + message);
-}
-
-// One line in xiloader's style on the console only: the bootloader shares this console, so VanaCore's lines sit in
-// with its output.
-void show(FILE* stream, const std::wstring& message, WORD color)
-{
-    vanacore::write_console_line(GetStdHandle(stream == stderr ? STD_ERROR_HANDLE : STD_OUTPUT_HANDLE), message,
-                                 color);
-}
-
-// The same, and logged too.
-void say(FILE* stream, const std::wstring& message, WORD color)
-{
-    show(stream, message, color);
-    note(message);
-}
+using vanacore::out::note; // the log only
+using vanacore::out::say;  // the console and the log
+using vanacore::out::show; // the console only
 
 LONG WINAPI on_crash(EXCEPTION_POINTERS* info)
 {
@@ -157,14 +148,48 @@ int fail(const std::wstring& message)
     return 1;
 }
 
-// The login failed: said on the console and in a message box. VanaCore then closes without waiting for a key.
+// The login failed: said on the console and in a message box. VanaCore then closes without waiting for a key, so the box is
+// the only thing left: topmost, or a client already playing (full screen, in front) keeps it behind itself.
 int refuse(const std::wstring& message, int code)
 {
     say(stderr, L"SoulspireXI Client: couldn't log in: " + message, kRed);
     g_refused = true;
     const std::wstring text = message + L"\n\nPlease verify your credentials and try again.";
-    MessageBoxW(nullptr, text.c_str(), L"SoulspireXI Client", MB_OK | MB_ICONWARNING | MB_SETFOREGROUND);
+    MessageBoxW(nullptr, text.c_str(), L"SoulspireXI Client", MB_OK | MB_ICONWARNING | MB_SETFOREGROUND | MB_TOPMOST);
     return code;
+}
+
+// Reads a single UTF-8 password line from stdin pipe (--password-stdin), trimming trailing CR/LF and scrubbing raw bytes.
+bool read_password_stdin(std::wstring& out)
+{
+    const HANDLE input = GetStdHandle(STD_INPUT_HANDLE);
+    if (input == nullptr || input == INVALID_HANDLE_VALUE)
+        return false;
+    std::string raw;
+    char ch = '\0';
+    DWORD got = 0;
+    constexpr size_t kMaxBytes = 512;
+    while (raw.size() < kMaxBytes && ReadFile(input, &ch, 1, &got, nullptr) != FALSE && got == 1) {
+        if (ch == '\n')
+            break;
+        raw.push_back(ch);
+    }
+    while (!raw.empty() && (raw.back() == '\r' || raw.back() == '\n'))
+        raw.pop_back();
+    bool ok = false;
+    if (!raw.empty()) {
+        const int needed = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, raw.data(), static_cast<int>(raw.size()),
+                                               nullptr, 0);
+        if (needed > 0) {
+            out.assign(static_cast<size_t>(needed), L'\0');
+            MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, raw.data(), static_cast<int>(raw.size()), out.data(),
+                                needed);
+            ok = true;
+        }
+    }
+    if (!raw.empty())
+        SecureZeroMemory(raw.data(), raw.size());
+    return ok;
 }
 
 // VanaCore.exe again with administrator rights, which Windows asks the user for (a window of its own: an elevated process
@@ -231,13 +256,137 @@ bool is_ini_argument(const wchar_t* argument)
     return _wcsicmp(argument, L"--ini") == 0;
 }
 
-// --retail: [client] retail=1 for this start
-bool has_retail_argument(int argc, wchar_t** argv)
+bool has_argument(int argc, wchar_t** argv, const wchar_t* name)
 {
     for (int i = 1; i < argc; ++i)
-        if (_wcsicmp(argv[i], L"--retail") == 0)
+        if (_wcsicmp(argv[i], name) == 0)
             return true;
     return false;
+}
+
+// The whole of a file, as bytes; false if it can't be read
+bool read_file(const std::wstring& path, std::string& text)
+{
+    const HANDLE file = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
+    if (file == INVALID_HANDLE_VALUE)
+        return false;
+    LARGE_INTEGER size{};
+    bool read = GetFileSizeEx(file, &size) && size.QuadPart < (1 << 20);
+    if (read) {
+        text.resize(static_cast<size_t>(size.QuadPart));
+        DWORD got = 0;
+        read = text.empty() || (ReadFile(file, text.data(), static_cast<DWORD>(text.size()), &got, nullptr) &&
+                                got == text.size());
+    }
+    CloseHandle(file);
+    return read;
+}
+
+// One --json member into the settings; false if it has the wrong type (`json`: the file, for the message)
+bool apply_json_member(const std::string& name, const vanacore::login::Field& value, vanacore::Settings& settings,
+                       const std::wstring& json)
+{
+    using Kind = vanacore::login::Field::Kind;
+    const bool text = value.kind == Kind::String;
+    const bool number = value.kind == Kind::Number;
+    const bool flag = value.kind == Kind::Bool;
+    const auto wrong = [&] {
+        say(stderr, L"VanaCore: --json " + json + L": \"" + std::wstring(name.begin(), name.end()) + L"\" has the wrong type.",
+            kRed);
+        return false;
+    };
+    if (name == "password") {
+        if (!text)
+            return wrong();
+        if (!value.text.empty()) {
+            say(stderr, L"SoulspireXI Client: plaintext \"password\" in --json is disabled for credential safety. "
+                        L"Use --password-stdin or the hidden interactive prompt.", kRed);
+            return false;
+        }
+        return true;
+    }
+    if (name == "server" || name == "username" || name == "fingerprint") {
+        if (!text)
+            return wrong();
+        std::wstring& to = name == "server"     ? settings.server
+                           : name == "username" ? settings.user
+                                                : settings.fingerprint;
+        to = value.text;
+        if (name == "server")
+            settings.retail = false;
+    } else if (name == "otp" || name == "language") {
+        if (!text && !number) // xiloader takes either
+            return wrong();
+        (name == "otp" ? settings.otp : settings.language) =
+            text ? value.text : std::to_wstring(static_cast<long long>(value.number));
+    } else if (name == "authport" || name == "dataport" || name == "viewport" || name == "profileport") {
+        if (!number || value.number < 1 || value.number > 65535)
+            return wrong();
+        (name == "authport"    ? settings.auth_port
+         : name == "dataport"  ? settings.data_port
+         : name == "viewport"  ? settings.view_port
+                               : settings.profile_port) = static_cast<std::uint16_t>(value.number);
+    } else if (name == "hairpin" || name == "trust_this_computer" || name == "hide" || name == "plain") {
+        if (!flag)
+            return wrong();
+        const bool on = value.number != 0;
+        if (name == "hairpin")
+            settings.hairpin = on;
+        else if (name == "trust_this_computer")
+            settings.trust = on;
+        else if (name == "hide" && on)
+            settings.attached = false; // xiloader hides its window while the game runs: attached=0 lets it go
+    }
+    return true;
+}
+
+// --json <file> (--json-file): xiloader's settings file (server, username, password, otp, language, the ports,
+// fingerprint, hairpin, trust_this_computer, hide), over the settings file's [server]; the command line stands over it.
+// For VanaCore's own login only: a bootloader is given --json itself. False, said, if the file can't be used.
+bool apply_json(int argc, wchar_t** argv, vanacore::Settings& settings)
+{
+    std::wstring name;
+    for (int i = 1; i + 1 < argc; ++i)
+        if (_wcsicmp(argv[i], L"--json") == 0 || _wcsicmp(argv[i], L"--json-file") == 0)
+            name = argv[++i];
+    if (name.empty() || !settings.bootloader.empty())
+        return true;
+    std::string text;
+    std::vector<std::pair<std::string, vanacore::login::Field>> members;
+    if (!read_file(name, text) && !read_file(exe_dir() + L"\\" + name, text)) {
+        say(stderr, L"VanaCore: --json " + name + L" isn't there (or can't be read).", kRed);
+        return false;
+    }
+    const bool parsed = vanacore::login::parse_object(text, members);
+    SecureZeroMemory(text.data(), text.size()); // the password
+    if (!parsed) {
+        say(stderr, L"VanaCore: --json " + name + L" isn't a JSON object.", kRed);
+        return false;
+    }
+    bool ok = true;
+    for (auto& [key, value] : members) {
+        ok = apply_json_member(key, value, settings, name) && ok;
+        SecureZeroMemory(value.text.data(), value.text.size() * sizeof(wchar_t));
+    }
+    return ok;
+}
+
+// This start's arguments over the settings file's: --retail is [client] retail=1, --server a private server's login (not
+// retail, whatever [client] retail says), --loginversion V [server] loginversion=V (the VanaCore App's server list passes
+// the last two), --hide attached=0, and --json's file (apply_json). False, said, if --json's file can't be used.
+bool apply_start_arguments(int argc, wchar_t** argv, vanacore::Settings& settings)
+{
+    const bool json = apply_json(argc, argv, settings);
+    if (has_argument(argc, argv, L"--retail"))
+        settings.retail = true;
+    else if (has_argument(argc, argv, L"--server"))
+        settings.retail = false;
+    if (has_argument(argc, argv, L"--hide"))
+        settings.attached = false;
+    for (int i = 1; i + 1 < argc; ++i)
+        if (_wcsicmp(argv[i], L"--loginversion") == 0)
+            settings.login_version = argv[++i];
+    return json;
 }
 
 // The server's host, for the core (BootInfo::server): --server's, else [server] server=; none for PlayOnline as installed
@@ -252,87 +401,43 @@ std::wstring server_host(int argc, wchar_t** argv, const vanacore::Settings& set
     return server;
 }
 
-// Reads a single UTF-8 password line from stdin pipe (--password-stdin), trimming trailing CR/LF and scrubbing raw bytes.
-bool read_password_stdin(std::wstring& out)
+// What VanaCore's own login goes by: the settings file's [server], --json's over it, and the command line's over both
+struct LoginArguments {
+    vanacore::account::Options options;
+    std::uint32_t language = 1; // PlayOnline's region (--lang)
+    bool language_chosen = false; // --lang, or --json's "language"
+    std::uint16_t data_port = kDataPort;
+    std::uint16_t view_port = kViewPort;
+    std::uint16_t profile_port = kProfilePort;
+    bool hairpin = false;
+};
+
+// A key's fingerprint as the login compares it (they're ASCII: "SHA256:" and base64)
+std::string narrow(const std::wstring& text)
 {
-    const HANDLE input = GetStdHandle(STD_INPUT_HANDLE);
-    if (input == nullptr || input == INVALID_HANDLE_VALUE)
-        return false;
-    std::string raw;
-    char ch = '\0';
-    DWORD got = 0;
-    constexpr size_t kMaxBytes = 512;
-    while (raw.size() < kMaxBytes && ReadFile(input, &ch, 1, &got, nullptr) != FALSE && got == 1) {
-        if (ch == '\n')
-            break;
-        raw.push_back(ch);
-    }
-    while (!raw.empty() && (raw.back() == '\r' || raw.back() == '\n'))
-        raw.pop_back();
-    bool ok = false;
-    if (!raw.empty()) {
-        const int needed = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, raw.data(), static_cast<int>(raw.size()),
-                                               nullptr, 0);
-        if (needed > 0) {
-            out.assign(static_cast<size_t>(needed), L'\0');
-            MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, raw.data(), static_cast<int>(raw.size()), out.data(),
-                                needed);
-            ok = true;
-        }
-    }
-    if (!raw.empty())
-        SecureZeroMemory(raw.data(), raw.size());
-    return ok;
+    std::string out;
+    for (const wchar_t c : text)
+        out += c < 0x80 ? static_cast<char>(c) : '?';
+    return out;
 }
 
-// Prompts interactively on an attached Windows console; when `hidden` is true, disables console echo so the password is
-// never printed or logged.
-bool prompt_console_line(const wchar_t* prompt, bool hidden, std::wstring& out)
+// A port argument's number (1-65535), else `fallback` (said)
+std::uint16_t port_of(const wchar_t* text, const wchar_t* name, std::uint16_t fallback)
 {
-    const HANDLE input = GetStdHandle(STD_INPUT_HANDLE);
-    const HANDLE output = GetStdHandle(STD_OUTPUT_HANDLE);
-    DWORD mode = 0;
-    if (input == nullptr || input == INVALID_HANDLE_VALUE || !GetConsoleMode(input, &mode))
-        return false;
-    if (output != nullptr && output != INVALID_HANDLE_VALUE) {
-        DWORD written = 0;
-        WriteConsoleW(output, prompt, static_cast<DWORD>(std::wcslen(prompt)), &written, nullptr);
-    }
-    if (hidden)
-        SetConsoleMode(input, (mode | ENABLE_LINE_INPUT) & ~static_cast<DWORD>(ENABLE_ECHO_INPUT));
-    wchar_t buffer[256] = {};
-    DWORD read = 0;
-    const BOOL ok = ReadConsoleW(input, buffer, static_cast<DWORD>(std::size(buffer) - 1), &read, nullptr);
-    if (hidden) {
-        SetConsoleMode(input, mode);
-        if (output != nullptr && output != INVALID_HANDLE_VALUE) {
-            DWORD written = 0;
-            WriteConsoleW(output, L"\r\n", 2, &written, nullptr);
-        }
-    }
-    if (ok == FALSE) {
-        SecureZeroMemory(buffer, sizeof(buffer));
-        return false;
-    }
-    while (read > 0 && (buffer[read - 1] == L'\r' || buffer[read - 1] == L'\n'))
-        --read;
-    out.assign(buffer, read);
-    SecureZeroMemory(buffer, sizeof(buffer));
-    return !out.empty();
+    const long value = std::wcstol(text, nullptr, 10);
+    if (value >= 1 && value <= 65535)
+        return static_cast<std::uint16_t>(value);
+    say(stderr, L"VanaCore: " + std::wstring(name) + L" " + text + L" isn't a port (1-65535): " + std::to_wstring(fallback) +
+                    L".", kRed);
+    return fallback;
 }
 
-// SoulspireXI secure login ([client] bootloader unset): --server, --user (--username), --password-stdin and --lang from
-// the command line, else vanacore.ini's [server] (server/user only; plaintext passwords in INI or CLI are refused).
-// 0 once logged in, with what the game process needs in `login`; otherwise the exit code, having said why.
-int log_in(int argc, wchar_t** argv, const vanacore::Settings& settings, vanacore::GameLogin& login)
+// The command line's login arguments into `login` (xiloader's: --server, --user (--username), --password (--pass),
+// --otp (--otp-code), --trust, --fingerprint, --authport, --dataport, --viewport, --profileport, --lang, --hairpin;
+// --email, --plain and --hide (apply_start_arguments') aren't the login's)
+void read_login_arguments(int argc, wchar_t** argv, LoginArguments& login)
 {
-    if (settings.plaintext_password_in_ini)
-        return fail(L"plaintext [server] password= in vanacore.ini is disabled for credential safety. Remove password= "
-                    L"from vanacore.ini and use --password-stdin or the hidden interactive prompt.");
-
-    std::wstring server = settings.server, user = settings.user, password;
-    std::uint32_t language = 1;
-    bool password_stdin = false;
+    vanacore::account::Options& options = login.options;
     for (int i = 1; i < argc; ++i) {
         const auto is = [&](std::initializer_list<const wchar_t*> names) {
             for (const wchar_t* name : names)
@@ -340,73 +445,171 @@ int log_in(int argc, wchar_t** argv, const vanacore::Settings& settings, vanacor
                     return i + 1 < argc;
             return false;
         };
-        if (_wcsicmp(argv[i], L"--password") == 0 || _wcsicmp(argv[i], L"--pass") == 0)
-            return fail(L"plaintext --password / --pass command-line arguments are disabled for credential safety. "
-                        L"Use --password-stdin (piped stdin) or omit the password for a hidden interactive prompt.");
-        if (_wcsicmp(argv[i], L"--password-stdin") == 0)
-            password_stdin = true;
-        else if (is({L"--server"}))
-            server = argv[++i];
+        const std::wstring argument = argv[i];
+        if (is({L"--server"}))
+            options.server.host = argv[++i];
         else if (is({L"--user", L"--username"}))
-            user = argv[++i];
+            options.user = argv[++i];
+        else if (_wcsicmp(argument.c_str(), L"--password-stdin") == 0)
+            ; // handled in prepare_login()
+        else if (is({L"--otp", L"--otp-code"}))
+            options.otp = argv[++i];
+        else if (is({L"--fingerprint"}))
+            options.pinned_key = narrow(argv[++i]);
+        else if (is({L"--authport"}))
+            options.server.port = port_of(argv[++i], L"--authport", options.server.port);
+        else if (is({L"--dataport"}))
+            login.data_port = port_of(argv[++i], L"--dataport", login.data_port);
+        else if (is({L"--viewport"}))
+            login.view_port = port_of(argv[++i], L"--viewport", login.view_port);
         else if (is({L"--lang"}))
-            language = region(argv[++i]);
-        else if (is({L"--ini"}))
-            ++i; // the settings file: wmain's
-        else if (std::wstring(argv[i]).starts_with(L"--"))
-            note(L"ignoring " + std::wstring(argv[i]) + L": SoulspireXI login doesn't use it");
+            login.language = region(argv[++i]), login.language_chosen = true;
+        else if (_wcsicmp(argument.c_str(), L"--trust") == 0)
+            options.trust = true;
+        else if (_wcsicmp(argument.c_str(), L"--hairpin") == 0)
+            login.hairpin = true;
+        else if (is({L"--ini"}) || is({L"--loginversion"}) || is({L"--json"}) || is({L"--json-file"}) || is({L"--email"}))
+            ++i; // wmain's, apply_start_arguments', or xiloader's that's left out (--email)
+        else if (is({L"--profileport"}))
+            login.profile_port = port_of(argv[++i], L"--profileport", login.profile_port);
+        else if (argument.starts_with(L"--") && _wcsicmp(argument.c_str(), L"--plain") != 0 &&
+                 _wcsicmp(argument.c_str(), L"--hide") != 0 && _wcsicmp(argument.c_str(), L"--diagnose") != 0)
+            note(L"ignoring " + argument + L": VanaCore's login doesn't use it");
     }
-    if (user.empty())
-        prompt_console_line(L"SoulspireXI Username: ", false, user);
-    if (password_stdin) {
-        if (!read_password_stdin(password))
+}
+
+// The login's settings: [server] (and --json's), then the command line's
+LoginArguments login_arguments(int argc, wchar_t** argv, const vanacore::Settings& settings)
+{
+    LoginArguments login;
+    vanacore::account::Options& options = login.options;
+    options.dir = exe_dir();
+    options.server.host = settings.server;
+    if (settings.auth_port != 0)
+        options.server.port = settings.auth_port;
+    options.user = settings.user;
+    options.password = settings.password;
+    options.otp = settings.otp;
+    options.trust = settings.trust;
+    options.key_check = settings.key_check;
+    options.pinned_key = narrow(settings.fingerprint);
+    if (!settings.language.empty())
+        login.language = region(settings.language), login.language_chosen = true;
+    if (settings.data_port != 0)
+        login.data_port = settings.data_port;
+    if (settings.view_port != 0)
+        login.view_port = settings.view_port;
+    if (settings.profile_port != 0)
+        login.profile_port = settings.profile_port;
+    login.hairpin = settings.hairpin;
+    read_login_arguments(argc, argv, login);
+    // none asked for, and no PlayOnline of VanaCore's own (pol=): the region installed, if US isn't
+    if (!login.language_chosen && settings.pol.empty())
+        login.language = vanacore::install::installed_region(login.language);
+    // [server] loginversion: the version the login reports, always (no other is tried); else VanaCore's, and the one a
+    // server that refuses it asks for
+    if (!settings.login_version.empty()) {
+        if (vanacore::login::parse_version(settings.login_version, options.version)) {
+            options.negotiate = false;
+            say(stdout, L"Reporting login version " + settings.login_version + L" ([server] loginversion).", kGrey);
+        } else {
+            say(stderr, L"VanaCore: [server] loginversion=" + settings.login_version +
+                            L" isn't a version (2.0.1); reporting VanaCore's own.", kRed);
+        }
+    }
+    return login;
+}
+
+// The login's settings with the server's address; 0, or the exit code (said)
+int prepare_login(int argc, wchar_t** argv, const vanacore::Settings& settings, LoginArguments& login)
+{
+    if (settings.plaintext_password_in_ini)
+        return fail(L"plaintext [server] password= in vanacore.ini is disabled for credential safety. Remove password= "
+                    L"from vanacore.ini and use --password-stdin or the hidden interactive prompt.");
+    login = login_arguments(argc, argv, settings);
+    vanacore::account::Options& options = login.options;
+    if (has_argument(argc, argv, L"--password-stdin")) {
+        if (!read_password_stdin(options.password)) {
+            options.wipe();
             return fail(L"--password-stdin was specified, but no password could be read from stdin.");
-    } else if (password.empty()) {
-        prompt_console_line(L"SoulspireXI Password: ", true, password);
+        }
     }
-    if (user.empty() || password.empty()) {
-        if (!password.empty())
-            SecureZeroMemory(password.data(), password.size() * sizeof(wchar_t));
+    if ((options.user.empty() || options.password.empty()) && !vanacore::prompt::interactive()) {
+        options.wipe();
         return fail(L"no username or password to log in with. Pass --user <name> with --password-stdin, or run "
                     L"interactively in a console window to enter credentials safely.");
     }
-
     std::wstring error;
-    std::uint32_t address = 0;
-    if (!vanacore::login::resolve(server, address, error))
+    if (!vanacore::login::resolve(options.server.host, options.server.address, error)) {
+        options.wipe();
         return refuse(error, vanacore::kExitServerProblem);
-    // [server] loginversion: the version the login reports, for a server that wants another than VanaCore's
-    vanacore::login::Version version = vanacore::login::kVersion;
-    if (!settings.login_version.empty()) {
-        if (vanacore::login::parse_version(settings.login_version, version))
-            say(stdout, L"Reporting login version " + settings.login_version + L" ([server] loginversion).", kGrey);
-        else
-            say(stderr, L"VanaCore: [server] loginversion=" + settings.login_version +
-                            L" isn't a version (2.0.1); reporting VanaCore's own.", kRed);
     }
+    return 0;
+}
+
+// --diagnose: PlayOnline and FFXI on this computer, and the server, looked at without logging in or starting anything.
+// The exit code: the server's problem, else kExitGameStartFailed for the install's.
+int diagnose(int argc, wchar_t** argv, const vanacore::Settings& settings)
+{
+    LoginArguments login = login_arguments(argc, argv, settings);
+    const bool installed = vanacore::install::check(settings, login.language);
+    std::wstring error;
+    if (!vanacore::login::resolve(login.options.server.host, login.options.server.address, error))
+        return fail(error);
+    const int server = vanacore::account::diagnose(login.options, login.data_port, login.view_port, login.profile_port);
+    const bool fine = installed && server == 0;
+    say(fine ? stdout : stderr, fine ? L"Nothing wrong found." : L"See the lines above.", fine ? vanacore::out::kGreen : kRed);
+    return server != 0 ? server : installed ? 0 : vanacore::kExitGameStartFailed;
+}
+
+// VanaCore's own login ([client] bootloader unset), as xiloader 3.0's: the server held to its key, a one-time password
+// asked for when the account has one, a trust token for this computer, and xiloader's menu without a username or
+// password (when the console can be typed in). 0 once logged in, with what the game process needs in `login`;
+// kNothingToStart for the menu's Exit; otherwise the exit code, having said why.
+int log_in(int argc, wchar_t** argv, const vanacore::Settings& settings, vanacore::GameLogin& login)
+{
+    LoginArguments arguments;
+    if (const int failed = prepare_login(argc, argv, settings, arguments); failed != 0)
+        return failed;
+    vanacore::account::Options& options = arguments.options;
     // The account isn't named: players send screenshots of this window, and logs, for support
-    show(stdout, L"Logging in to " + server + L"...", kGrey);
-    const vanacore::login::Result result =
-        vanacore::login::log_in(server, address, kAuthPort, user, password, version);
-    SecureZeroMemory(password.data(), password.size() * sizeof(wchar_t));
-    if (result.outcome != vanacore::login::Outcome::LoggedIn)
-        return refuse(result.message, result.outcome == vanacore::login::Outcome::Refused
-                                          ? vanacore::kExitLoginRefused
-                                          : vanacore::kExitServerProblem);
-    say(stdout,
-        result.tls_protocol.empty() ? L"Logged in." : (L"Logged in (" + result.tls_protocol + L")."),
-        kGrey);
+    if (!options.user.empty() && !options.password.empty())
+        show(stdout, L"Logging in to " + options.server.host + L"...", kGrey);
+    vanacore::login::Result result;
+    const vanacore::account::End end = vanacore::account::log_in(options, result);
+    options.wipe();
+    result.wipe();
+    switch (end) {
+    case vanacore::account::End::LoggedIn:
+        break;
+    case vanacore::account::End::Quit:
+        return kNothingToStart;
+    case vanacore::account::End::Untrusted:
+        return refuse(result.message, vanacore::kExitServerUntrusted);
+    case vanacore::account::End::ServerProblem:
+        return refuse(result.message, vanacore::kExitServerProblem);
+    default:
+        return refuse(result.message, vanacore::kExitLoginRefused);
+    }
+    say(stdout, L"Logged in.", kGrey);
 
     login.account_id = result.account_id;
     std::memcpy(login.session_hash, result.session_hash, sizeof(login.session_hash));
-    login.server_address = address;
-    login.language = language;
-    login.data_port = kDataPort;
-    login.view_port = kViewPort;
-    login.lobby_tls = version[0] >= 3 ? 1u : 0u;
-    login.has_server_key = result.has_server_key ? 1u : 0u;
-    if (result.has_server_key)
-        std::memcpy(login.server_key_sha256, result.server_key_sha256, sizeof(login.server_key_sha256));
+    login.server_address = options.server.address;
+    login.language = arguments.language;
+    login.data_port = arguments.data_port;
+    login.view_port = arguments.view_port;
+    login.lobby_tls = vanacore::login::lobby_tls(result.version) ? 1 : 0;
+    login.profile_relay = vanacore::login::profile_relay(result.version) ? 1 : 0;
+    login.profile_port = arguments.profile_port;
+    login.hairpin = arguments.hairpin ? 1 : 0;
+    strncpy_s(login.server_key, result.server_key.c_str(), _TRUNCATE);
+    note(L"Login as xiloader " + std::to_wstring(result.version[0]) + L"." + std::to_wstring(result.version[1]) + L"." +
+         std::to_wstring(result.version[2]) + (login.lobby_tls != 0 ? L": the lobby over TLS" : L": the lobby plain") +
+         (login.profile_relay != 0 ? L", PlayOnline to the server's profile server (port " +
+                                         std::to_wstring(login.profile_port) + L")"
+                                   : L", PlayOnline's profile server stood in for") +
+         (login.hairpin != 0 ? L", the hairpin fix on" : L""));
     return 0;
 }
 
@@ -459,6 +662,7 @@ int retail_target(const vanacore::Settings& settings, const std::wstring& settin
         return fail(error);
     }
     target.executable = install.pol + L"\\pol.exe";
+    vanacore::large_memory::apply_at_start(target.executable, settings.retail_large_memory);
     target.command_line = quote(target.executable);
     if (!settings.retail_args.empty())
         target.command_line += L' ' + settings.retail_args;
@@ -475,12 +679,14 @@ int retail_target(const vanacore::Settings& settings, const std::wstring& settin
 int bootloader_target(const vanacore::Settings& settings, const std::wstring& settings_ini, int argc, wchar_t** argv,
                       Target& target)
 {
+    if (settings.plaintext_password_in_ini)
+        return fail(L"plaintext [server] password= in vanacore.ini is disabled for credential safety.");
     if (GetFileAttributesW(settings.bootloader.c_str()) == INVALID_FILE_ATTRIBUTES)
         return fail(L"bootloader not found: " + settings.bootloader + L"\nSet [client] bootloader= in " + settings_ini +
                     L" (relative paths are from VanaCore.exe's folder).");
     target.executable = settings.bootloader;
     target.command_line = quote(settings.bootloader);
-    // vanacore.ini's [server] fills in whatever the command line leaves out.
+    // vanacore.ini's [server] fills in whatever the command line leaves out (never pass plaintext passwords on CLI).
     const auto passed = [&](std::initializer_list<const wchar_t*> names) {
         for (int i = 1; i < argc; ++i)
             for (const wchar_t* name : names)
@@ -500,11 +706,11 @@ int bootloader_target(const vanacore::Settings& settings, const std::wstring& se
 void add_passthrough(int argc, wchar_t** argv, Target& target)
 {
     for (int i = target.passthrough; i < argc; ++i) {
-        if (is_ini_argument(argv[i])) {
+        if (is_ini_argument(argv[i]) || _wcsicmp(argv[i], L"--loginversion") == 0) {
             ++i; // VanaCore's own, not the target's
             continue;
         }
-        if (_wcsicmp(argv[i], L"--retail") != 0)
+        if (_wcsicmp(argv[i], L"--retail") != 0 && _wcsicmp(argv[i], L"--password-stdin") != 0)
             target.command_line += L' ' + quote(argv[i]);
     }
 }
@@ -517,9 +723,9 @@ int missing_settings(int argc, wchar_t** argv, const std::wstring& dir, const st
         return 0;
     say(stderr, L"VanaCore: the settings file " + settings_ini + L" (--ini) isn't there.", kRed);
     g_refused = true;
-    const std::wstring text = L"The settings file for this launch wasn't found:\n" + settings_ini +
-                              L"\n\nPlease check --ini or create vanacore.ini from vanacore.soulspire-minimal.ini.";
-    MessageBoxW(nullptr, text.c_str(), L"SoulspireXI Client", MB_OK | MB_ICONWARNING | MB_SETFOREGROUND);
+    const std::wstring text = L"VanaCore's settings file for this account isn't there:\n" + settings_ini +
+                              L"\n\nPlease start the game again from SoulspireLauncher, which makes it.";
+    MessageBoxW(nullptr, text.c_str(), L"SoulspireXI Client", MB_OK | MB_ICONWARNING | MB_SETFOREGROUND | MB_TOPMOST);
     return vanacore::kExitGameStartFailed;
 }
 
@@ -547,6 +753,9 @@ int leave_running(void* process)
 // file (--ini's, else vanacore.ini).
 int run(int argc, wchar_t** argv, const std::wstring& settings_ini)
 {
+    if (has_argument(argc, argv, L"--password") || has_argument(argc, argv, L"--pass"))
+        return fail(L"plaintext --password / --pass command-line arguments are disabled for credential safety. "
+                    L"Use --password-stdin (piped stdin) or omit the password for a hidden interactive prompt.");
     const std::wstring first = argc > 1 ? argv[1] : L"";
     const std::wstring dir = exe_dir();
     if (const int missing = missing_settings(argc, argv, dir, settings_ini); missing != 0)
@@ -554,8 +763,8 @@ int run(int argc, wchar_t** argv, const std::wstring& settings_ini)
     if (settings_ini != dir + L"\\vanacore.ini")
         note(L"settings: " + settings_ini + L" (--ini)");
     vanacore::Settings settings = vanacore::load_settings(dir, settings_ini);
-    if (has_retail_argument(argc, argv))
-        settings.retail = true;
+    if (!apply_start_arguments(argc, argv, settings))
+        return 1;
     Target target;
     vanacore::GameLogin login{};
     bool logged_in = false; // VanaCore's own login: the game process is VanaCore.exe again
@@ -564,10 +773,16 @@ int run(int argc, wchar_t** argv, const std::wstring& settings_ini)
     if (!first.empty() && !first.starts_with(L"--")) {
         target.executable = first;
         target.command_line = quote(first);
+    } else if (settings.bootloader.empty() && has_argument(argc, argv, L"--diagnose")) {
+        return diagnose(argc, argv, settings); // a private server's (with a bootloader, it's the bootloader's argument)
     } else if (settings.retail) {
         refused = retail_target(settings, settings_ini, target);
     } else if (settings.bootloader.empty()) {
         refused = log_in(argc, argv, settings, login);
+        if (refused == kNothingToStart) {
+            g_refused = true; // the menu's Exit: nothing to wait for, the window goes
+            return 0;
+        }
         logged_in = refused == 0;
         target.executable = exe_path();
         target.command_line = quote(target.executable) + L" " + vanacore::kGameHostArgument;
@@ -659,11 +874,17 @@ int wmain(int argc, wchar_t** argv)
         return run_game();
     if (first == L"/?" || first == L"-h") {
         std::fwprintf(stderr,
-                      L"usage: VanaCore.exe [--server S] [--user U] [--password-stdin] [--lang JP|US|EU]\n"
-                      L"                                                 SoulspireXI (based on VanaCore): logs in securely\n"
-                      L"                                                 using --password-stdin or a hidden prompt (default\n"
-                      L"                                                 server %ls; plaintext --password and INI password=\n"
-                      L"                                                 are disabled)\n"
+                      L"usage: VanaCore.exe [--server S] [--user U --password-stdin] [--otp CODE] [--trust]\n"
+                      L"                    [--lang JP|US|EU] [--loginversion 3.0.0] [--fingerprint SHA256:...]\n"
+                      L"                    [--authport N] [--dataport N] [--viewport N] [--profileport N]\n"
+                      L"                    [--hairpin] [--hide] [--json FILE]\n"
+                      L"                                                 logs in as xiloader 3.0 does and starts the game,\n"
+                      L"                                                 from vanacore.ini (default server %ls).\n"
+                      L"                                                 Without a username or password: xiloader's menu\n"
+                      L"                                                 (accounts, passwords, one-time passwords). A\n"
+                      L"                                                 one-time password is asked for when it's needed\n"
+                      L"       VanaCore.exe --diagnose [--server S]      the server's key, login version, lobby and\n"
+                      L"                                                 PlayOnline ports, without logging in\n"
                       L"       VanaCore.exe --retail                     (or [client] retail=1) PlayOnline as installed: the\n"
                       L"                                                 registry's pol.exe, no login of VanaCore's own\n"
                       L"       VanaCore.exe [bootloader arguments...]    the same through [client] bootloader=\n"
@@ -678,7 +899,7 @@ int wmain(int argc, wchar_t** argv)
     const std::wstring settings_ini = given.empty() ? exe_dir() + L"\\vanacore.ini" : given;
     // [logging] enabled=0 turns logs\vanacore.log off, on by default (VanaCore.Core reads the same key).
     if (GetPrivateProfileIntW(L"logging", L"enabled", 1, settings_ini.c_str()) != 0)
-        g_log.open(exe_dir());
+        vanacore::out::log().open(exe_dir());
     SetUnhandledExceptionFilter(&on_crash);
     note(L"VanaCore v" + std::wstring(vanacore::kVersion) + L" started (process " +
          std::to_wstring(GetCurrentProcessId()) + L")");
@@ -690,7 +911,7 @@ int wmain(int argc, wchar_t** argv)
         if (GetConsoleMode(input, &mode))
             SetConsoleMode(input, (mode & ~static_cast<DWORD>(ENABLE_QUICK_EDIT_MODE)) | ENABLE_EXTENDED_FLAGS);
     }
-    say(stdout, L"Welcome to SoulspireXI Experimental Client (based on VanaCore)!", kMagenta);
+    say(stdout, L"Welcome to SoulspireXI Client (based on VanaCore)!", kMagenta);
     const int result = run(argc, argv, settings_ini);
     note(L"exiting with code " + describe_exit(static_cast<DWORD>(result)));
     // A window VanaCore owns would close now and take any error with it: wait for a key first.

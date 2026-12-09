@@ -65,6 +65,7 @@ static uint64_t g_water_last_ns;  /* when it was last moved on */
 #define WATER_FOOT_WIDE 40.0f
 static float g_water_feet[2][WATER_FEET][4]; /* x, z, radius, the foot's height: [0] being gathered, [1] in use */
 static uint32_t g_water_nfeet[2];
+static uint32_t g_water_nbeds; /* this frame's tiles noted as beds (d3d8_water_over.h) */
 
 static void water_foot_note(const float lo[3], const float hi[3])
 {
@@ -83,6 +84,7 @@ static void water_feet_turn(void)
 {
     memcpy(g_water_feet[1], g_water_feet[0], sizeof g_water_feet[0]);
     g_water_nfeet[1] = g_water_nfeet[0], g_water_nfeet[0] = 0;
+    g_water_nbeds = 0;
 }
 
 /* the feet at this water's height (3 yalms either way) over its extent (its radius to spare), the first three, into matrix
@@ -303,6 +305,7 @@ static void water_view(GfxDraw* d, uint32_t rgb)
         d->pipe.src = 5, d->pipe.dst = 6, d->pipe.op = 1; /* SRCALPHA, INVSRCALPHA, ADD */
 }
 #include "d3d8_water_light.h" /* the sun, the moon and the ambient the water is shaded by (water_lights, water_sun, water_shade) */
+#include "d3d8_water_tris.h" /* the triangles debug view (water_tris_draw; debug=34) */
 
 
 /* a draw the pass can draw again at the scene's end: every stream it reads in a static buffer of the game's, its indices too (the
@@ -506,6 +509,8 @@ static int water_ground_under(const float lo[3], const float hi[3]);            
  *   Returns 2 for a draw made VanaCore's water that the pass can draw again at the scene's end (water_keepable): draw_packet
  *     keeps it (water_keep) once the world's light is on it, in place of drawing it. */
 static uint32_t water_floors_zone(void); /* below: the zone whose floors are held (0 none) */
+static int water_bed(const float lo[3], const float hi[3]); /* d3d8_water_over.h: a tile that's the bed under a surface; the surface */
+static int water_over(const GfxDraw* d, uint32_t prim, uint32_t count, uint32_t nverts, uint32_t up_data);
 /* water_draw's debug view: a water model's level surface magenta, its other draws orange, a tile found by its shape green, and the
  * ground's water cyan (water_ground_pass) */
 static void water_draw_view(GfxDraw* d, uint32_t prim, uint32_t count, uint32_t nverts, uint32_t up_data, int model, int shape)
@@ -522,6 +527,8 @@ static int water_draw_other(GfxDraw* d, uint32_t prim, uint32_t count, uint32_t 
 {
     if (g_water_mode != 1 || g_water_set.detect != 2 || model)
         return 0;
+    if (water_over(d, prim, count, nverts, up_data))
+        return 1;
     const int sheet = water_sheet(d, prim, nverts, up_data);
     if (!sheet)
         water_ground(d, prim, count, nverts, up_data);
@@ -562,6 +569,47 @@ static int water_additive_game(const float lo[3], const float hi[3])
     return n > 0;
 }
 
+/* A blended layer of the game's water models that grows as it's drawn: its world matrix's x or z row off a yalm long, and
+ * drawn 2% off the scale its mesh was first seen at. The game's ripples spreading from a waterfall's foot (Jugner Forest's
+ * pool, 2026-12-08: x and z scaled by 1.8 and growing, y by 1) are such layers. Made VanaCore's water, a ripple came out as an
+ * opaque foamed sheet over the pool, and only on the frames its growing box missed the floor water_additive_game looks for:
+ * the pool flipped between the two looks. Stays the game's. A layer set down scaled once (the game's falls there are 0.6
+ * wide) is judged as any other once it has been drawn WSTRETCH_SAME times at its first scale (the game may move a ripple on
+ * only every other frame); till then, and with the table full, the game's */
+#define WSTRETCH_N 64
+#define WSTRETCH_SAME 30
+static struct { uintptr_t key; uint32_t n, same; float sx, sz; uint8_t grows; } g_wstretch[WSTRETCH_N];
+static uint32_t g_wstretch_n, g_wstretch_zone;
+static int water_stretched(const GfxDraw* d, uint32_t nverts, const float* W, const float lo[3], const float hi[3])
+{
+    const float sx = W[0] * W[0] + W[1] * W[1] + W[2] * W[2], sz = W[8] * W[8] + W[9] * W[9] + W[10] * W[10];
+    if (fabsf(sx - 1.0f) <= 0.06f && fabsf(sz - 1.0f) <= 0.06f)
+        return 0;
+    if (g_wstretch_zone != water_floors_zone())
+        g_wstretch_zone = water_floors_zone(), g_wstretch_n = 0;
+    const uintptr_t key = (uintptr_t)d->cpu[d->vs.el[GFX_R_POSITION].stream];
+    uint32_t i = 0;
+    while (i < g_wstretch_n && (g_wstretch[i].key != key || g_wstretch[i].n != nverts))
+        ++i;
+    if (i == g_wstretch_n)
+    {
+        if (i < WSTRETCH_N)
+            g_wstretch[i].key = key, g_wstretch[i].n = nverts, g_wstretch[i].sx = sx, g_wstretch[i].sz = sz, g_wstretch[i].same = 0,
+            g_wstretch[i].grows = 0, ++g_wstretch_n;
+        return 1;
+    }
+    if (!g_wstretch[i].grows && (fabsf(sx - g_wstretch[i].sx) > 0.02f * sx || fabsf(sz - g_wstretch[i].sz) > 0.02f * sz))
+    {
+        g_wstretch[i].grows = 1;
+        if (g_water_set.log)
+            rt_log("[recomp] water: a layer x %.0f..%.0f z %.0f..%.0f at %.2f grows as it's drawn (x %.2f, z %.2f; %.2f, %.2f first): the game's\n",
+                lo[0], hi[0], lo[2], hi[2], (lo[1] + hi[1]) * 0.5f, sqrtf(sx), sqrtf(sz), sqrtf(g_wstretch[i].sx), sqrtf(g_wstretch[i].sz));
+    }
+    else if (g_wstretch[i].same < WSTRETCH_SAME)
+        ++g_wstretch[i].same;
+    return g_wstretch[i].grows || g_wstretch[i].same < WSTRETCH_SAME;
+}
+
 static int water_draw(GfxDraw* d, uint32_t prim, uint32_t count, uint32_t nverts, uint32_t up_data, int model, const float lo[3], const float hi[3])
 {
     float tlo[3], thi[3], W[16];
@@ -585,6 +633,8 @@ static int water_draw(GfxDraw* d, uint32_t prim, uint32_t count, uint32_t nverts
     {
         /* a water model's solid surface is a tile only as a tile is: untextured, not alpha-tested. Foam, lily pads, a flat
          * rock in a waterfall's model are the game's */
+        if (shape && water_bed(tlo, thi))
+            return 0;
         if (!shape && (obj(g_dev.cur.tex[0]) || g_dev.cur.rs[15] /* D3DRS_ALPHATESTENABLE */))
             return 0;
         if (g_water_mode == 0)
@@ -606,6 +656,8 @@ static int water_draw(GfxDraw* d, uint32_t prim, uint32_t count, uint32_t nverts
         return 0;
     }
     if (g_water_mode != 1)
+        return 0;
+    if (water_stretched(d, nverts, W, lo, hi))
         return 0;
     /* an additive layer (source alpha, destination one) is light laid over the bed, not a surface: Rabao's pond, whose bed is
      * a hand under it and whose collision floors bake to no ground water. Made VanaCore's water it came out as its sunlit sand
@@ -909,7 +961,7 @@ typedef struct WaterBake
     float lo[3], hi[3]; /* its box in the world (with water) */
     uint32_t gen;      /* the sea's generation it was baked at (g_sea.gen): one without water is looked at again once the sea's level is known */
     float t[3];        /* where it was drawn: its world matrix's translation (bake_find: one mesh at several places, an entry each) */
-    int seed;          /* 1 an additive layer, 2 a pond's surface: its pond flooded from it (bake_flood), its own triangles not the water */
+    int seed;          /* 1 an additive layer, 2 a pond's surface: its pond flooded from it (bake_flood), its own triangles not the water; 3 a surface over a bed (d3d8_water_over.h) */
     int wet;           /* in g_bake_wet */
     int moved;         /* its mesh is a model the game moves: no water (bake_moving) */
 } WaterBake;
@@ -929,47 +981,14 @@ static GfxBuf* g_bake_buf;
 static uint32_t g_bake_said[3]; /* chunks with water, chunks without, draws left */
 static uint32_t g_bake_calls, g_bake_found, g_bake_hits, g_bake_folded; /* this frame, for the pass's log line: water_ground called,
                                                                         * an entry found, one with water found, a folded draw */
-static struct
-{
-    uint32_t n;         /* the collision's water triangles (0: none, or the zone's floors not known) */
-    float lo[3], hi[3]; /* their box in the world */
-    float zlo[3], zhi[3]; /* the zone's floors' box in the world, every terrain: the sea's tiles run past it (water_horizon_pass) */
-    int zone;             /* whose floors (0: none) */
-    float rim_y;          /* the lowest point of the water floors at the zone's rim (within SEA_RIM of the box's edge): the shore's
-                           * level where the sea is painted on the sky's dome and has no tiles (Valkurm Dunes); rim_n corners */
-    uint32_t rim_n;
-} g_wfloor;
-static uint32_t water_floors_zone(void) { return g_wfloor.zone; }
-
-/* The sea, for water_horizon_pass: the lowest level of the game's water tiles that reach the zone's rim (sea_note) */
-static struct
-{
-    float y;      /* its height (the world's y points down: the largest; a chunk's lowest point) */
-    uint32_t n;   /* tile draws, or chunks, at it */
-    uint32_t gen; /* changed as the level is set or first reaches SEA_LEAST: chunks without water are looked at again (water_ground) */
-    int said;     /* the log has said */
-    uint32_t full; /* the frame (g_scene.frame) VanaCore's sea plane was last drawn (water_horizon_pass): the game's tiles are dropped
-                    * only while it is (sea_own), never with no sea at all */
-} g_sea;
-#define SEA_PLANES 2.0f /* the game's level water up to this far over the sea's level is the sea's too: Lower Jeuno lays its harbour in
-                       * two or three sheets a little apart, which showed as steps and seams in the water */
-#define SEA_RIM 60.0f   /* a tile within this of the zone's floors' box edge, or past it, is the sea's; a marsh's tiles lie well inside */
-#define SEA_LEAST 4     /* tile draws, or chunks, at a level before the sea is drawn on */
-#define SEA_UNDER 0.15f /* the horizon's sheet this far under the tiles' level: where the tiles are, they win the depth test */
-#define SEA_OVER 0.1f   /* ... and this far over the shore's level where the sea has no tiles: it lies over the wet sand's end, which it fades in across */
-#define SEA_EDGE 120.0f /* the sheet fades in from nothing over this much from its inner edge (its first ring's depth 0 to SEA_DEPTH) */
-#define SEA_DEPTH 30.0f /* the bed's depth the sheet's pixels take: the deep water's colour */
-#define SEA_IN 100.0f   /* the sheet starts this far inside the floors' box: under the last tiles, chunks or shore, with no gap to them */
-#define SEA_RIM_LEAST 3000u /* water corners at the rim before the shore's level counts as a sea's (Valkurm's has 10,500; a stream's end near a zone's edge a few hundred) */
-
-#include "d3d8_water_level.h" /* the sea's level (sea_zone, sea_level, sea_note, sea_own, sea_dry) */
+#include "d3d8_water_level.h" /* the zone's floors and the sea (g_wfloor, g_sea), its level (sea_level, sea_note, sea_own) */
 static void bake_forget(void); /* d3d8_water_bake.h: the entries' index and the ponds' flooded cells forgotten */
 void d3d8_set_water_floors(const GrassFloors* f)
 {
     g_wfloor.n = 0, g_wfloor.zone = 0, g_wfloor.rim_n = 0, g_bake_n = 0, g_bake_wet_n = 0, g_bake_nv = 0, g_bake_dirty = 1;
     bake_forget();
     g_water_nsun = 0; /* the last zone's sun (water_lights): the new one's lit draws give its own */
-    g_sea.n = 0, g_sea.said = 0, g_dry.total = 0.0f, g_dry.level_n = 0;
+    g_sea.n = 0, g_sea.said = 0, g_sea.has_under = 0, g_dry.total = 0.0f, g_dry.level_n = 0;
     memset(g_bake_said, 0, sizeof g_bake_said);
     if (!f || !f->zone || !f->npairs || !f->tris || !f->terrain || !f->mesh_first || !f->matrices || !f->pairs)
         return;
@@ -1176,6 +1195,7 @@ said:;
 }
 
 #include "d3d8_water_bake.h" /* the ground's draws looked at and found again (bake_find), bake_one_sheet, water_ground_under */
+#include "d3d8_water_over.h" /* a surface over a bed of tiles (water_over, water_bed) */
 
 /* From water_draw, for a draw that's neither a tile, a water model's nor a sheet: a lit static chunk of the zone's ground
  * reaching the collision's water, looked at once at each place it's drawn (the cache by its vertices, indices and place), and
@@ -1322,7 +1342,7 @@ static void water_ground_pass(const GfxScene* s, int copies, GfxTex* colour_copy
             continue;
         d.buf[0] = g_bake_buf, d.buf_off[0] = b->at * BAKE_STRIDE * 4, d.size[0] = b->n * BAKE_STRIDE * 4;
         d.count = b->n / 3;
-        gfx_draw(&d);
+        water_tris_draw(&d);
         ++drawn, tris += d.count;
     }
     static uint64_t said_ns;
@@ -1389,7 +1409,7 @@ static void water_pass(GfxTex* color, GfxTex* depth, const GfxScene* s)
             water_mirror_bind(d);
             rain_water_bind(d);
         }
-        gfx_draw(d);
+        water_tris_draw(d);
     }
     if (floors)
         water_ground_pass(s, copies, colour_copy, depth_copy, w, h);

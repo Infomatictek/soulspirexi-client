@@ -16,12 +16,14 @@
 
 #include "../gfx/vanacore_gfx.h"
 #include "chatline.hpp"
+#include "chattext.hpp"
 #include "gametext.hpp"
 #include "gamewin.hpp"
 #include "hudwin.hpp"
 #include "imports.hpp"
 #include "itemtips.hpp"
 #include "jplabels.hpp"
+#include "listtext.hpp"
 #include "log.hpp"
 #include "macrotext.hpp"
 #include "scan.hpp"
@@ -111,6 +113,9 @@ bool g_debug = false;
 // [client] macrobar.prefix=0: the macro bar's keys show their numbers alone, whichever letters (d3d8_chatfont.h cf_macro_prefix:
 // the macro bar's windows are told apart and the labels' sprites known for it, with True Font off too)
 bool g_macro_bare = false;
+// [client] mainmenu.font.fixed (1 unset): a main menu label the game squeezes drawn at the font's full size (labeltext.cpp takes
+// one whole only then; 0 leaves it to the letters laid one by one, narrowed as the game's are: d3d8_chatfont_labels.h)
+bool g_label_fixed = true;
 // [client] equip.font=hide: the Equipment window's slot names left out (vanacore_gfx_hide_letters; its window told apart and
 // the labels' sprites known for it, with True Font off too)
 bool g_equip_hide = false;
@@ -206,6 +211,8 @@ void __fastcall letter_hook(void* quad, void* edx, int code, const int* pos, std
 {
     ++g_counts.letters;
     gamewin::letter(code, pos[0], pos[1], sx, sy, colour); // vana.gameui.window: the window drawn now's text, when it's kept
+    if (chattext::letter(quad, code, pos[0], pos[1], colour, sx, sy))
+        return; // (a chat row's: VanaCore's own whole text, chattext.cpp)
     vanacore_gfx_letter_draw(1, static_cast<short>(code), pos[0], pos[1], sx, sy);
     g_letter(quad, edx, code, pos, colour, sx, sy);
     vanacore_gfx_letter_draw(0, 0, 0, 0, 0.0f, 0.0f);
@@ -217,6 +224,7 @@ int __cdecl centred_text_hook(int x, int y, const char* text, std::uint32_t colo
     const bool mark = (centred & 0xFF) != 0; // (the game reads the byte alone)
     if (mark)
         vanacore_gfx_text_centred(1, static_cast<float>(static_cast<short>(x))); // (the game reads x as a short)
+    const chattext::Aligned aligned(mark ? listtext::Align::Centre : listtext::Align::Left); // (the menus' text drawn whole)
     const int result = g_centred_text(x, y, text, colour, sx, sy, centred);
     if (mark)
         vanacore_gfx_text_centred(0, 0.0f);
@@ -227,7 +235,13 @@ int __cdecl centred_text_hook(int x, int y, const char* text, std::uint32_t colo
 // layer as one text, laid by the font to end where the game's do
 int __cdecl right_text_hook(int x, int y, const char* text, std::uint32_t colour, int flag, float sx, float sy)
 {
+    // the party list's and the alliance lists' numbers (HP, MP, TP, a member elsewhere's zone): VanaCore's own text, each
+    // drawn whole in the list's True Font (listtext.cpp), nothing printed here (the game reads x and y as shorts)
+    if (flag == 0 && sx == 1.0f && sy == 1.0f &&
+        listtext::keep_party_number(static_cast<short>(x), static_cast<short>(y), text, colour))
+        return static_cast<short>(x);
     vanacore_gfx_text_right(1);
+    const chattext::Aligned aligned(listtext::Align::Right); // (the menus' text drawn whole: chattext.cpp)
     const int result = g_right_text(x, y, text, colour, flag, sx, sy);
     vanacore_gfx_text_right(0);
     return result;
@@ -245,11 +259,12 @@ void tips_again()
     itemtips::set_lines(g_tips_self, {g_tips_lines, tips_px(g_tips_lines), g_tips_on ? &tips_wide : nullptr, true}, g_set_lines);
 }
 
-// A chat row drawn as chat.font has it: the font's widths and glyphs, chat.shadow's shadow (the log maximized's too, which
-// isn't one of the chat windows chat.cpp knows)
+// A chat row drawn as chat.font has it: laid out by the font's widths, its letters VanaCore's own whole text (chattext.cpp; the
+// log maximized's too, which isn't one of the chat windows chat.cpp knows)
 int __cdecl draw_row_hook(RowArgs args)
 {
     const Drawing drawing;
+    const chattext::Row row;
     ++g_counts.rows;
     return g_draw_row(args);
 }
@@ -583,7 +598,13 @@ struct Want {
     float spacing = 0.0f;         // the interface's pixels more between letters (below 0, closer): the chat's
     float outline = 0.0f;         // a black outline round the letters this wide, the interface's pixels (0 none)
     float outline_opacity = 1.0f; // ... this opaque (0-1)
-    float line = 1.0f;            // the rows' spacing to the game's: the tooltips' (tips.font.lineheight / 16)
+    bool shadow = false;          // a soft shadow under the letters (<prefix>.shadow), in the outline's place: no outline then
+    float shadow_blur = 2.0f;     // ... blurred this much (a Gaussian's sigma), the interface's pixels
+    float shadow_thick = 0.0f;    // ... of letters this much fatter (a stroke's width), the interface's pixels
+    float shadow_x = 0.0f;        // ... moved this far across and down, the interface's pixels
+    float shadow_y = 0.0f;
+    float shadow_opacity = 0.7f;  // ... this dark (0-1)
+    float line = 1.0f;           // the rows' spacing to the game's: the tooltips' (tips.font.lineheight / 16)
     float pad = 0.0f;             // the rows moved down this far, the interface's pixels: the tooltips' (tips.font.padding.top)
     float pad_bottom = 0.0f;      // ... and this much more room below them (tips.font.padding.bottom)
     float widths = 1.0f;          // the game's widths its letters are centred in made this much wider: the tooltips' title's
@@ -824,6 +845,8 @@ Cut cut(const text::Sprite& sprite, float shift)
     return out;
 }
 
+#include "chatfont_shadow.h" // Layer, layer_of, blurred, shadow_cut: a letter's soft shadow
+
 // The atlas's next place for `c`, a shelf at a time, a texel apart (`row`: the shelf's height so far)
 void place(Cut& c, int& x, int& y, int& row)
 {
@@ -885,6 +908,8 @@ void build(int which, float sx, float sy)
     s.outlined = s.style;
     s.stroke = want.outline * sy;
     s.outlined.stroke = static_cast<int>(std::ceil(s.stroke)), s.outlined.exact_stroke = s.stroke;
+    s.shadowed = s.style;
+    s.shadowed.stroke = static_cast<int>(std::ceil(want.shadow_thick * sy)), s.shadowed.exact_stroke = want.shadow_thick * sy;
     s.tried.assign(kCodes, false);
     if (which == kChat)
         std::memcpy(g_ours, g_game, kWidths);
@@ -982,6 +1007,16 @@ void read_outline(const wchar_t* ini, int which, Want& want)
     want.outline = !(outline > 0.0f) ? 0.0f : outline > 4.0f ? 4.0f : outline;
     const float opacity = read_set(ini, key_for(ini, which, L".outline.opacity"), want.outline_opacity * 100.0f);
     want.outline_opacity = (!(opacity > 0.0f) ? 0.0f : opacity > 100.0f ? 100.0f : opacity) / 100.0f;
+    // .shadow 1: a soft shadow in the outline's place (.shadow.blur 0-8, .shadow.x and .y -8 to 8 px, .shadow.opacity percent)
+    // (the switch is each area's own, so General's doesn't turn Menu Lists' on: only the buttons' chain shares it)
+    const bool shares = which == kTitles || which == kMainMenu || which == kActionMenu;
+    want.shadow = read_set(ini, shares ? key_for(ini, which, L".shadow") : std::wstring(kArea[which].prefix) + L".shadow", 0.0f) >= 0.5f;
+    const auto clamp = [](float v, float lo, float hi) { return !(v >= lo) ? lo : v > hi ? hi : v; };
+    want.shadow_blur = clamp(read_set(ini, key_for(ini, which, L".shadow.blur"), 2.0f), 0.0f, 10.0f);
+    want.shadow_thick = clamp(read_set(ini, key_for(ini, which, L".shadow.thickness"), 0.0f), 0.0f, 5.0f);
+    want.shadow_x = clamp(read_set(ini, key_for(ini, which, L".shadow.x"), 0.0f), -8.0f, 8.0f);
+    want.shadow_y = clamp(read_set(ini, key_for(ini, which, L".shadow.y"), want.shadow_x), -8.0f, 8.0f);
+    want.shadow_opacity = clamp(read_set(ini, key_for(ini, which, L".shadow.opacity"), 70.0f), 0.0f, 100.0f) / 100.0f;
 }
 
 // Area `which` from [client] <prefix> (sharp or game; all but the chat's and the menus' menu.font's until they're set), <prefix>.family (none: the default's), .size, .bold, .italic, .uppercase (not the tooltips': each part's capitals are moved by the game's widths, read_part), .outline (read_outline), .spacing (the chat's), on the default font `look`; the titles' the buttons' until set (key_for)
@@ -1213,7 +1248,8 @@ void reload(const wchar_t* ini)
     macrotext::look(colour_of(colour), g_macro_bare); // (the labels drawn whole: macrotext.cpp)
     // a main menu label the game squeezes to fit its button ("Communication"): at the font's full size (mainmenu.font.fixed,
     // on unset: "still small" at 85% wide, 2026-11-09), else (0) its letters narrowed as the game's are, to 85% at most
-    vanacore_gfx_label_fixed(GetPrivateProfileIntW(L"client", L"mainmenu.font.fixed", 1, ini) != 0 ? 1 : 0);
+    g_label_fixed = GetPrivateProfileIntW(L"client", L"mainmenu.font.fixed", 1, ini) != 0;
+    vanacore_gfx_label_fixed(g_label_fixed ? 1 : 0);
     wchar_t slots[16] = {}; // the Equipment window's slot names: game, sharp (True Font) or hide (left out)
     GetPrivateProfileStringW(L"client", kArea[kEquip].prefix, L"", slots, 16, ini);
     g_equip_hide = _wcsicmp(slots, L"hide") == 0;
@@ -1336,12 +1372,26 @@ bool labels_on()
     return g_want[kButtons].on || g_want[kTitles].on || g_want[kMainMenu].on || g_want[kActionMenu].on;
 }
 
+// (a cell past the widths table, a kanji: the game steps on by the full cell for it, kFullWidth. -1 for it made each kanji a
+// run of its own in the menus' whole text, and a run ending on one squeezed to its pen, reported 2026-12-06)
 int game_width(int code)
 {
-    return g_table != nullptr && code >= 0 && code < static_cast<int>(kWidths) ? g_game[code] : -1;
+    if (g_table == nullptr || code < 0)
+        return -1;
+    return code < static_cast<int>(kWidths) ? g_game[code] : kFullWidth;
+}
+
+int drawn_width(int code)
+{
+    if (g_table == nullptr || code < 0)
+        return -1;
+    return code < static_cast<int>(kWidths) ? g_table[code] : kFullWidth;
 }
 
 bool area_on(int area) { return area >= 0 && area < kAreas && g_built[area].on; }
+
+// (as the settings have it: an area left out with its own True Font off is never built, the lists' numbers at size 0)
+bool area_left_out(int area) { return area >= 0 && area < kAreas && g_want[area].none; }
 
 float text_width(int area, const char* text)
 {
@@ -1402,5 +1452,18 @@ bool label_letter(int u, int v, char& c, int& base)
             }
     return false;
 }
+
+bool caption_letter(int u, int v, char& c, int& base)
+{
+    for (int off = 0; off <= 2; ++off) // (the DAT's sprites are within a texel or two of the sheet's ink: cf_label's 2)
+        for (const LabelSprite& s : kCaptionSprites)
+            if (std::abs(s.u - u) <= off && std::abs(s.v - v) <= off) {
+                c = s.c, base = s.row + 10 - v;
+                return true;
+            }
+    return false;
+}
+
+#include "chatfont_whole.h" // label_fixed, area_shadow, shadow_picture: what the texts drawn whole take from an area's font
 
 } // namespace vanacore::chatfont

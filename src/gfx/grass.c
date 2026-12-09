@@ -485,11 +485,13 @@ void grass_configure(const GrassSettings* in)
         reset_world(), relog_textures();
 }
 
+static float g_baked[2] = { 1.0f, 0.0f }; /* (grass_slope.h baked_note) */
 void grass_set_zone(int zone)
 {
     if (zone == g.zone)
         return;
     g.zone = zone;
+    g_baked[0] = 1.0f, g_baked[1] = 0.0f;
     g.ground_known = 0, g.nlit = 0, memset(g.lsum, 0, sizeof g.lsum); /* the new zone's light on its ground taken at once */
     reset_world();
     floor_wait();
@@ -1328,6 +1330,8 @@ static void drop_instances(GMesh* m)
  * the next zone, every tuft's c17 NaN and drawn black (Crescelius, Windurst by the cooking guild, 2026-11-05) */
 static void ground_light_note(const GfxDraw* d)
 {
+    if (!d->vs.lighting)
+        baked_note(d);
     if (!d->vs.lighting || d->vs.src_diffuse != 1 || d->vs.src_ambient != 1)
         return;
     float up[3], len = 0.0f;
@@ -1350,7 +1354,7 @@ static void ground_light_note(const GfxDraw* d)
             L[k] += li->ambient[k] + li->diffuse[k] * ndl;
     }
     for (int k = 0; k < 3; ++k)
-        if (!isfinite(L[k]) || fabsf(L[k]) > 64.0f)
+        if (!gfx_finite(L[k]) || fabsf(L[k]) > 64.0f)
             return;
     for (int k = 0; k < 3; ++k)
         g.lsum[k] += L[k];
@@ -2455,9 +2459,14 @@ static int grass_floor(const float p[3])
     return g.mega && gf.zone == g.zone && gf.npairs && floor_terrain(p, &below, &over) == 2;
 }
 
+/* ... and g_any_height: 255, every bit of a tuft's height band (build_step), where it stands on a floor the player could: ground, no
+ * roof nor canopy, whatever the player's height over it. 0 where the floors don't tell. From a rock in Crawlers' Nest the cave's
+ * floor was bare round it, out to where the band took it in (2026-12-01) */
+static uint32_t g_any_height;
+
 static int floor_grows(const float p[3], int soil)
 {
-    g_cover_tint = g.show_cover ? COVER_YELLOW : 0;
+    g_cover_tint = g.show_cover ? COVER_YELLOW : 0, g_any_height = 0;
     if (gf.zone != g.zone || !gf.npairs)
         return 1;
     int below;
@@ -2471,6 +2480,7 @@ static int floor_grows(const float p[3], int soil)
     if (g_cover_tint && (terrain >= 0 || below))
         g_cover_tint = 0;
     const int wet = terrain == GRASS_WET;
+    g_any_height = wet || (terrain >= 1 && terrain <= 5) ? 255 : 0;
     if (soil && !soil_ok(terrain))
         return 0;
     const int grows = !(wet && g.nowater) && (!g.walkable || (terrain >= 0 ? (terrain >= 1 && terrain <= 5) || wet : !below));
@@ -2626,7 +2636,7 @@ typedef struct KVert /* a kept tuft's corner, as a square is made */
     uint32_t col;
     float u, v;
     float rx, ry, rz;    /* the tuft's root, which it grows and shrinks about */
-    uint32_t keep;       /* D3DCOLOR: red its keep draw (it's left out past the radius's share it's under), green its height band / 32 */
+    uint32_t keep;       /* D3DCOLOR: red its keep draw (it's left out past the radius's share it's under), green its height band / 255 */
 } KVert;
 
 /* ... and as it's kept on the GPU, 24 bytes: a, the root from the square's middle (GChunk.org, in org[3] steps) and u; b, the corner
@@ -2886,8 +2896,8 @@ static int build_step(uint64_t deadline)
         if (n > 400)
             n = 400, ++g.capped;
         /* how far above or below the player its tufts still grow (with 0.3 of their distance, the vertex function's): the ground near
-         * the player's height, not roofs, not canopies */
-        const uint32_t band = (uint32_t)clampf((3.5f + 0.5f * tri->rad) * (255.0f / 32.0f) + 0.5f, 0.0f, 255.0f);
+         * the player's height, not roofs, not canopies; a spot on a known floor at any height (g_any_height) */
+        const uint32_t band = (uint32_t)clampf(3.5f + 0.5f * tri->rad + 0.5f, 0.0f, 255.0f);
         /* the brink of a drop on its edges or corners (find_edges): the tufts near it no wider than their way to it */
         int edgy = 0;
         for (int k = 0; k < 3 && g.edges; ++k)
@@ -2927,7 +2937,7 @@ static int build_step(uint64_t deadline)
             const int grows = floor_grows(pos, g_build.soil);
             if (!grows)
                 continue; /* no ground the player could stand on (grass.walkable): a cart's top, a crate's, a tree's boughs */
-            const uint32_t keep = (uint32_t)tri->lnz << 24 | kd << 16 | band << 8 | tri->lnx; /* (the slope's normal: grass_slope.h) */
+            const uint32_t keep = (uint32_t)tri->lnz << 24 | kd << 16 | (band | g_any_height) << 8 | tri->lnx; /* (the slope's normal: grass_slope.h) */
             const float tone = 0.88f + 0.24f * rnd01(sd + 3u);
             float vf[3], col[3];
             for (int i = 0; i < 3; ++i)
@@ -3196,10 +3206,10 @@ static void kept_state(GfxDraw* d, const GfxScene* s)
         for (int j = 0; j < 4; ++j)
             d->u.vsc[i][j] = vpm[j * 4 + i]; /* column i */
     const float R = g.radius;
-    const float c[][4] = { { s->focus[0], s->focus[1], s->focus[2], 0 }, { 0, 0, 0, 0 },
+    const float c[][4] = { { s->focus[0], s->focus[1], s->focus[2], 0 }, SNOW_C5,
         { -1.0f / (0.2f * R), 5.0f, -1.0f / ((1.0f - KEEP_EDGE) * R), 1.0f / (1.0f - KEEP_EDGE) }, { 0, 1, 0.3f, 1e-6f } };
     memcpy(d->u.vsc[4], c, sizeof c);
-    const float c11[4] = { 2, -1, 4, 32 };
+    const float c11[4] = { 2, -1, 4, 255 };
     memcpy(d->u.vsc[11], c11, sizeof c11);
     d->u.vsc[16][1] = 1.0f / 32767.0f;
     for (int i = 0; i < 3; ++i)
@@ -3319,6 +3329,7 @@ static void kind_light(int flower, float c17[4])
     const float m = g.match > 0.0f && g.ground_known && !flower ? g.match : 0.0f;
     for (int i = 0; i < 3; ++i)
         c17[i] = powf(g.light_shown, 1.0f - m) * (m > 0.0f ? powf(clampf(g.ground_shown[i], 0.05f, 4.0f), m) : 1.0f);
+    baked_tufts(m, c17);
 }
 
 /* the camera's four side planes (its view times projection, row vectors: a point p is in view while p . plane + plane[3] >= 0 for
@@ -3717,7 +3728,7 @@ void grass_scene(GfxTex* color, GfxTex* depth, const GfxScene* s)
             memcpy(g.ground_shown, g.ground_light, sizeof g.ground_shown);
         g.nlit = 0, g.ground_known = 1;
     }
-    light_ease();
+    light_ease(), snow_take();
     scene_one(color, depth, s);
     if (g.tex_full) /* the scene drawn: nothing of this frame's still points at the table */
         tex_make_room();

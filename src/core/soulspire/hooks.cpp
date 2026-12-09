@@ -130,6 +130,46 @@ struct CallPatch {
     }
 };
 
+// imports::jump / imports::detour overwrites the first 5 bytes of a site; restore them on teardown.
+struct JumpPatch {
+    std::uint8_t* site = nullptr;
+    std::uint8_t original[5]{};
+    std::uint8_t installed[5]{};
+
+    bool install(std::uintptr_t address, void* replacement, std::size_t prologue = 0,
+                 void** trampoline = nullptr) noexcept
+    {
+        if (address == 0 || replacement == nullptr)
+            return false;
+        auto* code = reinterpret_cast<std::uint8_t*>(address);
+        std::memcpy(original, code, sizeof(original));
+        if (trampoline != nullptr) {
+            *trampoline = imports::detour(code, prologue, replacement);
+            if (*trampoline == nullptr)
+                return false;
+        } else if (!imports::jump(code, replacement)) {
+            return false;
+        }
+        std::memcpy(installed, code, sizeof(installed));
+        site = code;
+        return true;
+    }
+
+    void uninstall() noexcept
+    {
+        if (site == nullptr || std::memcmp(site, installed, sizeof(installed)) != 0)
+            return;
+        DWORD protect = 0;
+        if (!VirtualProtect(site, sizeof(original), PAGE_EXECUTE_READWRITE, &protect))
+            return;
+        std::memcpy(site, original, sizeof(original));
+        FlushInstructionCache(GetCurrentProcess(), site, sizeof(original));
+        DWORD ignored = 0;
+        VirtualProtect(site, sizeof(original), protect, &ignored);
+        site = nullptr;
+    }
+};
+
 using ActionIconFn   = void*(__cdecl*)(std::uint32_t, std::uint32_t);
 using CanShowSpellFn = std::uint8_t(__cdecl*)(const std::uint8_t*);
 using JobLookupFn    = const char*(__cdecl*)(int, int);
@@ -177,6 +217,15 @@ CallPatch g_menuwind_next_button_patch{};
 CallPatch g_can_equip_in_slot_patch{};
 CallPatch g_model_part_add_mesh_patch{};
 CallPatch g_model_part_mark_sub_bone_patch{};
+JumpPatch g_can_use_spell_patch{};
+JumpPatch g_missing_spell_bit_patch{};
+JumpPatch g_menuwind_key_item_patch{};
+JumpPatch g_sub_weapon_equip_patch{};
+JumpPatch g_sub_menu_filter_patch{};
+JumpPatch g_sub_2h_main_equip_patch{};
+JumpPatch g_pc_sub_model_resolve_patch{};
+JumpPatch g_attach_equip_model_patch{};
+JumpPatch g_model_mesh_draw_patch{};
 
 std::uintptr_t g_orig_magic_name = 0;
 std::uintptr_t g_orig_magic_desc = 0;
@@ -2340,7 +2389,9 @@ void install_if_ready()
         st.disposition = "migrated";
         if (can_use_at != 0) {
             st.rva = static_cast<std::uint32_t>(can_use_at - base);
-            if (imports::detour<CanShowSpellFn>(reinterpret_cast<CanShowSpellFn>(can_use_at), 5, &hook_magic_filter, g_orig_can_use_spell)) {
+            void* trampoline = nullptr;
+            if (g_can_use_spell_patch.install(can_use_at, reinterpret_cast<void*>(&hook_magic_filter), 5, &trampoline)) {
+                g_orig_can_use_spell = reinterpret_cast<CanShowSpellFn>(trampoline);
                 st.installed = true;
                 st.detail = "detour installed (5B)";
                 caps |= kCapMagicVisibility;
@@ -2375,7 +2426,7 @@ void install_if_ready()
         if (missing_bit_at != 0) {
             st.rva = static_cast<std::uint32_t>(missing_bit_at - base);
             g_missing_spell_resume = missing_bit_at + 5;
-            if (imports::jump(reinterpret_cast<void*>(missing_bit_at), reinterpret_cast<void*>(&thunk_missing_spell_bit))) {
+            if (g_missing_spell_bit_patch.install(missing_bit_at, reinterpret_cast<void*>(&thunk_missing_spell_bit))) {
                 st.installed = true;
                 st.detail = "prologue jump installed (5B)";
                 caps |= kCapSpellEligibility;
@@ -2467,7 +2518,7 @@ void install_if_ready()
         if (mw_key_at != 0) {
             st.rva = static_cast<std::uint32_t>(mw_key_at - base);
             g_menuwind_key_item_resume = mw_key_at + 5;
-            if (imports::jump(reinterpret_cast<void*>(mw_key_at), reinterpret_cast<void*>(&thunk_menuwind_key_item))) {
+            if (g_menuwind_key_item_patch.install(mw_key_at, reinterpret_cast<void*>(&thunk_menuwind_key_item))) {
                 st.installed = true;
                 st.detail = "prologue jump installed (5B)";
                 mw_k = true;
@@ -2495,8 +2546,8 @@ void install_if_ready()
                                           g_can_equip_in_slot_patch, reinterpret_cast<void*>(&hook_can_equip_in_slot),
                                           0u, g_orig_can_equip_in_slot);
 
-    auto install_jump = [&](const char* id, const char* group, const char* pat, void* repl,
-                            std::uintptr_t& out_at) {
+    auto install_jump = [&](const char* id, const char* group, const char* pat, JumpPatch& patch,
+                            void* repl, std::uintptr_t& out_at) {
         HookStatus st{};
         st.id = id;
         st.group = group;
@@ -2505,7 +2556,7 @@ void install_if_ready()
         out_at = scan::find(ffxi, pat);
         if (out_at != 0) {
             st.rva = static_cast<std::uint32_t>(out_at - base);
-            if (imports::jump(reinterpret_cast<void*>(out_at), repl)) {
+            if (patch.install(out_at, repl)) {
                 st.installed = true;
                 st.detail = "prologue jump installed (5B)";
             } else {
@@ -2524,7 +2575,7 @@ void install_if_ready()
         g_sub_weapon_deny_resume  = sub_weap_at + 5u;
         g_sub_weapon_allow_resume = sub_weap_at + 0x0Fu;
     }
-    const bool w_sub_equip = install_jump("sub_weapon_equip", "weapons", kPatSubWeaponEquip,
+    const bool w_sub_equip = install_jump("sub_weapon_equip", "weapons", kPatSubWeaponEquip, g_sub_weapon_equip_patch,
                                           reinterpret_cast<void*>(&thunk_sub_weapon_equip), sub_weap_at);
 
     std::uintptr_t sub_menu_at = scan::find(ffxi, kPatSubMenuFilter);
@@ -2532,7 +2583,7 @@ void install_if_ready()
         g_sub_menu_allow_resume = sub_menu_at + 5u;
         g_sub_menu_skip_resume  = sub_menu_at + 0x64u;
     }
-    const bool w_sub_menu = install_jump("sub_menu_filter", "weapons", kPatSubMenuFilter,
+    const bool w_sub_menu = install_jump("sub_menu_filter", "weapons", kPatSubMenuFilter, g_sub_menu_filter_patch,
                                          reinterpret_cast<void*>(&thunk_sub_menu_filter), sub_menu_at);
 
     std::uintptr_t sub_2h_at = scan::find(ffxi, kPatSub2HMainEquip);
@@ -2540,7 +2591,7 @@ void install_if_ready()
         g_sub_2h_main_deny_resume  = sub_2h_at + 5u;
         g_sub_2h_main_allow_resume = sub_2h_at + 0x32u;
     }
-    const bool w_sub_2h = install_jump("sub_2h_main_equip", "weapons", kPatSub2HMainEquip,
+    const bool w_sub_2h = install_jump("sub_2h_main_equip", "weapons", kPatSub2HMainEquip, g_sub_2h_main_equip_patch,
                                        reinterpret_cast<void*>(&thunk_sub_2h_main_equip), sub_2h_at);
 
     if (w_sub_equip)
@@ -2556,7 +2607,7 @@ void install_if_ready()
         g_flintlock_pair_assets = dats::rom_path(first) == L"ROM\\448\\1.DAT" &&
                                   GetFileAttributesW(dats::path(first).c_str()) != INVALID_FILE_ATTRIBUTES;
     }
-    const bool w_pc_sub = install_jump("pc_sub_model_resolve", "weapons", kPatPcSubModelResolve,
+    const bool w_pc_sub = install_jump("pc_sub_model_resolve", "weapons", kPatPcSubModelResolve, g_pc_sub_model_resolve_patch,
                                        reinterpret_cast<void*>(&thunk_pc_sub_model_resolve), pc_sub_at);
     if (w_pc_sub)
         caps |= kCapWeaponModelResolve;
@@ -2572,8 +2623,10 @@ void install_if_ready()
         st.disposition = "migrated";
         if (attach_at != 0) {
             st.rva = static_cast<std::uint32_t>(attach_at - base);
-            if (imports::detour<AttachEquipModelFn>(reinterpret_cast<AttachEquipModelFn>(attach_at), 5,
-                                                    &hook_attach_equip_model, g_orig_attach_equip_model)) {
+            void* trampoline = nullptr;
+            if (g_attach_equip_model_patch.install(attach_at, reinterpret_cast<void*>(&hook_attach_equip_model),
+                                                   5, &trampoline)) {
+                g_orig_attach_equip_model = reinterpret_cast<AttachEquipModelFn>(trampoline);
                 st.installed = true;
                 st.detail = "detour installed (5B)";
                 w_attach = true;
@@ -2619,7 +2672,7 @@ void install_if_ready()
     std::uintptr_t mesh_draw_at = scan::find(ffxi, kPatModelMeshDraw);
     if (mesh_draw_at != 0)
         g_model_mesh_draw_resume = mesh_draw_at + 15u;
-    const bool w_mesh_draw = install_jump("model_mesh_draw", "weapons", kPatModelMeshDraw,
+    const bool w_mesh_draw = install_jump("model_mesh_draw", "weapons", kPatModelMeshDraw, g_model_mesh_draw_patch,
                                           reinterpret_cast<void*>(&thunk_model_mesh_draw), mesh_draw_at);
 
     if (w_attach && w_add_mesh && w_mesh_draw)
@@ -2667,6 +2720,15 @@ void uninstall()
     g_can_equip_in_slot_patch.uninstall();
     g_model_part_add_mesh_patch.uninstall();
     g_model_part_mark_sub_bone_patch.uninstall();
+    g_can_use_spell_patch.uninstall();
+    g_missing_spell_bit_patch.uninstall();
+    g_menuwind_key_item_patch.uninstall();
+    g_sub_weapon_equip_patch.uninstall();
+    g_sub_menu_filter_patch.uninstall();
+    g_sub_2h_main_equip_patch.uninstall();
+    g_pc_sub_model_resolve_patch.uninstall();
+    g_attach_equip_model_patch.uninstall();
+    g_model_mesh_draw_patch.uninstall();
     g_res_mgr_slot = nullptr;
     g_orig_resolve_resource = nullptr;
     g_berserker_sub_swap_log_count.store(0u, std::memory_order_relaxed);

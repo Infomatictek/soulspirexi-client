@@ -19,25 +19,43 @@ REPLACED_BRANDING_ASSETS = {
 
 # Upstream proprietary Vekien artwork that must be deleted (not distributed).
 FORBIDDEN_UPSTREAM_ARTWORK = [
+    "assets/appbg.png",
     "assets/banner.png",
+    "assets/discord_cover.png",
     "assets/download.png",
+    "assets/download_retail.png",
     "assets/logo_text.png",
     "assets/logo_text_transparent.png",
+    "assets/play.png",
+    "assets/pol.png",
     "addons/vanacore/vana/banner.png",
+    "app/res/VanaCore.ico",
+    "app/res/background.jpg",
+    "app/res/logo.png",
+    "app/res/pol.png",
+    "app/res/server_catseyexi.png",
+    "installer/background.png",
+    "installer/logo.png",
+    "installer/wizard.png",
 ]
 
 FORBIDDEN_FILES = [
+    ".github/workflows/app.yaml",
+    ".github/workflows/installer.yaml",
     ".github/workflows/release.yaml",
     ".github/workflows/promote.yaml",
+    ".github/scripts/bundle_app.ps1",
     ".github/scripts/push_build.py",
 ]
 
 BASE_FORBIDDEN_STRINGS = [
     ("src/launcher/settings.hpp", "server.catseyexi.com"),
     ("src/launcher/main.cpp", "CatsEyeXI"),
+    ("src/core/dllmain.cpp", " - CatsEyeXI"),
     ("src/core/pivot.cpp", 'L"catseyexi"'),
     ("src/core/discord.cpp", "1560327334966337547"),
     ("src/core/discord.cpp", '"CatsEyeXI"'),
+    ("src/core/discord.cpp", "App::CatsEyeXI"),
     ("src/core/gmicons_staff.h", "server.catseyexi.com"),
     ("src/core/gmicons_staff.h", "kCatsEyeXI"),
     ("addons/vanacore/vana/data.lua", "'catseyexi'"),
@@ -59,9 +77,10 @@ BASE_REQUIRED_MARKERS = [
     ("src/launcher/main.cpp", "--password-stdin"),
     ("src/launcher/main.cpp", "read_password_stdin"),
     ("src/launcher/main.cpp", "SecureZeroMemory"),
+    ("src/launcher/main.cpp", "plaintext_password_in_ini"),
     ("src/core/pivot.cpp", 'L"soulspirexi"'),
     ("LICENSING.md", "https://github.com/Infomatictek/soulspirexi-client"),
-    ("LICENSING.md", "04545ec52120c2df527ac3c0c4ab32392cfc10c5"),
+    ("LICENSING.md", "79a4c6f668fbe9260bf9c5e55f22192b70adaead"),
 ]
 
 COMPAT_REQUIRED_MARKERS = [
@@ -145,10 +164,13 @@ def main() -> int:
 
     if args.package_dir is not None:
         pkg = args.package_dir
-        for req in ("VanaCore.exe", "VanaCore.Core.dll", "LICENSE.txt", "LICENSING.md", "THIRD_PARTY_NOTICES.md",
+        for req in ("VanaCore.exe", "VanaCore.Core.dll", "LuaCore.dll", "LICENSE.txt", "LICENSING.md", "THIRD_PARTY_NOTICES.md",
                     "vanacore.soulspire-minimal.ini", "README-SOULSPIRE-EXPERIMENTAL.txt", "scripts/boot.txt"):
             if not (pkg / req).is_file():
                 errors.append(f"Built package missing required file: {req}")
+        for forbidden_pkg in ("ffximain_functions.bin", "VanaCore.Core.map"):
+            if (pkg / forbidden_pkg).exists():
+                errors.append(f"Built package must not ship private/profiler file: {forbidden_pkg}")
         if (pkg / "dlss" / "nvngx_dlssnr.dll").exists():
             errors.append("Built package must NEVER contain unreleased nvngx_dlssnr.dll")
 

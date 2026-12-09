@@ -8,7 +8,7 @@
 // where the game's own zoom narrows and widens the field of view. [camera] fov sets the field of view.
 // [camera] offset.x, offset.y move the camera aside, your character that far from the screen's middle; [camera] lock takes
 // the camera along with your character at once. [camera] view.reset: the controller's Change View button turns the camera
-// round behind your character instead of switching to first person. [camera] zoom.speed, distance.remember, mouse.edgeturn (the
+// round behind your character instead of switching to first person. [camera] zoom.speed, mouse.edgeturn (the
 // cursor at the window's edge turning the camera), mouse.noleftdrag (a left-button drag not moving the camera), behind (the camera swinging round behind your character as it moves) and
 // freelook (the camera turning without turning your character as it walks). /freecam detaches the camera from your character
 // altogether: it flies where you send it while your character stands still.
@@ -16,7 +16,7 @@
 namespace vanacore::camera {
 
 // `ini` (vanacore.ini): [camera] is read from it, and again whenever it changes. Every game's zoom starts
-// at [camera] distance (6); the zoom itself isn't saved.
+// 8 out (within [camera] distance.min and distance.max); the zoom itself isn't saved.
 void install(const wchar_t* ini);
 
 // Once a frame on the game's thread: finds the game's camera the first time zoom=distance wants it (once
@@ -25,7 +25,7 @@ void install(const wchar_t* ini);
 // and a zone's loading have the game's own camera.
 void on_frame();
 
-// A [camera] setting (fov, turn, turn.vertical, battle.distance, battle.range, distance, distance.max, zoom.speed, behind.speed,
+// A [camera] setting (fov, turn, turn.vertical, battle.distance, battle.range, distance.max, zoom.speed, behind.speed,
 // behind.delay, offset.x, offset.y) as the /vana
 // window's slider is dragged:
 // applied at once, without vanacore.ini, which the window writes when the slider is let go. Game thread.
@@ -49,8 +49,8 @@ void dump_trace();
 int free_look(int want);
 
 // /freecam: the camera detached from the character, flown with W A S D (E or Space up, Q or C down, Shift fast, the wheel the
-// speed) and turned with the mouse (the right button held) or the arrow keys. The character stands still: those keys, the numpad's
-// arrows, the right button, the mouse's movement while it's held and the wheel don't reach the game. Off again, the game's camera
+// speed) and turned with the mouse (either button held) or the arrow keys. The character stands still: those keys, the numpad's
+// arrows, the buttons, the mouse's movement while one's held and the wheel don't reach the game. Off again, the game's camera
 // is where it was. Off by itself with a zone. `want`: 1 on, 0 off, -1 the other way. Returns 1 on, 0 off, -1 the game's camera
 // view wasn't found (it stays off), -2 no character in the world. Game thread.
 int free_cam(int want);
@@ -100,12 +100,12 @@ bool takes_key(unsigned dik, unsigned modifiers);
 bool takes_letter(unsigned dik, unsigned modifiers);
 
 // While it's on, from the game window's procedure (the game reads its mouse from the window's messages; it makes no DirectInput
-// mouse): a mouse message that's the free camera's, so the game doesn't see it. The wheel (the camera's speed), the right button
-// (a press and its release, if the press was the camera's) and the mouse's movement while it's held, which turns the camera: the
+// mouse): a mouse message that's the free camera's, so the game doesn't see it. The wheel (the camera's speed), the left and right
+// buttons (a press and its release, if the press was the camera's) and the mouse's movement while one's held, which turns the camera: the
 // cursor is hidden and held where the button went down meanwhile, and shows there again when it's let go. Game thread.
 bool fly_mouse(UINT message, WPARAM wparam);
 
-// The right button is held for the free camera's turn: the window's procedure gives fly_mouse() the mouse before VanaCore's own
+// A button is held for the free camera's turn: the window's procedure gives fly_mouse() the mouse before VanaCore's own
 // windows then (one under the cursor, where it's held, took its movement, and the camera jumped by all of it
 // once the cursor came out from under it)
 bool fly_dragging();
