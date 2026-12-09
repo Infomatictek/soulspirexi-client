@@ -122,19 +122,36 @@ jobs:
           New-Item -ItemType Directory -Force -Path $equipDir | Out-Null
           $equipCfg = Join-Path $env:TEMP "soulspire-equip-test-config.json"
           '{"rules":[{"jobId":1,"branch":2,"minEffectiveLevel":10,"mode":"dual_2h","mainSkillMask":64,"subSkillMask":64}]}' | Set-Content -LiteralPath $equipCfg -Encoding ascii
-          $equipCmd = "call `"$vcvars32`" >nul && cl /nologo /EHsc /std:c++20 /O2 /I src\core src\core\test\equipment_slots_test.cpp src\core\soulspire\state.cpp /Fo`"$equipDir\\`" /Fe`"$equipDir\equipment_slots_test.exe`" && `"$equipDir\equipment_slots_test.exe`" `"$equipCfg`""
-          cmd /c $equipCmd
-          if ($LASTEXITCODE -ne 0) { throw "equipment_slots_test failed with exit code $LASTEXITCODE" }
+          $equipCmdFile = Join-Path $equipDir "run_equip_test.cmd"
+          @(
+            "@echo off"
+            "setlocal"
+            "set `"PATH=%ProgramFiles(x86)%\Microsoft Visual Studio\Installer;%PATH%`""
+            "call `"$vcvars32`" >nul || exit /b 1"
+            "cl /nologo /EHsc /std:c++20 /O2 /I src\core src\core\test\equipment_slots_test.cpp src\core\soulspire\state.cpp /Fo`"$equipDir/`" /Fe`"$equipDir\equipment_slots_test.exe`" || exit /b 1"
+            "`"$equipDir\equipment_slots_test.exe`" `"$equipCfg`" || exit /b 1"
+          ) | Set-Content -LiteralPath $equipCmdFile -Encoding ascii
+          cmd /c $equipCmdFile
+          if ($LASTEXITCODE -ne 0) {
+            Write-Host "::error::equipment_slots_test failed with exit code $LASTEXITCODE"
+            throw "equipment_slots_test failed with exit code $LASTEXITCODE"
+          }
           Remove-Item -LiteralPath $equipCfg -Force -ErrorAction SilentlyContinue
           "equipment_slots_test=passed" >> $env:GITHUB_OUTPUT
 
           # Run real VanaCore LuaJIT and LuaCore parity tests
           cmd /c tools\luatest\run.cmd
-          if ($LASTEXITCODE -ne 0) { throw "tools\luatest\run.cmd failed with exit code $LASTEXITCODE" }
+          if ($LASTEXITCODE -ne 0) {
+            Write-Host "::error::tools\luatest\run.cmd failed with exit code $LASTEXITCODE"
+            throw "tools\luatest\run.cmd failed with exit code $LASTEXITCODE"
+          }
           "luatest=passed" >> $env:GITHUB_OUTPUT
 
           cmd /c tools\luacoretest\run.cmd
-          if ($LASTEXITCODE -ne 0) { throw "tools\luacoretest\run.cmd failed with exit code $LASTEXITCODE" }
+          if ($LASTEXITCODE -ne 0) {
+            Write-Host "::error::tools\luacoretest\run.cmd failed with exit code $LASTEXITCODE"
+            throw "tools\luacoretest\run.cmd failed with exit code $LASTEXITCODE"
+          }
           "luacoretest=passed" >> $env:GITHUB_OUTPUT
 
       - name: Stage SoulspireXI minimal runtime files if present

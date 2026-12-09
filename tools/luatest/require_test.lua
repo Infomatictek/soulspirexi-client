@@ -70,6 +70,8 @@ local function path_for(flavour, folder, install, libs)
             active = not matched
         elseif line:match('^%s*}%s*$') then
             active = true
+        elseif line:match('^%s*luacore::ensure%(%);%s*$') then
+            -- native LuaCore initialization does not alter package.path
         elseif line:match('^%s*set_string%(L, "path", path%);%s*$') then
             -- the end of the section's text
         else
