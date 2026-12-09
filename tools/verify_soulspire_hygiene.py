@@ -3,8 +3,11 @@
 from __future__ import annotations
 
 import argparse
+import re
 import sys
 from pathlib import Path
+
+LEGACY_NAMESPACE_RE = re.compile(r"\b(overlords?xi|overlords|overlords_[a-z0-9_]+|ox_combat_session)\b", re.IGNORECASE)
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -79,9 +82,19 @@ BASE_REQUIRED_MARKERS = [
     ("src/launcher/main.cpp", "SecureZeroMemory"),
     ("src/launcher/main.cpp", "plaintext_password_in_ini"),
     ("src/core/pivot.cpp", 'L"soulspirexi"'),
+    ("src/core/VanaCore.Core.rc", '"CompanyName", "SoulspireXI"'),
+    ("src/core/VanaCore.Core.rc", "SoulspireXI Client"),
+    ("README-SOULSPIRE-EXPERIMENTAL.txt", "79a4c6f668fbe9260bf9c5e55f22192b70adaead"),
     ("LICENSING.md", "https://github.com/Infomatictek/soulspirexi-client"),
     ("LICENSING.md", "79a4c6f668fbe9260bf9c5e55f22192b70adaead"),
+    ("src/core/loader_lobby.h", "verify_lobby_peer_key"),
+    ("src/launcher/settings.hpp", "key_check = true"),
 ]
+
+BASE_FORBIDDEN_STRINGS.extend([
+    ("src/core/loader_lobby.h", "going on"),
+    ("src/launcher/settings.hpp", "key_check = false"),
+])
 
 COMPAT_REQUIRED_MARKERS = [
     ("src/core/lua_api.hpp", "ashita_interface = 4.30"),
@@ -162,6 +175,21 @@ def main() -> int:
         elif rel.endswith(".png") and p.stat().st_size > 500_000:
             errors.append(f"Suspiciously large PNG ({p.stat().st_size}B) at {rel} — verify Vekien logo was replaced")
 
+    # BRAND-001 / DEC-033 permanent SoulspireXI namespace hygiene across Soulspire-owned client sources
+    for scan_dir in ("src/core/soulspire", "src/launcher"):
+        base = ROOT / scan_dir
+        if not base.is_dir():
+            continue
+        for p in sorted(base.rglob("*")):
+            if not p.is_file() or p.suffix.lower() not in (".h", ".hpp", ".c", ".cpp", ".ini", ".txt"):
+                continue
+            txt = p.read_text(encoding="utf-8", errors="replace")
+            hits = sorted({m.group(0) for m in LEGACY_NAMESPACE_RE.finditer(txt)})
+            if hits:
+                errors.append(
+                    f"BRAND-001 legacy namespace identifier(s) {', '.join(hits)} found in {p.relative_to(ROOT).as_posix()}"
+                )
+
     if args.package_dir is not None:
         pkg = args.package_dir
         for req in ("VanaCore.exe", "VanaCore.Core.dll", "LuaCore.dll", "LICENSE.txt", "LICENSING.md", "THIRD_PARTY_NOTICES.md",
@@ -171,6 +199,8 @@ def main() -> int:
         for forbidden_pkg in ("ffximain_functions.bin", "VanaCore.Core.map"):
             if (pkg / forbidden_pkg).exists():
                 errors.append(f"Built package must not ship private/profiler file: {forbidden_pkg}")
+        if (pkg / "addons" / "vanacore" / "libs" / "gamedata").exists():
+            errors.append("Built package must not ship un-cleared game-derived addons/vanacore/libs/gamedata tables")
         if (pkg / "dlss" / "nvngx_dlssnr.dll").exists():
             errors.append("Built package must NEVER contain unreleased nvngx_dlssnr.dll")
 

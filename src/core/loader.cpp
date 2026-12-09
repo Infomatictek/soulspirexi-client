@@ -28,6 +28,7 @@
 #include "client.hpp"
 #include "imports.hpp"
 #include "loader_startup.hpp"
+#include "loader_trust.hpp"
 #include "log.hpp"
 #include "overlay.hpp"
 #include "scan.hpp"
@@ -857,6 +858,10 @@ int run_game(const BootInfo& boot)
     void* polcore = nullptr;
     void* game = nullptr;
     do {
+        if (!lobby_security_ready(g_login)) {
+            report(L"refusing TLS lobby/profile startup without an authenticated server key");
+            break;
+        }
         // The lobby's data link (and its view relay, over TLS), and PlayOnline's profile server
         std::uint16_t profile_port = 0;
         if (!data_connect(server) || !view_relay_start(view_thread) || !start_profile(profile_thread, profile_port))

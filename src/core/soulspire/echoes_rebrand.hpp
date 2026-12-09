@@ -118,16 +118,27 @@ inline bool echoes_iequals(std::string_view a, std::string_view b) noexcept
     return true;
 }
 
-inline bool echoes_matches_word_at(std::string_view s, std::size_t pos, std::string_view needle) noexcept
+inline bool echoes_matches_word_at(
+    std::string_view s,
+    std::size_t pos,
+    bool prev_is_word,
+    std::string_view needle,
+    bool case_sensitive = false) noexcept
 {
-    if (pos + needle.size() > s.size())
-        return false;
-    if (pos > 0 && echoes_is_word_char(static_cast<unsigned char>(s[pos - 1])))
+    if (prev_is_word || pos + needle.size() > s.size())
         return false;
     const std::size_t end = pos + needle.size();
     if (end < s.size() && echoes_is_word_char(static_cast<unsigned char>(s[end])))
         return false;
+    if (case_sensitive)
+        return s.substr(pos, needle.size()) == needle;
     return echoes_iequals(s.substr(pos, needle.size()), needle);
+}
+
+inline bool echoes_matches_word_at(std::string_view s, std::size_t pos, std::string_view needle) noexcept
+{
+    const bool prev_is_word = (pos > 0) && echoes_is_word_char(static_cast<unsigned char>(s[pos - 1]));
+    return echoes_matches_word_at(s, pos, prev_is_word, needle, false);
 }
 
 inline std::string echoes_trim(std::string_view s)
@@ -142,29 +153,34 @@ inline std::string echoes_trim(std::string_view s)
 }
 
 // Returns true for non-conversational FFXI chat log modes (system/game/battle notices).
-// Strictly excludes player chat channels so player messages are never modified.
+// Strictly excludes player chat channels (matching kModeNames in chat.cpp) so player messages
+// are never modified, while allowing combat/battle log modes (including 20..56, 121, 148, 206).
 inline bool is_system_rebrand_chat_mode(std::uint8_t mode) noexcept
 {
     switch (mode) {
         case 1:   // Say (outgoing)
         case 2:   // Shout (outgoing)
+        case 3:   // Yell (outgoing)
         case 4:   // Tell (outgoing)
         case 5:   // Party (outgoing)
         case 6:   // Linkshell (outgoing)
         case 7:   // Emote (outgoing)
         case 9:   // Say (incoming)
         case 10:  // Shout (incoming)
-        case 11:  // Yell (outgoing)
+        case 11:  // Yell (incoming)
         case 12:  // Tell (incoming)
         case 13:  // Party (incoming)
         case 14:  // Linkshell (incoming)
         case 15:  // Emote (incoming)
-        case 26:  // Yell (incoming)
-        case 27:  // Linkshell 2 (outgoing)
-        case 28:  // Linkshell 2 (incoming)
-        case 212: // Unity chat
-        case 213: // Linkshell 2 (alt)
-        case 214: // Linkshell 2 (alt)
+        case 211: // Unity (outgoing)
+        case 212: // Unity (incoming)
+        case 213: // Linkshell 2 (outgoing)
+        case 214: // Linkshell 2 (incoming)
+        case 217: // Linkshell 2 (alt)
+        case 219: // Assist
+        case 220: // Assist
+        case 221: // Assist
+        case 222: // Assist
             return false;
         default:
             return true;
@@ -172,8 +188,9 @@ inline bool is_system_rebrand_chat_mode(std::uint8_t mode) noexcept
 }
 
 // Rewrites player-facing FFXI Trust / Alter Ego / Soul Companion text to Soul Echoes terminology.
-// Preserves FFXI color/control byte sequences (0x1E, 0x1F, 0x7F, 0xFD) and leaves unrelated words
-// ("entrust", "distrust", "trusted", "trustworthy") untouched.
+// Preserves FFXI color/control byte sequences (0x1E, 0x1F, 0x7F, 0xFD), tracks word boundaries
+// accurately across alphanumeric control parameter bytes, and leaves unrelated words
+// ("entrust", "distrust", "trusted", "trustworthy", generic lowercase "trust"/"trusts") untouched.
 inline std::string rebrand_echoes_text(std::string_view input)
 {
     if (input.empty())
@@ -202,49 +219,86 @@ inline std::string rebrand_echoes_text(std::string_view input)
     struct Rule {
         std::string_view from;
         std::string_view to;
+        bool case_sensitive;
+        bool check_word_end;
     };
     static constexpr Rule kRules[] = {
-        {"Soul Companions", "Soul Echoes"},
-        {"Soul Companion",  "Soul Echo"},
-        {"Trust magic",     "Soul Echoes"},
-        {"Trust spells",    "Soul Echoes spells"},
-        {"Trust spell",     "Soul Echo spell"},
-        {"an alter ego",    "a Soul Echo"},
-        {"An alter ego",    "A Soul Echo"},
-        {"alter egos",      "Soul Echoes"},
-        {"alter ego",       "Soul Echo"},
-        {"Release Trust",   "Dismiss Echo"},
-        {"Return Trust",    "Dismiss Echo"},
-        {"Call Trust",      "Summon Echo"},
-        {"Trusts",          "Soul Echoes"},
+        {"Soul Companions",     "Soul Echoes",            false, true},
+        {"Soul Companion",      "Soul Echo",              false, true},
+        {"Trust custom engage", "Soul Echo custom engage", false, true},
+        {"Trust engage",        "Soul Echo engage",       false, true},
+        {"Trust magic",         "Soul Echoes",            false, true},
+        {"Trust spells",        "Soul Echoes spells",     false, true},
+        {"Trust spell",         "Soul Echo spell",        false, true},
+        {"Trust members",       "Soul Echoes",            false, true},
+        {"Trust member",        "Soul Echo",              false, true},
+        {"Trust NPCs",          "Soul Echoes",            false, true},
+        {"Trust NPC",           "Soul Echo",              false, true},
+        {"Trust party",         "Soul Echo party",        false, true},
+        {"An alter ego",        "A Soul Echo",            true,  true},
+        {"An Alter Ego",        "A Soul Echo",            true,  true},
+        {"an alter ego",        "a Soul Echo",            false, true},
+        {"alter egos",          "Soul Echoes",            false, true},
+        {"alter ego",           "Soul Echo",              false, true},
+        {"Release Trust",       "Dismiss Echo",           false, true},
+        {"Return Trust",        "Dismiss Echo",           false, true},
+        {"Dismiss Trust",       "Dismiss Echo",           false, true},
+        {"Call Trust",          "Summon Echo",            false, true},
+        {"Summon Trust",        "Summon Echo",            false, true},
+        {"A Trust",             "A Soul Echo",            true,  true},
+        {"a Trust",             "a Soul Echo",            true,  true},
+        {"Your Trust",          "Your Soul Echo",         true,  true},
+        {"your Trust",          "your Soul Echo",         true,  true},
+        {"The Trust",           "The Soul Echo",          true,  true},
+        {"the Trust",           "the Soul Echo",          true,  true},
+        {"Trust's",             "Soul Echo's",            true,  true},
+        {"Trust:",              "Echo:",                  true,  false},
+        {"Trusts",              "Soul Echoes",            true,  true},
     };
 
     std::string out;
     out.reserve(input.size() + 16);
     std::size_t i = 0;
+    bool prev_is_word = false;
     while (i < input.size()) {
         const unsigned char b = static_cast<unsigned char>(input[i]);
-        // Preserve FFXI control / color / auto-translate sequences verbatim.
+        // Preserve FFXI control / color / auto-translate sequences verbatim and reset word-boundary state
+        // so alphanumeric color parameter bytes (e.g. 0x1E 0x43, 0x1F 0x79) never block matching.
         if (b == 0x1E || b == 0x1F || b == 0x7F) {
             const std::size_t take = (i + 2 <= input.size()) ? 2 : 1;
             out.append(input.substr(i, take));
             i += take;
+            prev_is_word = false;
             continue;
         }
         if (b == 0xFD) {
             const std::size_t take = (i + 6 <= input.size()) ? 6 : (input.size() - i);
             out.append(input.substr(i, take));
             i += take;
+            prev_is_word = false;
             continue;
         }
 
         bool matched = false;
         for (const auto& r : kRules) {
-            if (echoes_matches_word_at(input, i, r.from)) {
-                out.append(r.to);
-                i += r.from.size();
-                matched = true;
-                break;
+            if (r.check_word_end) {
+                if (echoes_matches_word_at(input, i, prev_is_word, r.from, r.case_sensitive)) {
+                    out.append(r.to);
+                    i += r.from.size();
+                    prev_is_word = !r.to.empty() && echoes_is_word_char(static_cast<unsigned char>(r.to.back()));
+                    matched = true;
+                    break;
+                }
+            } else {
+                if (!prev_is_word && i + r.from.size() <= input.size() &&
+                    (r.case_sensitive ? (input.substr(i, r.from.size()) == r.from)
+                                      : echoes_iequals(input.substr(i, r.from.size()), r.from))) {
+                    out.append(r.to);
+                    i += r.from.size();
+                    prev_is_word = !r.to.empty() && echoes_is_word_char(static_cast<unsigned char>(r.to.back()));
+                    matched = true;
+                    break;
+                }
             }
         }
         if (matched)
@@ -252,13 +306,15 @@ inline std::string rebrand_echoes_text(std::string_view input)
 
         // Standalone "Trust" in prose (only when capitalized as the FFXI mechanic name,
         // avoiding generic lowercase English verb "trust" such as "trust where it came from").
-        if (input[i] == 'T' && echoes_matches_word_at(input, i, "Trust")) {
+        if (input[i] == 'T' && echoes_matches_word_at(input, i, prev_is_word, "Trust", true)) {
             out.append(kSoulEchoesSystemName);
             i += 5;
+            prev_is_word = true;
             continue;
         }
 
         out.push_back(input[i]);
+        prev_is_word = echoes_is_word_char(b);
         ++i;
     }
     return out;

@@ -38,8 +38,8 @@ struct Settings {
     std::uint16_t view_port = 0; // [server] viewport=   the lobby's view port; 0: 54001
     std::uint16_t profile_port = 0; // [server] profileport= the server's PlayOnline profile server's port (2.2 and
                                     //                     up); 0: 51220
-    bool key_check = false;      // [server] keycheck=1  the login server is held to the key on record
-                                 //                      (login\servers.ini); 0: the record only follows the server's key
+    bool key_check = true;       // Always enforce login/lobby server key pinning/TOFU (fail-closed)
+    bool keycheck_disabled_in_ini = false; // True when [server] keycheck=0 was configured (refused)
     std::wstring fingerprint;    // [server] fingerprint= the key the login server must present (SHA256:...), whatever
                                  //                      keycheck says; default: none
     bool hairpin = false;        // [server] hairpin=1   xiloader's hairpin fix: the map server's packets go to the login

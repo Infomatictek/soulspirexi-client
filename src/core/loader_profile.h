@@ -82,8 +82,9 @@ DWORD WINAPI profile_relay_client(void* parameter)
         tls::connect(g_login.server_address, client->server_port, g_server_host, kLobbyTimeoutMs, error);
     if (server == nullptr) {
         profile_unreached(client->server_port, error);
+    } else if (!lobby_key_check(*server, client->server_port)) {
+        server->shut_down();
     } else {
-        lobby_key_check(*server, client->server_port);
         char hello[4 + sizeof(g_login.session_hash)];
         std::memcpy(hello, &g_login.account_id, 4);
         std::memcpy(hello + 4, g_login.session_hash, sizeof(g_login.session_hash));

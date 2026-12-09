@@ -491,7 +491,7 @@ LoginArguments login_arguments(int argc, wchar_t** argv, const vanacore::Setting
     options.password = settings.password;
     options.otp = settings.otp;
     options.trust = settings.trust;
-    options.key_check = settings.key_check;
+    options.key_check = true;
     options.pinned_key = narrow(settings.fingerprint);
     if (!settings.language.empty())
         login.language = region(settings.language), login.language_chosen = true;
@@ -526,6 +526,8 @@ int prepare_login(int argc, wchar_t** argv, const vanacore::Settings& settings, 
     if (settings.plaintext_password_in_ini)
         return fail(L"plaintext [server] password= in vanacore.ini is disabled for credential safety. Remove password= "
                     L"from vanacore.ini and use --password-stdin or the hidden interactive prompt.");
+    if (settings.keycheck_disabled_in_ini)
+        note(L"ignoring [server] keycheck=0: TLS peer-key verification is always enforced.");
     login = login_arguments(argc, argv, settings);
     vanacore::account::Options& options = login.options;
     if (has_argument(argc, argv, L"--password-stdin")) {

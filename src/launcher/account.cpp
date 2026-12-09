@@ -33,11 +33,6 @@ std::wstring record_name(const Options& options)
     return trust::server_name(options.server.host, options.server.port);
 }
 
-bool loopback(const Options& options)
-{
-    return (ntohl(options.server.address) >> 24) == 127;
-}
-
 // The record's key for the server replaced by `presented`, said
 void remember(const Options& options, const std::string& known, const std::string& presented)
 {
@@ -54,65 +49,17 @@ void remember(const Options& options, const std::string& known, const std::strin
                              L" (is the folder writable?).", out::kRed);
 }
 
-// A key that isn't the one on record: refused, unless the player, warned, takes it
+// A key that isn't the one on record: always fail closed (no interactive silent acceptance bypass).
 bool changed_key(const Options& options, const std::string& known, const std::string& presented, std::wstring& message)
 {
     out::say(stderr, L"The login server's key has changed! On record: " + ascii(known) + L"; now: " + ascii(presented) + L".",
              out::kRed);
     out::show(stderr, L"Something between this computer and the server may be pretending to be it, to take your password. "
                       L"Or the server has a new key (its staff would have said so).", out::kRed);
-    if (prompt::interactive()) {
-        const prompt::Session session;
-        if (prompt::yes(L"Log in with the new key, and keep it from now on? Only if the server says it has a new key.",
-                        false)) {
-            out::note(L"the player took the server's new key");
-            if (!trust::remember_key(options.dir, record_name(options), presented))
-                out::say(stderr, L"VanaCore: couldn't keep the new key in " + trust::keys_file(options.dir) + L".",
-                         out::kRed);
-            return true;
-        }
-    }
-    message = L"The login server's key isn't the one on record, so nothing was sent to it. If the server has a new key, "
+    message = L"The login server's key isn't the one on record, so the connection was terminated. If the server has a new key, "
               L"start VanaCore with --fingerprint " + ascii(presented) + L" (or set [server] fingerprint=), or take the "
               L"server's line out of " + trust::keys_file(options.dir) + L".";
     return false;
-}
-
-// True if the server's key is held to anything: [server] keycheck=1, or a key asked for by name (fingerprint=)
-bool key_held(const Options& options)
-{
-    return options.key_check || !options.pinned_key.empty();
-}
-
-// xiloader 3.0's check of the server's key, before anything is sent: the first key seen is kept, later ones are held to
-// it (or to [server] fingerprint=). Off unless [server] keycheck=1 or a key is asked for: the record then only follows
-// the server's key, with nothing said, so a check turned on later starts from the key the server has now
-bool check_key(const Options& options, const std::string& presented, std::wstring& message)
-{
-    const std::string known = trust::known_key(options.dir, record_name(options));
-    if (!key_held(options)) {
-        if (known != presented) {
-            out::note(L"the login server's key on record follows it: " + ascii(presented) + L" (keycheck=0)");
-            trust::remember_key(options.dir, record_name(options), presented);
-        }
-        return true;
-    }
-    switch (trust::judge(known, presented, options.pinned_key, loopback(options))) {
-    case trust::Verdict::Known:
-        return true;
-    case trust::Verdict::Remember:
-        if (known != presented)
-            remember(options, known, presented);
-        return true;
-    case trust::Verdict::PinMismatch:
-        message = L"The login server's key, " + ascii(presented) + L", isn't the one asked for (" +
-                  ascii(trust::normalize(options.pinned_key)) + L": [server] fingerprint= or --fingerprint), so nothing "
-                  L"was sent to it.";
-        return false;
-    case trust::Verdict::Changed:
-    default:
-        return changed_key(options, known, presented, message);
-    }
 }
 
 End end_of(const Result& result)
@@ -134,7 +81,7 @@ Result request(Options& options, const Request& asked)
 {
     Result result = login::send(options.server, asked, options.version, options.negotiate,
                                 [&](const std::string& key, std::wstring& message) {
-                                    return check_key(options, key, message);
+                                    return verify_server_key(options, key, message);
                                 });
     if (result.code != Code::None) {
         options.version = result.version;
@@ -414,8 +361,8 @@ End log_in(Options& options, Result& result)
 {
     if (options.user.empty() || options.password.empty()) {
         if (!prompt::interactive()) {
-            result.message = L"no username or password to log in with. Start VanaCore from the launcher, or set [server] "
-                             L"user= and password= in vanacore.ini.";
+            result.message = L"no username or password to log in with. Start VanaCore from the launcher, or pass "
+                             L"--user <name> with --password-stdin.";
             return End::Refused;
         }
         return menu(options, result);
@@ -431,8 +378,9 @@ End log_in(Options& options, Result& result)
 
 namespace {
 
-// A lobby port reached (over TLS when `tls`, its key compared with the login server's: another is a note); said
-bool lobby_port(const Options& options, std::uint16_t port, bool tls, const std::string& key, const wchar_t* name)
+// A lobby/PlayOnline TLS port reached and strictly held to the login server's key.
+bool lobby_port(const Options& options, std::uint16_t port, bool tls, const std::string& key, const wchar_t* name,
+                bool& untrusted)
 {
     const std::wstring where = options.server.host + L":" + std::to_wstring(port);
     if (tls) {
@@ -444,12 +392,13 @@ bool lobby_port(const Options& options, std::uint16_t port, bool tls, const std:
             return false;
         }
         const std::string presented = client->server_key();
-        if (presented != key) {
-            out::say(stdout, std::wstring(name) + L" " + where + L": reached over TLS, but its key, " + ascii(presented) +
-                                 L", isn't the login server's (the server's TLS listeners should share one "
-                                 L"login.key and login.cert). The game goes on; xiloader 3.0 would refuse it.",
-                     out::kYellow);
-            return true;
+        if (key.empty() || presented.empty() || presented != key) {
+            untrusted = true;
+            out::say(stderr, std::wstring(name) + L" " + where + L": TLS key mismatch! Presented " +
+                                 ascii(presented.empty() ? "(none)" : presented) + L", expected " +
+                                 ascii(key.empty() ? "(none)" : key) + L" — terminating connection.",
+                     out::kRed);
+            return false;
         }
         out::say(stdout, std::wstring(name) + L" " + where + L": reached over TLS, with the login server's key.", out::kGrey);
         return true;
@@ -470,43 +419,37 @@ bool lobby_port(const Options& options, std::uint16_t port, bool tls, const std:
     return reached;
 }
 
-// What the login server and the record make of each other, said; false if a login would fail there
-bool diagnose_login(const Options& options, Result& result)
+// What the login server and the record make of each other, held strictly to TOFU / --fingerprint; false if refused
+bool diagnose_login(const Options& options, Result& result, bool& untrusted)
 {
     Request nothing; // the version is checked, nothing else is done (LandSandBoat sends no reply)
     nothing.command = Command::Nothing;
     nothing.user = nothing.password = L"-";
     login::Server server = options.server;
     server.timeout_ms = 4000;
-    std::string known;
+    const std::string known = trust::known_key(options.dir, record_name(options));
     result = login::send(server, nothing, options.version, options.negotiate,
-                         [&](const std::string&, std::wstring&) {
-                             known = trust::known_key(options.dir, record_name(options));
-                             return true;
+                         [&](const std::string& presented, std::wstring& message) {
+                             return verify_server_key(options, presented, message);
                          });
     const std::wstring where = options.server.host + L":" + std::to_wstring(options.server.port);
+    if (result.outcome == Outcome::Untrusted) {
+        untrusted = true;
+        out::say(stderr, L"Login server " + where + L": " + result.message, out::kRed);
+        return false;
+    }
     if (result.server_key.empty()) {
         out::say(stderr, L"Login server " + where + L": " + result.message, out::kRed);
         return false;
     }
     out::say(stdout, L"Login server " + where + L": TLS works. Its key: " + ascii(result.server_key), out::kGrey);
-    const trust::Verdict verdict = key_held(options)
-                                       ? trust::judge(known, result.server_key, options.pinned_key, loopback(options))
-                                       : trust::Verdict::Known;
-    if (!key_held(options))
-        out::say(stdout, L"  Its key isn't checked ([server] keycheck=0).", out::kGrey);
-    else if (verdict == trust::Verdict::Changed || verdict == trust::Verdict::PinMismatch)
-        out::say(stderr, L"  Not the key " + std::wstring(verdict == trust::Verdict::Changed ? L"on record, " : L"asked for, ") +
-                             ascii(verdict == trust::Verdict::Changed ? known : trust::normalize(options.pinned_key)) +
-                             L": a login would be refused.", out::kRed);
-    else
-        out::say(stdout, known.empty() ? L"  Nothing on record for it yet (the first login keeps it)." : L"  The key on record.",
-                 out::kGrey);
+    out::say(stdout, known.empty() ? L"  Nothing on record for it yet (first login recorded it)." : L"  The key on record.",
+             out::kGrey);
     const std::wstring version = std::to_wstring(result.version[0]) + L"." + std::to_wstring(result.version[1]) + L"." +
                                  std::to_wstring(result.version[2]);
     if (result.no_reply) {
         out::say(stdout, L"  It takes login version " + version + L" (xiloader's).", out::kGrey);
-        return verdict != trust::Verdict::Changed && verdict != trust::Verdict::PinMismatch;
+        return true;
     }
     out::say(stderr, L"  It refused login version " + version + L": " + result.message, out::kRed);
     return false;
@@ -514,26 +457,52 @@ bool diagnose_login(const Options& options, Result& result)
 
 } // namespace
 
+bool verify_server_key(const Options& options, const std::string& presented, std::wstring& message)
+{
+    if (presented.empty()) {
+        message = L"The login server presented no certificate key, so the connection was terminated.";
+        return false;
+    }
+    const std::string known = trust::known_key(options.dir, record_name(options));
+    switch (trust::judge(known, presented, options.pinned_key, false)) {
+    case trust::Verdict::Known:
+        return true;
+    case trust::Verdict::Remember:
+        if (known != presented)
+            remember(options, known, presented);
+        return true;
+    case trust::Verdict::PinMismatch:
+        message = L"The login server's key, " + ascii(presented) + L", isn't the one asked for (" +
+                  ascii(trust::normalize(options.pinned_key)) + L": [server] fingerprint= or --fingerprint), so nothing "
+                  L"was sent to it.";
+        return false;
+    case trust::Verdict::Changed:
+    default:
+        return changed_key(options, known, presented, message);
+    }
+}
+
 int diagnose(const Options& options, std::uint16_t data_port, std::uint16_t view_port, std::uint16_t profile_port)
 {
     out::say(stdout, L"Looking at " + options.server.host + L" without logging in (--diagnose):", out::kGrey);
     WSADATA data{};
     const bool winsock = WSAStartup(MAKEWORD(2, 2), &data) == 0;
     Result result;
-    bool fine = diagnose_login(options, result);
-    if (!result.server_key.empty()) {
+    bool untrusted = false;
+    bool fine = diagnose_login(options, result, untrusted);
+    if (fine && !result.server_key.empty()) {
         const bool tls = login::lobby_tls(result.version);
-        fine = lobby_port(options, data_port, tls, result.server_key, L"Lobby data port") && fine;
-        fine = lobby_port(options, view_port, tls, result.server_key, L"Lobby view port") && fine;
+        fine = lobby_port(options, data_port, tls, result.server_key, L"Lobby data port", untrusted) && fine;
+        fine = lobby_port(options, view_port, tls, result.server_key, L"Lobby view port", untrusted) && fine;
         // its own PlayOnline profile server, which PlayOnline's IRC (51240, always) and profile connections go to
         if (login::profile_relay(result.version)) {
-            fine = lobby_port(options, 51240, true, result.server_key, L"PlayOnline IRC port") && fine;
-            fine = lobby_port(options, profile_port, true, result.server_key, L"PlayOnline profile port") && fine;
+            fine = lobby_port(options, 51240, true, result.server_key, L"PlayOnline IRC port", untrusted) && fine;
+            fine = lobby_port(options, profile_port, true, result.server_key, L"PlayOnline profile port", untrusted) && fine;
         }
     }
     if (winsock)
         WSACleanup();
-    return fine ? 0 : kExitServerProblem;
+    return fine ? 0 : untrusted ? kExitServerUntrusted : kExitServerProblem;
 }
 
 } // namespace vanacore::account

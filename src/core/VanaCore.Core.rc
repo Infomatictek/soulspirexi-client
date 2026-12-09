@@ -39,12 +39,12 @@ BEGIN
     BEGIN
         BLOCK "040904b0"
         BEGIN
-            VALUE "CompanyName", "VanaCore"
-            VALUE "FileDescription", "VanaCore"
+            VALUE "CompanyName", "SoulspireXI"
+            VALUE "FileDescription", "SoulspireXI Client Core (based on VanaCore)"
             VALUE "FileVersion", VANACORE_VERSION_TEXT
             VALUE "InternalName", "VanaCore.Core"
             VALUE "OriginalFilename", "VanaCore.Core.dll"
-            VALUE "ProductName", "VanaCore"
+            VALUE "ProductName", "SoulspireXI Client (based on VanaCore)"
             VALUE "ProductVersion", VANACORE_VERSION_TEXT
         END
     END

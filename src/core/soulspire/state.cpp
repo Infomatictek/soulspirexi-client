@@ -337,6 +337,7 @@ void EngineState::reset_all()
     visibility_.clear();
     companion_spells_.clear();
     soul_key_to_icon_asset_.clear();
+    job_branch_to_icon_asset_ = {};
     active_echoes_by_id_.clear();
     companion_hash_.clear();
     companion_category_label_ = "Echoes";
@@ -1067,10 +1068,22 @@ bool EngineState::load_companions_json(std::string_view json_text)
                         if (!s.parse_int(v)) return false;
                         if (v >= 0 && v <= 0xFFFE)
                             rec.icon_id_v2 = static_cast<std::uint16_t>(v);
+                    } else if (fkey == "jobId") {
+                        std::int64_t v = 0;
+                        if (!s.parse_int(v)) return false;
+                        if (v >= 1 && v <= 22)
+                            rec.job_id = static_cast<std::uint8_t>(v);
+                    } else if (fkey == "branchId" || fkey == "branch") {
+                        std::int64_t v = 0;
+                        if (!s.parse_int(v)) return false;
+                        if (v >= 1 && v <= 3)
+                            rec.branch_id = static_cast<std::uint8_t>(v);
                     } else if (fkey == "soulId") {
                         if (!s.parse_string(rec.soul_id)) return false;
                     } else if (fkey == "canonicalKey") {
                         if (!s.parse_string(rec.canonical_key)) return false;
+                    } else if (fkey == "internalKey") {
+                        if (!s.parse_string(rec.internal_key)) return false;
                     } else if (fkey == "abbreviation") {
                         if (!s.parse_string(rec.abbreviation)) return false;
                     } else if (fkey == "iconAsset") {
@@ -1104,19 +1117,32 @@ bool EngineState::load_companions_json(std::string_view json_text)
         return false;
 
     std::unordered_map<std::string, std::string> next_icon_map;
+    std::array<std::array<std::string, 4>, 23> next_job_branch_icons{};
     for (const auto& [sid, entry] : next_spells) {
         (void)sid;
-        if (!entry.canonical_key.empty() && !entry.icon_asset.empty()) {
+        if (entry.icon_asset.empty())
+            continue;
+        if (entry.job_id >= 1 && entry.job_id <= 22 && entry.branch_id >= 1 && entry.branch_id <= 3) {
+            next_job_branch_icons[entry.job_id][entry.branch_id] = entry.icon_asset;
+        }
+        if (!entry.canonical_key.empty()) {
             next_icon_map[normalize_soul_key(entry.canonical_key)] = entry.icon_asset;
         }
-        if (!entry.soul_id.empty() && !entry.icon_asset.empty()) {
+        if (!entry.internal_key.empty()) {
+            next_icon_map[normalize_soul_key(entry.internal_key)] = entry.icon_asset;
+        }
+        if (!entry.soul_id.empty()) {
             next_icon_map[to_lower_ascii(entry.soul_id)] = entry.icon_asset;
+        }
+        if (!entry.name.empty()) {
+            next_icon_map[normalize_soul_key(entry.name)] = entry.icon_asset;
         }
     }
 
     std::lock_guard lock(mutex_);
     companion_spells_ = std::move(next_spells);
     soul_key_to_icon_asset_ = std::move(next_icon_map);
+    job_branch_to_icon_asset_ = std::move(next_job_branch_icons);
     companion_hash_ = std::move(next_hash);
     companion_category_label_ = next_category.empty() ? std::string("Echoes") : std::move(next_category);
     companion_system_name_ = next_system_name.empty() ? std::string("Soul Echoes") : std::move(next_system_name);
@@ -1274,18 +1300,17 @@ bool EngineState::resolve_soul_icon_asset(std::string_view soul_key, std::string
     if (norm.empty())
         return false;
     std::lock_guard lock(mutex_);
-    const auto it = soul_key_to_icon_asset_.find(norm);
-    if (it != soul_key_to_icon_asset_.end()) {
+    if (const auto it = soul_key_to_icon_asset_.find(norm); it != soul_key_to_icon_asset_.end()) {
         out_asset = it->second;
         return true;
     }
-    if (norm == "defender") {
-        out_asset = "assets/crystals/aegistemplar.png";
-        return true;
-    }
-    if (norm == "gladiator") {
-        out_asset = "assets/crystals/spartan.png";
-        return true;
+    if (const auto jb_it = key_to_job_branch_.find(norm); jb_it != key_to_job_branch_.end()) {
+        const std::uint8_t job = static_cast<std::uint8_t>((jb_it->second >> 8) & 0xFFu);
+        const std::uint8_t branch = static_cast<std::uint8_t>(jb_it->second & 0xFFu);
+        if (job >= 1 && job <= 22 && branch >= 1 && branch <= 3 && !job_branch_to_icon_asset_[job][branch].empty()) {
+            out_asset = job_branch_to_icon_asset_[job][branch];
+            return true;
+        }
     }
     return false;
 }
@@ -1313,22 +1338,23 @@ bool EngineState::resolve_party_member_icon_asset(std::uint32_t entity_id, std::
         // Characters below level 10 have not unlocked Souls; never show a fallback Soul icon.
         if (effective_level > 0 && effective_level < 10)
             return false;
+        if (!job_branch_to_icon_asset_[job][branch].empty()) {
+            out_asset = job_branch_to_icon_asset_[job][branch];
+            return true;
+        }
         const SoulIdentityEntry& entry = identities_[job][branch];
-        if (!entry.present || entry.key.empty())
+        if (!entry.present)
             return false;
-        const std::string norm = normalize_soul_key(entry.key);
-        if (norm.empty())
-            return false;
-        if (const auto icon_it = soul_key_to_icon_asset_.find(norm); icon_it != soul_key_to_icon_asset_.end()) {
-            out_asset = icon_it->second;
-            return true;
+        for (const std::string_view candidate : {std::string_view(entry.key), std::string_view(entry.name)}) {
+            const std::string norm = normalize_soul_key(candidate);
+            if (norm.empty())
+                continue;
+            if (const auto icon_it = soul_key_to_icon_asset_.find(norm); icon_it != soul_key_to_icon_asset_.end()) {
+                out_asset = icon_it->second;
+                return true;
+            }
         }
-        if (norm == "defender") {
-            out_asset = "assets/crystals/aegistemplar.png";
-            return true;
-        }
-        out_asset = "assets/crystals/" + norm + ".png";
-        return true;
+        return false;
     };
 
     // 2. Local player character (authoritative ActiveSoul from 0x1FF / 0x1FC).
@@ -1580,10 +1606,60 @@ bool EngineState::dynamic_spellbook_active() const
     return dynamic_runtime_.active;
 }
 
+bool EngineState::is_dynamic_non_blu_spell_allowed(std::uint16_t spell_id) const
+{
+    std::lock_guard lock(mutex_);
+    if (!dynamic_runtime_.active)
+        return false;
+    const auto dit = dynamic_spells_.find(spell_id);
+    if (dit == dynamic_spells_.end())
+        return false;
+    // Only non-Blue Magic dynamic spells (e.g. Black/White/Dark Magic on repurposed >=512 slots)
+    // bypass FFXiMain's hardcoded `cmp esi, 0x200` retail ID-range checks for the Magic List and menu casting.
+    if (dit->second.client_magic_type == 6u)
+        return false;
+    for (const std::uint16_t allowed_id : dynamic_runtime_.allowed_spells) {
+        if (allowed_id == spell_id)
+            return true;
+    }
+    return false;
+}
+
+int EngineState::resolve_dynamic_spell_name(std::string_view name, int magic_type) const
+{
+    std::lock_guard lock(mutex_);
+    if (!dynamic_runtime_.active)
+        return 0;
+
+    const std::string query = to_lower_ascii(name);
+    for (const auto& [spell_id, spell] : dynamic_spells_) {
+        if (spell.soul_key != dynamic_runtime_.soul_key || spell.client_magic_type == 6u ||
+            (magic_type != 0 && magic_type != spell.client_magic_type) ||
+            to_lower_ascii(spell.name) != query)
+            continue;
+
+        const auto& allowed = dynamic_runtime_.allowed_spells;
+        return std::find(allowed.begin(), allowed.end(), spell_id) != allowed.end() ? spell_id : -2;
+    }
+    return 0;
+}
+
 std::uint32_t EngineState::dynamic_spell_count() const
 {
     std::lock_guard lock(mutex_);
     return static_cast<std::uint32_t>(dynamic_spells_.size());
+}
+
+std::string EngineState::dynamic_spellbook_hash() const
+{
+    std::lock_guard lock(mutex_);
+    return dynamic_spellbook_hash_;
+}
+
+DynamicSpellbookRuntime EngineState::dynamic_runtime_snapshot() const
+{
+    std::lock_guard lock(mutex_);
+    return dynamic_runtime_;
 }
 
 std::vector<DynamicSpellEntry> EngineState::all_dynamic_spells() const

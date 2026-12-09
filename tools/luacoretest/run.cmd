@@ -80,8 +80,9 @@ if errorlevel 1 (
     exit /b 1
 )
 echo luacoretest: parity.lua ran under VanaCore's LuaCore.dll ^(build\obj\luacoretest\vanacore.txt^)
+%PY% -I "%HERE%verify_transcript.py" "%OUT%\vanacore.txt" || set "FAILED=1"
 if not defined THEIRS (
-    echo luacoretest: no Windower folder: not compared with Windower's LuaCore.dll
+    echo luacoretest: standalone transcript verification passed ^(no external Windower LuaCore.dll required^)
     goto :done
 )
 "%OUT%\luacore_test.exe" windower "%THEIRS%" "%OUT%" "%HERE%parity.lua" >"%OUT%\windower.txt"

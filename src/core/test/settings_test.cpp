@@ -15,6 +15,7 @@
 
 #include "../ini.hpp"
 #include "../loader_startup.hpp"
+#include "../loader_trust.hpp"
 #include "../registry_policy.hpp"
 #include "../settings.hpp"
 #include "../soulspire/echoes_rebrand.hpp"
@@ -22,7 +23,9 @@
 #include "../soulspire/input_ownership.hpp"
 #include "../soulspire/packets.hpp"
 #include "../soulspire/state.hpp"
+#include "../../launcher/account.hpp"
 #include "../../launcher/login.hpp"
+#include "../../launcher/trust.hpp"
 #include "../../shared/vanacore/boot_info.hpp"
 
 namespace vanacore::log {
@@ -448,6 +451,78 @@ int main()
             closesocket(plain_listener);
         }
 
+        // P0 TLS Security: Application trust callback, loopback fail-closed, downgrade blocking, and lobby verification
+        {
+            const std::wstring trust_dir = temp_dir(L"vc_trust_test");
+            CreateDirectoryW(trust_dir.c_str(), nullptr);
+
+            vanacore::account::Options opts{};
+            opts.dir = trust_dir;
+            opts.server.host = L"127.0.0.1";
+            opts.server.address = htonl(INADDR_LOOPBACK);
+            opts.server.port = 54231;
+
+            check(opts.key_check, "account::Options::key_check defaults to true (fail-closed)");
+
+            const std::string key_a = "SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=";
+            const std::string key_b = "SHA256:BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB=";
+            std::wstring trust_msg;
+
+            check(vanacore::trust::judge("", key_a, "", false) == vanacore::trust::Verdict::Remember,
+                  "TOFU remembers first presented remote key");
+            check(vanacore::trust::judge(key_a, key_b, "", false) == vanacore::trust::Verdict::Changed,
+                  "remote server peer-key mismatch returns Changed");
+            check(vanacore::trust::judge(key_a, key_b, "", true) == vanacore::trust::Verdict::Changed,
+                  "loopback server peer-key mismatch returns Changed (never silent overwrite)");
+            check(vanacore::trust::judge(key_a, "", "", true) == vanacore::trust::Verdict::Changed,
+                  "empty presented key fails closed even on loopback");
+            check(vanacore::trust::judge(key_a, key_b, key_a, true) == vanacore::trust::Verdict::PinMismatch,
+                  "pinned key mismatch returns PinMismatch");
+
+            check(vanacore::account::verify_server_key(opts, key_a, trust_msg),
+                  "account::verify_server_key records first key on TOFU");
+            trust_msg.clear();
+            check(!vanacore::account::verify_server_key(opts, key_b, trust_msg) && !trust_msg.empty(),
+                  "account::verify_server_key rejects mismatched key on loopback and reports mismatch");
+            check(vanacore::trust::known_key(trust_dir, vanacore::trust::server_name(L"127.0.0.1", 54231)) == key_a,
+                  "rejected mismatch never overwrites recorded key on loopback");
+            trust_msg.clear();
+            check(!vanacore::account::verify_server_key(opts, "", trust_msg) && !trust_msg.empty(),
+                  "account::verify_server_key rejects empty presented key");
+
+            check(!login::allow_protocol_negotiation({3, 0, 0}, {2, 0, 1}) &&
+                      !login::allow_protocol_negotiation({3, 0, 0}, {2, 2, 0}),
+                  "protocol negotiation blocks 3.x TLS lobby downgrade to 2.x plaintext lobby");
+            check(login::allow_protocol_negotiation({3, 0, 0}, {3, 1, 0}) &&
+                      login::allow_protocol_negotiation({2, 0, 1}, {2, 2, 0}),
+                  "same-security protocol negotiation remains permitted");
+
+            check(vanacore::loader::verify_lobby_peer_key(key_a.c_str(), key_a),
+                  "loader::verify_lobby_peer_key accepts matching non-empty peer key");
+            check(!vanacore::loader::verify_lobby_peer_key(key_a.c_str(), key_b) &&
+                      !vanacore::loader::verify_lobby_peer_key(key_a.c_str(), "") &&
+                      !vanacore::loader::verify_lobby_peer_key("", key_a) &&
+                      !vanacore::loader::verify_lobby_peer_key(nullptr, key_a),
+                  "loader::verify_lobby_peer_key fails closed on mismatch or empty key");
+
+            vanacore::GameLogin gl{};
+            gl.lobby_tls = 1;
+            check(!vanacore::loader::lobby_security_ready(gl),
+                  "lobby_security_ready refuses TLS lobby startup without authenticated server_key");
+            gl.lobby_tls = 0;
+            gl.profile_relay = 1;
+            check(!vanacore::loader::lobby_security_ready(gl),
+                  "lobby_security_ready refuses PlayOnline relay startup without authenticated server_key");
+            std::snprintf(gl.server_key, sizeof(gl.server_key), "%s", key_a.c_str());
+            check(vanacore::loader::lobby_security_ready(gl),
+                  "lobby_security_ready permits TLS lobby/relay startup with authenticated server_key");
+
+            const std::wstring login_dir = trust_dir + L"\\login";
+            DeleteFileW((login_dir + L"\\servers.ini").c_str());
+            RemoveDirectoryW(login_dir.c_str());
+            RemoveDirectoryW(trust_dir.c_str());
+        }
+
         req.wipe();
         const auto all_zero_w = [](const std::wstring& s) {
             for (wchar_t ch : s)
@@ -714,16 +789,64 @@ int main()
         const auto p_tal = build_017("[OXTAL]|META|NIN|75|5|0|5|9|0|Shinobi");
         packets::on_incoming(st, 0x017, p_tal.data(), p_tal.size(), 327);
         check(packets::should_suppress_for_game(st, 0x017, p_tal.data(), p_tal.size()), "[OXTAL]| suppressed from chat");
+
+        // 6c. BRAND-001 canonical Soulspire protocol frames (SSHD, SSSI, SSTL, SSKE, [SSHUD]|, [SSMOB]|, [SSTAL]|, [SSBST]|)
+        {
+            std::vector<std::uint8_t> pkt_sshd(16 + 9, 0);
+            std::memcpy(pkt_sshd.data() + 4, "SSHD", 4);
+            pkt_sshd[8] = 1;
+            pkt_sshd[9] = 1;
+            pkt_sshd[10] = 1;
+            pkt_sshd[11] = 9;
+            std::memcpy(pkt_sshd.data() + 16, "berserker", 9);
+            packets::on_incoming(st, 0x1FC, pkt_sshd.data(), pkt_sshd.size(), 328);
+            const ActiveSoul after_sshd = st.active_soul();
+            check(after_sshd.known && after_sshd.job == 1 && after_sshd.branch == 2,
+                  "canonical 0x1FC SSHD decodes berserker -> WAR branch 2");
+
+            std::uint8_t pkt_sssi[16]{};
+            std::memcpy(pkt_sssi + 4, "SSSI", 4);
+            pkt_sssi[8] = 1;
+            pkt_sssi[9] = 1;
+            pkt_sssi[10] = 2;
+            pkt_sssi[11] = 75;
+            const std::uint32_t peer2 = 999002u;
+            std::memcpy(pkt_sssi + 12, &peer2, 4);
+            packets::on_incoming(st, 0x1FC, pkt_sssi, sizeof(pkt_sssi), 329);
+            check(st.authorizes_sub_main_namespace(peer2, 0x0120u, 330),
+                  "canonical 0x1FC SSSI authorizes peer Berserker remap");
+
+            std::uint8_t pkt_sstl[12]{};
+            std::memcpy(pkt_sstl + 4, "SSTL", 4);
+            packets::on_incoming(st, 0x1FD, pkt_sstl, sizeof(pkt_sstl), 331);
+            std::uint8_t pkt_sske[12]{};
+            std::memcpy(pkt_sske + 4, "SSKE", 4);
+            packets::on_incoming(st, 0x1FE, pkt_sske, sizeof(pkt_sske), 332);
+
+            const auto p_sshud = build_017("[SSHUD]|shinobi|sh=2|shmax=3");
+            const auto p_ssmob = build_017("[SSMOB]|17199453|1|1|");
+            const auto p_sstal = build_017("[SSTAL]|META|WAR|75|5|0|5|6|0|Berserker");
+            const auto p_ssbst = build_017("[SSBST]|1|3|5|30");
+            packets::on_incoming(st, 0x017, p_sshud.data(), p_sshud.size(), 333);
+            packets::on_incoming(st, 0x017, p_ssmob.data(), p_ssmob.size(), 334);
+            packets::on_incoming(st, 0x017, p_sstal.data(), p_sstal.size(), 335);
+            packets::on_incoming(st, 0x017, p_ssbst.data(), p_ssbst.size(), 336);
+            check(packets::should_suppress_for_game(st, 0x017, p_sshud.data(), p_sshud.size()) &&
+                      packets::should_suppress_for_game(st, 0x017, p_ssmob.data(), p_ssmob.size()) &&
+                      packets::should_suppress_for_game(st, 0x017, p_sstal.data(), p_sstal.size()) &&
+                      packets::should_suppress_for_game(st, 0x017, p_ssbst.data(), p_ssbst.size()),
+                  "canonical [SSHUD]/[SSMOB]/[SSTAL]/[SSBST] frames are all suppressed from stock FFXI chat");
+        }
         st.set_hook_statuses({
             {"packet_lifecycle", "packets", "vanacore_shared", "replaced", 0, true, 1, "ok"},
             {"ability_list_filter", "visibility", "soulspire", "migrated", 0x22562Fu, true, 2, "installed"},
         }, kCapVanaCoreNative | kCapAbilityVisibility);
         const DiagnosticsSnapshot diag = st.diagnostics();
-        check(diag.packets_1fd == 1 && diag.packets_1fe == 1 && diag.packets_oxtal == 1 &&
+        check(diag.packets_1fd == 2 && diag.packets_1fe == 2 && diag.packets_oxtal == 2 &&
               diag.hooks_installed == 2 && diag.hooks_total == 2 &&
               diag.hooks[1].disposition == "migrated" && (diag.capabilities & kCapAbilityVisibility) != 0 &&
-              st.all_mob_statuses().size() == 1,
-              "Phase B.2 diagnostics report packet counts, Hook #20 capability, disposition, and mob statuses");
+              st.all_mob_statuses().size() == 2,
+              "Phase B.2 + BRAND-001 diagnostics report canonical and compat packet counts, Hook #20 capability, and mob statuses");
 
         // 6c. Native Commands menu (Status -> Soulspire -> Equipment) & open_core queue
         st.request_open_core();
@@ -932,11 +1055,38 @@ int main()
         check(rebrand_echoes_text("We entrust this trusted item without distrust.") ==
                   "We entrust this trusted item without distrust.",
               "unrelated words containing trust substring remain untouched");
-        check(!is_system_rebrand_chat_mode(1) && !is_system_rebrand_chat_mode(5) &&
-                  !is_system_rebrand_chat_mode(12) && !is_system_rebrand_chat_mode(212),
-              "player chat channels are never rebranded");
-        check(is_system_rebrand_chat_mode(121) && is_system_rebrand_chat_mode(206),
-              "system/game message channels are eligible for Soul Echoes rebranding");
+        check(rebrand_echoes_text("He trusts you with your trust and the trust of the realm.") ==
+                  "He trusts you with your trust and the trust of the realm.",
+              "lowercase English trust/trusts in dialogue remain untouched");
+        check(rebrand_echoes_text("\x1E\x43Trust magic\x1E\x01 cannot be used while having gained enmity.") ==
+                  "\x1E\x43Soul Echoes\x1E\x01 cannot be used while having gained enmity.",
+              "FFXI alphanumeric color-code prefix 0x1E 0x43 does not block Trust magic rebranding");
+        check(rebrand_echoes_text("You have called forth your maximum number of \x1E\x31alter egos\x1E\x01.") ==
+                  "You have called forth your maximum number of \x1E\x31Soul Echoes\x1E\x01.",
+              "FFXI alphanumeric color-code prefix 0x1E 0x31 does not block alter egos rebranding");
+        check(rebrand_echoes_text("\x1F\x79Trust\x1E\x01: Commander joins the party.") ==
+                  "\x1F\x79Soul Echoes\x1E\x01: Commander joins the party.",
+              "FFXI 0x1F alphanumeric color-code prefix does not block standalone Trust rebranding");
+        check(rebrand_echoes_text("Trust: Commander joins the party.") == "Echo: Commander joins the party.",
+              "Trust: prefix rebrands cleanly to Echo: while preserving Echo character name");
+        check(rebrand_echoes_text("An alter ego has joined your party.") == "A Soul Echo has joined your party.",
+              "sentence-initial An alter ego preserves capitalization");
+        check(rebrand_echoes_text("Your Trust was defeated by Goblin.") == "Your Soul Echo was defeated by Goblin.",
+              "singular Your Trust rebrands cleanly to Your Soul Echo");
+        check(rebrand_echoes_text("Trust's HP fell to 0.") == "Soul Echo's HP fell to 0.",
+              "possessive Trust's rebrands cleanly to Soul Echo's");
+        check(rebrand_echoes_text("Commander hits Goblin for 120 points of damage.") ==
+                  "Commander hits Goblin for 120 points of damage.",
+              "Echo character names in combat log messages are preserved verbatim");
+        check(!is_system_rebrand_chat_mode(1) && !is_system_rebrand_chat_mode(3) &&
+                  !is_system_rebrand_chat_mode(5) && !is_system_rebrand_chat_mode(12) &&
+                  !is_system_rebrand_chat_mode(211) && !is_system_rebrand_chat_mode(212) &&
+                  !is_system_rebrand_chat_mode(217) && !is_system_rebrand_chat_mode(219),
+              "player chat channels (Say/Shout/Yell/Tell/Party/LS/LS2/Unity/Assist) are never rebranded");
+        check(is_system_rebrand_chat_mode(26) && is_system_rebrand_chat_mode(27) &&
+                  is_system_rebrand_chat_mode(28) && is_system_rebrand_chat_mode(121) &&
+                  is_system_rebrand_chat_mode(206),
+              "combat/battle (26/27/28) and system (121/206) message channels are eligible for Soul Echoes rebranding");
 
         // Native FFXI CYySprite button decode, zero-clipping fit & synthesis round-trip (88x16 pill)
         const int echoes_px = measure_font_text_px("Echoes");
@@ -1180,23 +1330,46 @@ int main()
         check(packets::should_suppress_for_game(st, 0x017, pkt.data(), pkt.size()),
               "[SSDSB]| transport frame is suppressed from game chat");
 
-        // Phase 2: Universal Job & Pet Ability Filtering
+        // Phase 2 + SOUL-ACTION-002: Universal Job & Pet Ability Filtering + Magic List BLU-check bypass
         check(st.observe_ssdsb_frame(
-                  "active=1|soul=necromancer|level=75|replace_base=1|replace_base_abilities=1|pet_type=dullahan|pet_alive=1|allowed=715,723|allowed_abilities=69,70,71,72,73"),
-              "observe_ssdsb_frame parses replace_base_abilities & allowed_abilities");
-        // Universal pet command Fight (server 69 -> client 512+69=581) stays visible
+                  "active=1|soul=necromancer|level=20|subjob=1|sublvl=10|replace_base=1|replace_base_abilities=1|pet_type=dullahan|pet_alive=1|allowed=715,723|allowed_abilities=69,70,71,72,73,35"),
+              "observe_ssdsb_frame parses replace_base_abilities & allowed_abilities incl. subjob Provoke");
+        check(st.is_dynamic_non_blu_spell_allowed(715),
+              "Raise Warrior (715) bypasses >=512 BLU-set check in Magic::Populate when active");
+        check(st.is_dynamic_non_blu_spell_allowed(723),
+              "Grave Cleaver (723) bypasses >=512 BLU-set check while Dullahan active");
+        check(st.resolve_dynamic_spell_name("raise WARRIOR", 0) == 715,
+              "/ma resolves an allowed dynamic name without a retail DAT name");
+        check(st.resolve_dynamic_spell_name("Raise Warrior", 2) == 715 &&
+                  st.resolve_dynamic_spell_name("Raise Warrior", 1) == 0,
+              "typed magic lookup preserves the requested magic group");
+        check(st.resolve_dynamic_spell_name("Fire", 0) == 0,
+              "retail names fall back to the native resolver");
+        check(st.resolve_dynamic_spell_name("Soul Rend", 0) == -2,
+              "dynamic names with an unmet pet requirement fail eligibility");
+        check(!st.is_dynamic_non_blu_spell_allowed(731),
+              "Corse Soul Rend (731) does NOT bypass >=512 BLU-set check while Dullahan active");
+        check(!st.is_dynamic_non_blu_spell_allowed(144),
+              "traditional BLM Fire (144) is not a dynamic non-BLU spell");
+        // Universal pet command Fight (server 69 -> client 512+69=581) and subjob WAR Provoke (35 -> 547) stay visible
         check(st.decide_visibility(ActionKind::Ability, 512 + 69) == VisibilityDecision::Show,
               "universal pet command Fight (69/581) remains visible for Necromancer");
-        // Traditional BLM Manafont (server 35 -> client 547) and retired Necro ability (405 -> 917) hidden
-        check(st.decide_visibility(ActionKind::Ability, 512 + 35) == VisibilityDecision::Hide,
-              "unauthorized BLM Manafont (35/547) hidden for Necromancer");
+        check(st.decide_visibility(ActionKind::Ability, 512 + 35) == VisibilityDecision::Show,
+              "subjob WAR Provoke (35/547) remains visible for BLM20/WAR10 Necromancer");
+        // Traditional BLM Manafont (19 -> 531), Elemental Seal (75 -> 587), and retired Necro ability (405 -> 917) hidden
+        check(st.decide_visibility(ActionKind::Ability, 512 + 19) == VisibilityDecision::Hide,
+              "unauthorized BLM Manafont (19/531) hidden for Necromancer");
+        check(st.decide_visibility(ActionKind::Ability, 512 + 75) == VisibilityDecision::Hide,
+              "unauthorized BLM Elemental Seal (75/587) hidden for Necromancer");
         check(st.decide_visibility(ActionKind::Ability, 512 + 405) == VisibilityDecision::Hide,
               "retired Necromancer Summon ability (405/917) hidden");
-        // Leaving Necromancer restores base BLM abilities immediately
+        // Leaving Necromancer restores base BLM abilities immediately & disables BLU-check bypass
         check(st.observe_ssdsb_frame("active=0|soul=astromancer|replace_base=0|replace_base_abilities=0|allowed=|allowed_abilities="),
               "observe_ssdsb_frame clears ability restriction on Soul change");
-        check(st.decide_visibility(ActionKind::Ability, 512 + 35) == VisibilityDecision::Unmanaged,
-              "BLM Manafont (35/547) restored when switching away from Necromancer");
+        check(!st.is_dynamic_non_blu_spell_allowed(715),
+              "BLU-set check bypass disabled when dynamic spellbook is inactive (preserves vanilla BLU)");
+        check(st.decide_visibility(ActionKind::Ability, 512 + 19) == VisibilityDecision::Unmanaged,
+              "BLM Manafont (19/531) restored when switching away from Necromancer");
     }
 
     // QA-SOUL-COMPANIONS-001: Shared Soul Icon Mapping & Active Echo Identity Sync ([SSCMP]|E|)
@@ -1291,12 +1464,27 @@ int main()
         const char* id_json = R"({
             "registryHash": "test_hash",
             "souls": [
-                {"jobId": 1, "branchId": 2, "key": "berserker", "displayName": "Berserker", "abbreviation": "BRZ"},
-                {"jobId": 1, "branchId": 3, "key": "spartan", "displayName": "Spartan", "abbreviation": "SPT"},
-                {"jobId": 7, "branchId": 2, "key": "defender", "displayName": "Martyr", "abbreviation": "MRT"}
+                {"jobId": 1, "branchId": 2, "key": "Berserker", "displayName": "Berserker", "abbreviation": "BRZ"},
+                {"jobId": 1, "branchId": 3, "key": "Spartan", "displayName": "Spartan", "abbreviation": "SPT"},
+                {"jobId": 2, "branchId": 2, "key": "Stillwater", "displayName": "Stillwater", "abbreviation": "STW"},
+                {"jobId": 7, "branchId": 2, "key": "Martyr", "displayName": "Martyr", "abbreviation": "MRT"},
+                {"jobId": 13, "branchId": 2, "key": "Shinobi", "displayName": "Shinobi", "abbreviation": "SHN"},
+                {"jobId": 20, "branchId": 3, "key": "UnmappedFuture", "displayName": "UnmappedFuture", "abbreviation": "UMF"}
             ]
         })";
         check(st.load_identities_json(id_json, "unit_test"), "load_identities_json loads test Souls");
+        const char* canonical_cmp_json = R"({
+            "companionHash": "test_hash",
+            "companions": [
+                {"spellId": 897, "jobId": 1, "branchId": 2, "soulId": "war_dps", "canonicalKey": "berserker", "internalKey": "berserker", "displayName": "Berserker", "iconAsset": "assets/crystals/berserker.png"},
+                {"spellId": 898, "jobId": 1, "branchId": 3, "soulId": "war_tank", "canonicalKey": "spartan", "internalKey": "spartan", "displayName": "Spartan", "iconAsset": "assets/crystals/spartan.png"},
+                {"spellId": 900, "jobId": 2, "branchId": 2, "soulId": "mnk_healer", "canonicalKey": "chiweaver", "internalKey": "chiweaver", "displayName": "Stillwater", "iconAsset": "assets/crystals/chiweaver.png"},
+                {"spellId": 915, "jobId": 7, "branchId": 2, "soulId": "pld_tank", "canonicalKey": "defender", "internalKey": "aegistemplar", "displayName": "Martyr", "iconAsset": "assets/crystals/aegistemplar.png"},
+                {"spellId": 933, "jobId": 13, "branchId": 2, "soulId": "nin_dps", "canonicalKey": "kurogane", "internalKey": "kurogane", "displayName": "Shinobi", "iconAsset": "assets/crystals/kurogane.png"}
+            ]
+        })";
+        check(st.load_companions_json(canonical_cmp_json),
+              "load_companions_json indexes jobId/branchId, canonicalKey, internalKey, and displayName");
 
         std::string icon;
         // Local player Lv 75 WAR Berserker -> berserker.png
@@ -1309,6 +1497,11 @@ int main()
         check(st.resolve_party_member_icon_asset(1001u, icon) && icon == "assets/crystals/spartan.png",
               "local player Soul switch immediately updates icon to spartan.png");
 
+        // Local player MNK Stillwater -> chiweaver.png (divergent filename from soul-companions.json, no guessing)
+        st.set_active_soul(1001u, 2, 2, 75, true, "packet_1ff", 250);
+        check(st.resolve_party_member_icon_asset(1001u, icon) && icon == "assets/crystals/chiweaver.png",
+              "local player MNK Stillwater resolves to canonical assets/crystals/chiweaver.png");
+
         // Local player below Lv 10 -> no icon (never wrong fallback)
         st.set_active_soul(1001u, 1, 2, 9, true, "packet_1ff", 300);
         check(!st.resolve_party_member_icon_asset(1001u, icon),
@@ -1319,10 +1512,18 @@ int main()
         check(!st.resolve_party_member_icon_asset(1001u, icon),
               "local player without assigned Soul displays no party Soul icon");
 
-        // Peer party member PLD defender (Martyr) -> aegistemplar.png
+        // Peer party member PLD Martyr -> aegistemplar.png, NIN Shinobi -> kurogane.png
         st.upsert_peer_soul(2002u, 7, 2, 75, 500);
         check(st.resolve_party_member_icon_asset(2002u, icon) && icon == "assets/crystals/aegistemplar.png",
-              "peer party player PLD defender resolves to canonical assets/crystals/aegistemplar.png");
+              "peer party player PLD Martyr resolves to canonical assets/crystals/aegistemplar.png");
+        st.upsert_peer_soul(2004u, 13, 2, 75, 550);
+        check(st.resolve_party_member_icon_asset(2004u, icon) && icon == "assets/crystals/kurogane.png",
+              "peer party player NIN Shinobi resolves to canonical assets/crystals/kurogane.png");
+
+        // Unmapped Soul must fail cleanly (never fabricate assets/crystals/<name>.png)
+        st.upsert_peer_soul(2005u, 20, 3, 75, 560);
+        check(!st.resolve_party_member_icon_asset(2005u, icon),
+              "unmapped Soul fails cleanly instead of fabricating unverified crystal filename");
 
         // Peer party member below Lv 10 -> no icon
         st.upsert_peer_soul(2003u, 1, 2, 5, 600);

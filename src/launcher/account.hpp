@@ -19,8 +19,8 @@ struct Options {
     std::wstring password;
     std::wstring otp;       // --otp: the one-time password; asked for when it's needed and not given
     bool trust = false;     // --trust: a one-time password asks for a trust token without asking the player
-    bool key_check = false; // [server] keycheck=1: the server is held to the key on record (off: the record follows it)
-    std::string pinned_key; // [server] fingerprint= (--fingerprint): the key the server must present, key_check or not
+    bool key_check = true;  // Fail-closed: always hold login/lobby servers to pinned/recorded SPKI keys
+    std::string pinned_key; // [server] fingerprint= (--fingerprint): the key the server must present
 
     void wipe();
 };
@@ -32,6 +32,9 @@ enum class End {
     ServerProblem, // it couldn't be reached, or made no sense
     Untrusted,     // its key isn't the one on record or asked for
 };
+
+// Application TLS peer-key trust callback (TOFU + pinned --fingerprint; never silently bypasses mismatch).
+bool verify_server_key(const Options& options, const std::string& presented, std::wstring& message);
 
 // Logs in, into `result` (its message when it didn't): straight in with a username and password, asking for the
 // one-time password if the server wants one; without them, xiloader's menu, when the player can be asked.

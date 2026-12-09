@@ -53,7 +53,11 @@
     <ClCompile Include="settings_test.cpp" />
     <ClCompile Include="..\ini.cpp" />
     <ClCompile Include="..\settings.cpp" />
+    <ClCompile Include="..\..\launcher\account.cpp" />
     <ClCompile Include="..\..\launcher\login.cpp" />
+    <ClCompile Include="..\..\launcher\prompt.cpp" />
+    <ClCompile Include="..\..\launcher\report.cpp" />
+    <ClCompile Include="..\..\launcher\trust.cpp" />
     <ClCompile Include="..\soulspire\state.cpp">
       <ObjectFileName>$(IntDir)soulspire_%(Filename).obj</ObjectFileName>
     </ClCompile>
@@ -67,10 +71,13 @@
   <ItemGroup>
     <ClInclude Include="..\ini.hpp" />
     <ClInclude Include="..\loader_startup.hpp" />
+    <ClInclude Include="..\loader_trust.hpp" />
     <ClInclude Include="..\registry_policy.hpp" />
     <ClInclude Include="..\settings.hpp" />
     <ClInclude Include="..\log.hpp" />
+    <ClInclude Include="..\..\launcher\account.hpp" />
     <ClInclude Include="..\..\launcher\login.hpp" />
+    <ClInclude Include="..\..\launcher\trust.hpp" />
     <ClInclude Include="..\..\shared\vanacore\boot_info.hpp" />
     <ClInclude Include="..\..\shared\vanacore\tls.hpp" />
     <ClInclude Include="..\..\launcher\text.hpp" />

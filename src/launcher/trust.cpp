@@ -156,12 +156,15 @@ std::string normalize(const std::string& fingerprint)
 
 Verdict judge(const std::string& known, const std::string& presented, const std::string& pinned, bool loopback)
 {
-    // A key asked for by name stands over the record, and replaces it
+    static_cast<void>(loopback); // Peer-key mismatch must fail closed even on loopback.
+    if (presented.empty())
+        return !pinned.empty() ? Verdict::PinMismatch : Verdict::Changed;
+    // A key asked for by name stands over the record, and replaces it when matched.
     if (!pinned.empty())
         return normalize(pinned) == presented ? Verdict::Remember : Verdict::PinMismatch;
     if (!known.empty() && known == presented)
         return Verdict::Known;
-    if (known.empty() || loopback)
+    if (known.empty())
         return Verdict::Remember;
     return Verdict::Changed;
 }

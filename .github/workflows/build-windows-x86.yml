@@ -1,12 +1,8 @@
 name: Windows x86 MSVC Release Build
 
 on:
-  push:
-    branches:
-      - '**'
-    tags:
-      - 'v*'
-  pull_request:
+  tags:
+    - 'v*'
   workflow_dispatch:
 
 permissions:

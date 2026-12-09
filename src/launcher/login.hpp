@@ -22,6 +22,9 @@ inline constexpr std::uint16_t kAuthPort = 54231;
 // True for a version whose protocol VanaCore speaks (2.x, 3.x)
 bool speaks(const Version& version);
 
+// True when automatic protocol negotiation from `offered` to `requested` is permitted (blocks TLS->plaintext lobby downgrade).
+bool allow_protocol_negotiation(const Version& offered, const Version& requested);
+
 // True if the lobby's data and view connections are TLS for this version (3.0 and up), else plain
 inline bool lobby_tls(const Version& version)
 {

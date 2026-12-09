@@ -81,9 +81,9 @@ git worktree add -b sync/upstream-v0.9.XX <path> origin/feat/vanacore-native-sou
      python3 tools/verify_soulspire_hygiene.py
      python3 tools/upstream_sync_check.py --target v0.9.XX
      ```
-4. **Verify via Public Windows x86 MSVC CI (`$0.00` hosted `windows-latest`):**
-   - Push the sync branch (`feat/vanacore-upstream-0.9.XX`) — **never** push `v*` tags or protected branches before owner review.
-   - Verify `.github/workflows/build-windows-x86.yml` passes: `Release|x86` + `Dlss x64`, `VanaCore.SettingsTest.exe`, `VanaCore.GfxTest` compile, `equipment_slots_test.exe`, `tools/luatest/run.cmd`, `tools/luacoretest/run.cmd`, CLI `--password` refusal, `verify_soulspire_hygiene.py --package-dir`, dependency inventory, and `build-provenance.json`.
+4. **Verify via Private Windows VM Runner (No Hosted Windows Candidate Runs):**
+   - Public `.github/workflows/build-windows-x86.yml` triggers **only** on `v*` tags and explicit `workflow_dispatch` — never run GitHub-hosted `windows-latest` candidate builds on feature branch pushes.
+   - Use the private self-hosted runner workflow in `Infomatictek/soulspirexi` (`.github/workflows/private-vanacore-windows.yml`, `runs-on: [self-hosted, Windows, X64, soulspire-windows]`) to build `Release|x86` + `Dlss x64`, run `VanaCore.SettingsTest.exe`, `VanaCore.GfxTest` compile, `equipment_slots_test.exe`, `tools/luatest/run.cmd`, `tools/luacoretest/run.cmd` (with `verify_transcript.py`), CLI `--password` refusal, `verify_soulspire_hygiene.py --package-dir`, dependency inventory, and `build-provenance.json`.
 5. **Runtime Verification Gate (`DEC-002` / `BLK-005`):**
    - CI passing sets `runtime_certified: false`. Never promote or set `clientVerified: true` without live native Windows VM / client verification against `play.soulspirexi.com` (`logs\vanacore.log` + `/test certifications` evidence).
 
@@ -95,6 +95,18 @@ Every build artifact generated from this repository MUST:
 
 1. Preserve `LICENSE` (`LICENSE.txt`), `LICENSING.md`, `THIRD_PARTY_NOTICES.md`, and `licenses/` (`LICENSE-NVIDIA-DLSS.txt`, `LICENSE-AMD-FSR-SDK.md`, and Ashita SDK GPL/LGPL texts).
 2. Comply with GPL Section 7 Term 4 in any modified SoulspireXI distribution:
-   - Never present a modified build as upstream VanaCore or as made/endorsed by Vekien (state clearly that it is based on VanaCore).
+   - Never present a modified build as upstream VanaCore or as made/endorsed by Vekien (state clearly that it is based on VanaCore, including `VanaCore.Core.rc` DLL metadata).
    - Remove and replace all proprietary all-rights-reserved Vekien artwork and ensure exact Corresponding Source is available in `Infomatictek/soulspirexi-client`.
-3. Verify third-party binary SDKs strictly against pinned SHA-256 hashes (`third_party/dlss/fetch-dlss.ps1`, `third_party/fsr/fetch-fsr.ps1`), keep private symbols (`VanaCore.Core.map`, `*.pdb`, `dependency-inventory.json`) out of the runnable ZIP, and never bundle restricted binaries such as `nvngx_dlssnr.dll`.
+3. Verify third-party binary SDKs strictly against pinned SHA-256 hashes (`third_party/dlss/fetch-dlss.ps1`, `third_party/fsr/fetch-fsr.ps1`), keep private symbols (`VanaCore.Core.map`, `*.pdb`, `dependency-inventory.json`) and un-cleared game-derived tables (`addons/vanacore/libs/gamedata/`) out of the runnable ZIP, and never bundle restricted binaries such as `nvngx_dlssnr.dll`.
+
+---
+
+## 6. Reconciled, Excluded & Superseded Unpublished Client Branches (`v0.9.47` Remediation)
+
+| Branch / Commit | Status in `feat/vanacore-upstream-0.9.47` | Disposition & Rationale |
+|---|---|---|
+| `origin/feat/soul-action-002-universal-eligibility` (`7dff9dd`, `d7008cf`) | **Included (surgically ported)** | Ported dynamic `>=512` BLU-range bypass (`should_bypass_magic_list_blu_check`), `spell_res` range/cursor/rule cleanup, `hook_spell_name_lookup` (`/ma` resolution for dynamic spells), `decide_menu_spell_range`, and Lua `dynamic_runtime` diagnostics while preserving `JumpPatch` teardown (omitting `d7008cf`'s unintended partial revert of older `state.cpp` work; `ddc13f4` `JumpPatch` was already merged). |
+| `origin/feat/echo-combat-log-rebranding` (`8bbd6e3`) | **Included (cherry-picked)** | Preserves FFXI `0x1E`/`0x1F`/`0x7F`/`0xFD` color codes when matching `Trust`/`alter ego` strings and enables Echo combat log rebranding on modes `26`/`27`/`28` while excluding player chat (`3`/`211`/`217`/`219-222`). |
+| `origin/feat/brand-001-phase2-namespace-retirement` (`e1a8578`) | **Included (reconciled)** | Adds canonical `SSHD`/`SSSI`/`SSTL`/`SSKE` + `[SSHUD]`/`[SSMOB]`/`[SSTAL]`/`[SSBST]` packet handling alongside temporary `OX*` fallback, plus `DEC-033` namespace hygiene check in `verify_soulspire_hygiene.py`. |
+| `origin/feat/client-modern-001-native-cutover` (`b09d21b`) | **Excluded (launcher scope)** | Packaging change for Ashita runtime removal is superseded by `Infomatictek/soulspirexi-launcher` manifest & transactional installer architecture (`DEC-028`). |
+| `origin/feat/art-icon-001-native-party-icons` (`a8d5cb3`) | **Superseded** | Original PR merged earlier in `.22`; its fallback `"assets/crystals/" + norm + ".png"` bug (41/66 mismatch) is superseded by canonical `jobId`/`branchId` lookup from `soul-companions.json` (`66/66` verified). |

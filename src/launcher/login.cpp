@@ -590,6 +590,17 @@ bool speaks(const Version& version)
     return version[0] == 2 || version[0] == 3;
 }
 
+bool allow_protocol_negotiation(const Version& offered, const Version& requested)
+{
+    if (!speaks(requested))
+        return false;
+    if (requested[0] == offered[0] && requested[1] == offered[1])
+        return false;
+    if (lobby_tls(offered) && !lobby_tls(requested))
+        return false;
+    return true;
+}
+
 void Request::wipe()
 {
     for (std::wstring* text : {&password, &otp, &new_password})
@@ -613,12 +624,40 @@ Result send(const Server& server, const Request& request, const Version& version
         return result;
     }
     Version required = version;
-    Result result = attempt(server, request, version, check, required);
-    // A server that wants another version VanaCore speaks is asked again, once, with it: the version is checked before
-    // anything else, so the refusal isn't a failed login
-    if (negotiate && result.outcome == Outcome::Refused && speaks(required) &&
-        (required[0] != version[0] || required[1] != version[1]))
-        result = attempt(server, request, required, check, required);
+    std::string initial_key;
+    Result result = attempt(server, request, version,
+                            [&](const std::string& key, std::wstring& message) {
+                                if (check && !check(key, message))
+                                    return false;
+                                initial_key = key;
+                                return true;
+                            },
+                            required);
+    // Re-negotiate only when safe (never downgrade from 3.x TLS lobby to 2.x plaintext lobby,
+    // and never accept a different peer key on the retry attempt).
+    if (negotiate && result.outcome == Outcome::Refused &&
+        (required[0] != version[0] || required[1] != version[1])) {
+        if (lobby_tls(version) && !lobby_tls(required)) {
+            result.outcome = Outcome::Untrusted;
+            result.message = L"Refused automatic protocol downgrade from TLS lobby (" +
+                             std::to_wstring(version[0]) + L"." + std::to_wstring(version[1]) +
+                             L") to insecure plaintext lobby (" +
+                             std::to_wstring(required[0]) + L"." + std::to_wstring(required[1]) + L").";
+            return result;
+        }
+        if (allow_protocol_negotiation(version, required)) {
+            result = attempt(server, request, required,
+                             [&](const std::string& key, std::wstring& message) {
+                                 if (!initial_key.empty() && key != initial_key) {
+                                     message = L"The login server's TLS key changed during protocol negotiation; "
+                                               L"connection terminated.";
+                                     return false;
+                                 }
+                                 return !check || check(key, message);
+                             },
+                             required);
+        }
+    }
     return result;
 }
 
