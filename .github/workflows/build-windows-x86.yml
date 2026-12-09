@@ -117,23 +117,22 @@ jobs:
 
           # Compile and run SoulspireXI equipment_slots_test.exe (x86 MSVC)
           $vsPath = "${{ steps.toolchain.outputs.vs_path }}"
-          $vcvars32 = Join-Path $vsPath "VC\Auxiliary\Build\vcvars32.bat"
+          Import-Module (Join-Path $vsPath "Common7\Tools\Microsoft.VisualStudio.DevShell.dll")
+          Enter-VsDevShell -VsInstallPath $vsPath -SkipAutomaticLocation -DevCmdArguments "-arch=x86 -host_arch=x64"
           $equipDir = "build\obj\equipment_slots_test"
           New-Item -ItemType Directory -Force -Path $equipDir | Out-Null
           $equipCfg = Join-Path $env:TEMP "soulspire-equip-test-config.json"
-          '{"rules":[{"jobId":1,"branch":2,"minEffectiveLevel":10,"mode":"dual_2h","mainSkillMask":64,"subSkillMask":64}]}' | Set-Content -LiteralPath $equipCfg -Encoding ascii
-          $equipCmdFile = Join-Path $equipDir "run_equip_test.cmd"
-          @(
-            "@echo off"
-            "setlocal"
-            "set `"PATH=%ProgramFiles(x86)%\Microsoft Visual Studio\Installer;%PATH%`""
-            "call `"$vcvars32`" >nul || exit /b 1"
-            "cl /nologo /EHsc /std:c++20 /O2 /I src\core src\core\test\equipment_slots_test.cpp src\core\soulspire\state.cpp /Fo`"$equipDir/`" /Fe`"$equipDir\equipment_slots_test.exe`" || exit /b 1"
-            "`"$equipDir\equipment_slots_test.exe`" `"$equipCfg`" || exit /b 1"
-          ) | Set-Content -LiteralPath $equipCmdFile -Encoding ascii
-          cmd /c $equipCmdFile
+          '{"rules":[{"jobId":1,"branch":2,"minEffectiveLevel":10,"mode":"dual_2h","mainSkillMask":64,"subSkillMask":64}],"slotEligibility":[[1,2,10,0,1,6],[1,2,10,1,1,6],[1,3,10,0,1,8],[1,3,10,1,1,-9]]}' | Set-Content -LiteralPath $equipCfg -Encoding ascii
+          $equipExe = Join-Path $equipDir "equipment_slots_test.exe"
+          & cl /nologo /std:c++20 /EHsc /O2 /I src\core "/Fe:$equipExe" src\core\test\equipment_slots_test.cpp src\core\soulspire\state.cpp
+          Remove-Item -LiteralPath "equipment_slots_test.obj", "state.obj" -Force -ErrorAction SilentlyContinue
           if ($LASTEXITCODE -ne 0) {
-            Write-Host "::error::equipment_slots_test failed with exit code $LASTEXITCODE"
+            Write-Host "::error::equipment_slots_test MSVC compilation failed with exit code $LASTEXITCODE"
+            throw "equipment_slots_test MSVC compilation failed with exit code $LASTEXITCODE"
+          }
+          & $equipExe $equipCfg
+          if ($LASTEXITCODE -ne 0) {
+            Write-Host "::error::equipment_slots_test execution failed with exit code $LASTEXITCODE"
             throw "equipment_slots_test failed with exit code $LASTEXITCODE"
           }
           Remove-Item -LiteralPath $equipCfg -Force -ErrorAction SilentlyContinue
