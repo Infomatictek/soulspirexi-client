@@ -449,7 +449,20 @@ int main()
         }
 
         req.wipe();
-        check(req.password.empty() && req.otp.empty() && req.new_password.empty() && req.trust_token.empty(),
+        const auto all_zero_w = [](const std::wstring& s) {
+            for (wchar_t ch : s)
+                if (ch != L'\0')
+                    return false;
+            return true;
+        };
+        const auto all_zero_a = [](const std::string& s) {
+            for (char ch : s)
+                if (ch != '\0')
+                    return false;
+            return true;
+        };
+        check(all_zero_w(req.password) && all_zero_w(req.otp) && all_zero_w(req.new_password) &&
+                  all_zero_a(req.trust_token),
               "login::Request::wipe scrubs secret credential buffers");
         WSACleanup();
     }
