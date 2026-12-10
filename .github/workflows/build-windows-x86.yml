@@ -115,6 +115,15 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "VanaCore.GfxTest build failed with exit code $LASTEXITCODE" }
           "gfx_test_build=passed" >> $env:GITHUB_OUTPUT
 
+          $vsPath = "${{ steps.toolchain.outputs.vs_path }}"
+          $vsDevCmd = Join-Path $vsPath "Common7\Tools\VsDevCmd.bat"
+          if (-not (Test-Path -LiteralPath $vsDevCmd)) { throw "Missing VsDevCmd.bat at $vsDevCmd" }
+          $equipOut = cmd /c "call `"$vsDevCmd`" -arch=x86 -host_arch=amd64 -no_logo && cl /nologo /std:c++20 /EHsc /O2 /Fe:build\equipment-test.exe src\core\soulspire\state.cpp src\core\test\equipment_slots_test.cpp && build\equipment-test.exe src\core\test\fixtures\soul-weapon-config.json" 2>&1
+          $equipExit = $LASTEXITCODE
+          $equipOut | ForEach-Object { Write-Host $_ }
+          if ($equipExit -ne 0) { throw "equipment_slots_test failed with exit code $equipExit" }
+          "equipment_slots_test=passed" >> $env:GITHUB_OUTPUT
+
       - name: Stage SoulspireXI minimal runtime files if present
         shell: pwsh
         run: |
@@ -298,6 +307,7 @@ jobs:
               dlss_fsr_sha256_verified = $true
               settings_test = "${{ steps.tests.outputs.settings_test }}"
               gfx_test_compile = "${{ steps.tests.outputs.gfx_test_build }}"
+              equipment_slots_test = "${{ steps.tests.outputs.equipment_slots_test }}"
               license_notices_verified = $true
             }
             primary_binaries = [ordered]@{
@@ -359,7 +369,7 @@ jobs:
 
           - **Channel:** Experimental (NOT runtime-certified — requires Windows live playtest against `play.soulspirexi.com`)
           - **Solution Configuration:** `Release|x86` (`VanaCore.Launcher`, `VanaCore.Core`, `VanaCore.Gfx` = `Win32`; `VanaCore.Dlss` = `x64`)
-          - **Automated Tests:** `VanaCore.SettingsTest.exe` = `${{ steps.tests.outputs.settings_test }}`; `VanaCore.GfxTest` compile = `${{ steps.tests.outputs.gfx_test_build }}`
+          - **Automated Tests:** `VanaCore.SettingsTest.exe` = `${{ steps.tests.outputs.settings_test }}`; `VanaCore.GfxTest` compile = `${{ steps.tests.outputs.gfx_test_build }}`; `equipment_slots_test` = `${{ steps.tests.outputs.equipment_slots_test }}`
           - **Runnable Package ZIP:** `$zipName` (`sha256:$zipHash`)
           - **Debug Symbols ZIP:** `$symZipName` (`sha256:$symZipHash`)
           - **Primary Binaries:**
