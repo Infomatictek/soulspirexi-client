@@ -363,7 +363,7 @@ public:
     bool lookup_action(ActionKind kind, std::uint16_t action_id, ActionRecord& out) const;
     std::vector<ActionRecord> search_actions(std::string_view query, std::uint32_t max_results = 64) const;
 
-    std::uint32_t replace_visibility(std::vector<VisibilityRecord> records);
+    std::uint32_t replace_visibility(const std::vector<VisibilityRecord>& records);
     void clear_visibility();
     VisibilityDecision decide_visibility(ActionKind kind, std::uint16_t action_id, std::uint8_t level_override = 0) const;
 

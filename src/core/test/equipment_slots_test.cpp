@@ -6,7 +6,7 @@
 
 using vanacore::soulspire::EngineState;
 
-int main(int argc, char** argv)
+int run_equipment_slots_tests(int argc, char** argv)
 {
     if (argc != 2) return 2;
     std::ifstream file(argv[1]);
@@ -65,4 +65,18 @@ int main(int argc, char** argv)
     expect_jobs(1, ragnarok, warrior | other_jobs);
     expect(0, sword, true);
     std::cout << cases << " native Soul policy decisions passed\n";
+    return 0;
+}
+
+int main(int argc, char** argv)
+{
+    try {
+        return run_equipment_slots_tests(argc, argv);
+    } catch (const std::exception& e) {
+        std::cerr << e.what() << '\n';
+        return 1;
+    } catch (...) {
+        std::cerr << "unexpected non-standard exception\n";
+        return 1;
+    }
 }

@@ -1942,7 +1942,7 @@ void soul_pre_mesh_draw_swap_impl(void* model_part, void* mesh) noexcept
         std::memcpy(&os2_handle, reinterpret_cast<const std::uint8_t*>(mesh) + 0x08u, sizeof(os2_handle));
         void* res_mgr = *g_res_mgr_slot;
         if (os2_handle != nullptr && res_mgr != nullptr) {
-            void* os2_res = g_orig_resolve_resource(res_mgr, nullptr, os2_handle);
+            const void* os2_res = g_orig_resolve_resource(res_mgr, nullptr, os2_handle);
             if (os2_res != nullptr) {
                 std::uint16_t* bone_tbl = nullptr;
                 std::memcpy(&os2_flags, reinterpret_cast<const std::uint8_t*>(os2_res) + 0x32u, sizeof(os2_flags));
