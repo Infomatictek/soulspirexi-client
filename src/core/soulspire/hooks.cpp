@@ -167,6 +167,8 @@ CallPatch g_magic_filter_call_patch{};
 CallPatch g_ability_filter_call_patch{};
 CallPatch g_menu_spell_elig_patch{};
 CallPatch g_item_job_patch{};
+CallPatch g_compare_equipment_patch{};
+CallPatch g_tooltip_jobs_patch{};
 CallPatch g_full_job1_patch{};
 CallPatch g_full_job2_patch{};
 CallPatch g_menuwind_restore_cached_patch{};
@@ -190,6 +192,10 @@ std::uint8_t** g_ability_list_slot = nullptr;
 std::uintptr_t g_orig_menu_spell_elig = 0;
 std::uintptr_t g_missing_spell_resume = 0;
 JobLookupFn    g_orig_item_job = nullptr;
+using CompareEquipmentFn = std::uint8_t(__fastcall*)(void*, void*, const std::uint8_t*);
+using TooltipJobsFn = void(__fastcall*)(const std::uint8_t*, void*, char*, unsigned, std::uint32_t);
+CompareEquipmentFn g_orig_compare_equipment = nullptr;
+TooltipJobsFn g_orig_tooltip_jobs = nullptr;
 JobLookupFn    g_orig_full_job1 = nullptr;
 JobLookupFn    g_orig_full_job2 = nullptr;
 
@@ -635,6 +641,30 @@ void __stdcall compact_ability_menu_rows(std::uint8_t* menu_obj, std::int32_t* c
     }
 }
 
+std::uint32_t restricted_item_job(const std::uint8_t* item) noexcept
+{
+    if (!item || !engine().enabled()) return 0;
+    const std::uint8_t* slots = nullptr;
+    std::memcpy(&slots, item + 0x14D4, sizeof(slots));
+    return slots ? engine().restricted_equipment_job(read_u16_le(slots), read_u16_le(item + 0x14B0)) : 0;
+}
+
+std::uint8_t __fastcall hook_compare_equipment(void* self, void*, const std::uint8_t* item) noexcept
+{
+    return g_orig_compare_equipment(self, nullptr, item) && !restricted_item_job(item);
+}
+
+void __fastcall hook_tooltip_jobs(const std::uint8_t* self, void*, char* out, unsigned level,
+                                  std::uint32_t jobs) noexcept
+{
+    const std::uint8_t* item = nullptr;
+    std::memcpy(&item, self + 0x1C, sizeof(item));
+    const auto filtered = jobs & ~restricted_item_job(item);
+    // A zero mask skips the entire line. Bit zero belongs to no job and
+    // lets the native formatter emit just the level for a sole denied job.
+    g_orig_tooltip_jobs(self, nullptr, out, level, jobs && !filtered ? 1u : filtered);
+}
+
 const char* __cdecl hook_item_job_label(int table, int job) noexcept
 {
     if (table == 2 && job >= 1 && job <= 22) {
@@ -651,36 +681,113 @@ const char* __cdecl hook_item_job_label(int table, int job) noexcept
     return g_orig_item_job(table, job);
 }
 
-const char* __cdecl hook_full_job_1(int table, int job) noexcept
+// Fixed-layout adapters for the retail build validated at installation.
+using MenuTextFn = int(__cdecl*)(int, int, const char*, unsigned, float, float, int);
+using SearchSpriteFn = int(__fastcall*)(void*, void*, int, int, float, float, unsigned, int, int, int);
+using SearchEncodeFn = int(__cdecl*)(const void*, std::uint8_t*);
+using SearchDecodeFn = void*(__cdecl*)(const std::uint8_t*, std::uint8_t*, int);
+MenuTextFn g_menu_text{};
+SearchSpriteFn g_normal_sprite{}, g_master_sprite{};
+SearchEncodeFn g_search_encode{};
+SearchDecodeFn g_search_decode{};
+JobLookupFn g_inspect_lookup{};
+CallPatch g_normal_patch{}, g_master_patch{}, g_search_encode_patch{}, g_search_decode_patch{}, g_inspect_patch{};
+
+bool visible_search_job(const std::uint8_t* row)
 {
-    if (table == 1 && job >= 1 && job <= 22) {
-        const ActiveSoul s = engine().active_soul();
-        if (s.known && s.job == static_cast<std::uint8_t>(job) && s.branch >= 1 && s.branch <= 3) {
-            std::string full;
-            if (engine().resolve_label(s.job, s.branch, true, full)) {
-                std::snprintf(g_tls_job_full, sizeof(g_tls_job_full), "%s", full.c_str());
-                engine().increment_hook_hit("full_job_name_1");
-                return g_tls_job_full;
-            }
-        }
-    }
-    return g_orig_full_job1(table, job);
+    return row && (read_u32_le(row) & 0x140) == 0x140 && !(read_u32_le(row + 48) & 0x4000);
 }
 
-const char* __cdecl hook_full_job_2(int table, int job) noexcept
+int __cdecl encode_player_search(const void* filters, std::uint8_t* payload)
 {
-    if (table == 1 && job >= 1 && job <= 22) {
-        const ActiveSoul s = engine().active_soul();
-        if (s.known && s.job == static_cast<std::uint8_t>(job) && s.branch >= 1 && s.branch <= 3) {
-            std::string full;
-            if (engine().resolve_label(s.job, s.branch, true, full)) {
-                std::snprintf(g_tls_job_full, sizeof(g_tls_job_full), "%s", full.c_str());
-                engine().increment_hook_hit("full_job_name_2");
-                return g_tls_job_full;
-            }
+    const int result = g_search_encode(filters, payload);
+    engine().begin_player_search();
+    if (engine().enabled() && payload) {
+        constexpr std::uint32_t capability = 0x43525901;
+        std::memcpy(payload - 4, &capability, sizeof(capability));
+    }
+    return result;
+}
+
+void* __cdecl decode_player_search(const std::uint8_t* input, std::uint8_t* row, int flags)
+{
+    void* result = g_search_decode(input, row, flags);
+    if (row) {
+        const auto tag = read_u32_le(row + 20);
+        if ((tag & 0xffffff00u) == 0x43525900u) {
+            std::memset(row + 20, 0, 4);
+            engine().record_search_soul(read_u32_le(row + 24), row[32], visible_search_job(row) ? static_cast<std::uint8_t>(tag) : 0);
         }
     }
-    return g_orig_full_job2(table, job);
+    return result;
+}
+
+bool player_label(std::uint32_t actor, int job, bool search, bool full, std::string& out)
+{
+    const auto branch = engine().player_menu_branch(actor, job, search, GetTickCount64());
+    return branch && engine().resolve_label(static_cast<std::uint8_t>(job), branch, full, out);
+}
+
+bool search_label(const std::uint8_t* row, int job, bool full, std::string& out)
+{
+    return visible_search_job(row) && row[32] == job && player_label(read_u32_le(row + 24), job, true, full, out);
+}
+
+template<bool Master>
+int __fastcall draw_search_job(void* sprite, const std::uint8_t* row, int x, int y, float sx, float sy,
+                              unsigned color, int center, int first, int count)
+{
+    std::string label;
+    if (row && search_label(row, row[32], false, label))
+        return g_menu_text(x, y, label.c_str(), color, sx * .75f, sy * .75f, 0);
+    return (Master ? g_master_sprite : g_normal_sprite)(sprite, nullptr, x, y, sx, sy, color, center, first, count);
+}
+auto const draw_normal_job = &draw_search_job<false>;
+auto const draw_master_job = &draw_search_job<true>;
+
+__declspec(naked) void normal_search_sprite() {
+    __asm { mov edx, ebp }
+    __asm { jmp dword ptr [draw_normal_job] }
+}
+__declspec(naked) void master_search_sprite() {
+    __asm { mov edx, edi }
+    __asm { jmp dword ptr [draw_master_job] }
+}
+
+const char* __stdcall lookup_menu_job(const std::uint8_t* row, int table, int job, bool search)
+{
+    std::string label;
+    // Examine's job bytes follow the checked actor ID by eight bytes in the
+    // native inspect record. Search records carry their own ID and visibility.
+    if (row && table == 18 && (search ? search_label(row, job, true, label)
+                                     : player_label(read_u32_le(row - 8), job, false, true, label))) {
+        std::snprintf(g_tls_job_full, sizeof(g_tls_job_full), "%s", label.c_str());
+        return g_tls_job_full;
+    }
+    return (search ? g_orig_full_job1 : g_inspect_lookup)(table, job);
+}
+
+// Both native formatters hold the current record in ESI. Duplicate their
+// cdecl arguments for the adapter and leave the originals for the caller.
+__declspec(naked) void search_full_job() {
+    __asm {
+        push 1
+        push dword ptr [esp + 12]
+        push dword ptr [esp + 12]
+        push esi
+        call lookup_menu_job
+        ret
+    }
+}
+__declspec(naked) void inspect_full_job() {
+    __asm {
+        push 0
+        push dword ptr [esp + 12]
+        push dword ptr [esp + 12]
+        push esi
+        call lookup_menu_job
+        ret
+    }
 }
 
 // x86 naked thunks preserving __thiscall ECX and stack conventions cleanly.
@@ -1253,9 +1360,27 @@ std::uint8_t __stdcall soul_allows_pistol_menu_item(std::uint32_t item_id, std::
     return flintlock_source_slot(static_cast<std::uint16_t>(item_id), slot) >= 0;
 }
 
+std::uint8_t __stdcall soul_allows_slot_candidate(std::uint32_t item_id, std::uint32_t mask) noexcept
+{
+    if (!engine().enabled() || (mask != 1 && mask != 2 && mask != 4 && mask != 8))
+        return 1;
+    const auto slot = mask == 1 ? 0u : mask == 2 ? 1u : mask == 4 ? 2u : 3u;
+    return engine().allows_equipment_slot(slot, static_cast<std::uint16_t>(item_id));
+}
+
 __declspec(naked) void thunk_sub_menu_filter()
 {
     __asm {
+        pushfd
+        pushad
+        push eax
+        movzx ecx, di
+        push ecx
+        call soul_allows_slot_candidate
+        test al, al
+        jz deny_item
+        popad
+        popfd
         test [esi - 0x0C], eax
         jnz allow_item
         pushfd
@@ -1336,6 +1461,9 @@ std::uint8_t __fastcall hook_can_equip_in_slot(
     void* self, void*, const std::uint8_t* parsed_item, std::uint32_t equip_slot) noexcept
 {
     if (g_orig_can_equip_in_slot == nullptr)
+        return 0;
+    if (parsed_item && engine().enabled() &&
+        !engine().allows_equipment_slot(equip_slot, read_u16_le(parsed_item + 0x14B0)))
         return 0;
     if (g_orig_can_equip_in_slot(self, nullptr, parsed_item, equip_slot) != 0)
         return 1;
@@ -2265,12 +2393,38 @@ void install_if_ready()
                  kCapSpellEligibility, g_orig_menu_spell_elig);
 
     // Job Identity label hooks (item tooltips + full Soul name)
+    // The tooltip call is preceded by reads of the retail parsed item's job
+    // and level fields. Require that layout for both item-display callbacks.
+    const auto tooltip = scan::find(ffxi, "8B 81 DC 14 00 00 8B 10 8B 81 D0 14 00 00 52 66 8B 08 51 57 8B CD E8 ?? ?? ?? ?? 8B 4D 1C");
+    install_call("tooltip_equipment_jobs", "identity", tooltip ? tooltip + 22 : 0, g_tooltip_jobs_patch,
+                 reinterpret_cast<void*>(&hook_tooltip_jobs), 0u, g_orig_tooltip_jobs);
+    const auto compare = tooltip ? scan::find(ffxi, "E8 ?? ?? ?? ?? F6 D8 1B C0 5F 25 40 40 40 00 5E 05 40 40 40 80 5B C2 08 00") : 0;
+    install_call("compare_equipment_eligibility", "weapons", compare, g_compare_equipment_patch,
+                 reinterpret_cast<void*>(&hook_compare_equipment), 0u, g_orig_compare_equipment);
     install_call("item_job_label",  "identity", scan::find(ffxi, kPatItemJobLabel), g_item_job_patch,
                  reinterpret_cast<void*>(&hook_item_job_label), kCapEquipSoulName, g_orig_item_job);
-    install_call("full_job_name_1", "identity", scan::find(ffxi, kPatFullJob1), g_full_job1_patch,
-                 reinterpret_cast<void*>(&hook_full_job_1), kCapEquipSoulName, g_orig_full_job1);
-    install_call("full_job_name_2", "identity", scan::find(ffxi, kPatFullJob2), g_full_job2_patch,
-                 reinterpret_cast<void*>(&hook_full_job_2), kCapEquipSoulName, g_orig_full_job2);
+    // The adapters use retail register and record layouts. Check the image
+    // fingerprint and the original CALL target before enabling each site.
+    const auto* dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(base);
+    const auto* pe = reinterpret_cast<const IMAGE_NT_HEADERS32*>(base + dos->e_lfanew);
+    if (pe->FileHeader.TimeDateStamp == 0x6ae818b4 && pe->OptionalHeader.SizeOfImage == 0xc17000) {
+        g_menu_text = reinterpret_cast<MenuTextFn>(base + 0x1cad80);
+        auto menu_call = [&](const char* id, unsigned site, unsigned target, auto replacement,
+                             CallPatch& patch, auto& original, unsigned cap = 0u) {
+            const auto* op = reinterpret_cast<const std::uint8_t*>(base + site);
+            const bool valid = op[0] == 0xe8 && site + 5 + read_u32_le(op + 1) == target;
+            original = reinterpret_cast<std::remove_reference_t<decltype(original)>>(base + target);
+            return install_call(id, "identity", valid ? base + site : 0, patch,
+                                reinterpret_cast<void*>(replacement), cap, original);
+        };
+        menu_call("inspect_main_job", 0x13508b, 0x1544c0, inspect_full_job, g_inspect_patch, g_inspect_lookup);
+        if (menu_call("search_decode", 0xe2282, 0x106300, decode_player_search, g_search_decode_patch, g_search_decode))
+            menu_call("search_request", 0xd8ccd, 0x104330, encode_player_search, g_search_encode_patch, g_search_encode);
+        menu_call("search_job_sprite", 0x1cbd4c, 0x121110, normal_search_sprite, g_normal_patch, g_normal_sprite, kCapSearchSoulLabels);
+        menu_call("search_master_job_sprite", 0x1cc086, 0x121110, master_search_sprite, g_master_patch, g_master_sprite);
+        menu_call("full_job_name_1", 0x1dee6d, 0x1544c0, search_full_job, g_full_job1_patch, g_orig_full_job1);
+        menu_call("full_job_name_2", 0x1deefb, 0x1544c0, search_full_job, g_full_job2_patch, g_orig_full_job2);
+    }
 
     // Native Commands menu ("menu    menuwind") hooks #28-#31 (Status -> Soulspire -> Equipment).
     g_menuwind_singleton_slot = reinterpret_cast<std::uint8_t**>(base + 0x5793F4u);
@@ -2498,6 +2652,13 @@ void uninstall()
     g_ability_filter_call_patch.uninstall();
     g_menu_spell_elig_patch.uninstall();
     g_item_job_patch.uninstall();
+    g_tooltip_jobs_patch.uninstall();
+    g_compare_equipment_patch.uninstall();
+    g_search_encode_patch.uninstall();
+    g_search_decode_patch.uninstall();
+    g_inspect_patch.uninstall();
+    g_master_patch.uninstall();
+    g_normal_patch.uninstall();
     g_full_job1_patch.uninstall();
     g_full_job2_patch.uninstall();
     g_menuwind_restore_cached_patch.uninstall();

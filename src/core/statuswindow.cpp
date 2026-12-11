@@ -20,6 +20,7 @@
 #include "imports.hpp"
 #include "log.hpp"
 #include "scan.hpp"
+#include "soulspire/state.hpp"
 #include "text.hpp"
 #include "uispace.hpp"
 
@@ -687,6 +688,18 @@ bool draw_japanese_job(int job, int x, int y, int right, std::uint32_t colour)
 
 const char* job_name(int job) { return job > 0 && job < kJobs ? kJobNames[job] : "?"; }
 
+std::string local_soul_name(int job, bool full)
+{
+    auto& state = soulspire::engine();
+    std::string label;
+    if (state.enabled()) {
+        const auto soul = state.active_soul();
+        if (soul.known && soul.job == job)
+            state.resolve_label(soul.job, soul.branch, full, label);
+    }
+    return label;
+}
+
 // The game's picture of a job's name ("Samurai", menu resource 1), or null
 void* job_picture(int job)
 {
@@ -735,9 +748,10 @@ void draw_jobs_simple(int x, int y, int right, std::uint32_t main_colour)
             std::snprintf(parts[count++], sizeof parts[0], " / ");
         colours[count] = i == 0 ? main_colour : kWhite;
         std::snprintf(parts[count++], sizeof parts[0], "%d ", level);
-        if (in_japanese && job < kJobs)
+        const auto soul = i == 0 ? local_soul_name(job, false) : std::string{};
+        if (soul.empty() && in_japanese && job < kJobs)
             names[count] = menu_line(kJapaneseJobs[job].abbr);
-        std::snprintf(parts[count++], sizeof parts[0], "%s", job_name(job));
+        std::snprintf(parts[count++], sizeof parts[0], "%s", soul.empty() ? job_name(job) : soul.c_str());
         if (count > 3)
             break;
     }
@@ -786,9 +800,14 @@ void draw_jobs(int left, int right, int y, int step, std::uint32_t main_colour)
             std::snprintf(number, sizeof number, "%d", level);
             text_right(left + level_right, y, number, colour);
         }
+        const bool named = game || g_jobs_style == Jobs::Long;
+        const auto soul = i == 0 ? local_soul_name(job, named) : std::string{};
+        if (!soul.empty()) {
+            g_limited(right - x - 4, x, y, soul.c_str(), game ? colour : kWhite);
+            continue;
+        }
         if (draw_japanese_job(job, x, y, right - 4, game ? colour : kWhite))
             continue;
-        const bool named = game || g_jobs_style == Jobs::Long; // the name, not "SAM"
         void* picture = named ? job_picture(job) : nullptr;
         if (picture != nullptr)
             draw_picture(picture, x, y, right - 4, game ? colour : kWhite);
@@ -899,6 +918,17 @@ void __fastcall job_shape(void* picture, void*, int x, int y, std::uint32_t colo
     const int right = g_persona != nullptr ? field<short>(g_persona, kRectAt + 4) - 4 : x + 0x60;
     if (job == 0 || !draw_japanese_job(job, x, y, right, colour))
         g_shape(picture, x, y, colour, centred, blending);
+}
+
+void __fastcall main_job_shape(void* picture, void* unused, int x, int y, std::uint32_t colour, int centred, int blending)
+{
+    const auto soul = local_soul_name(g_jobs[0], true);
+    if (soul.empty() || !g_persona) {
+        job_shape(picture, unused, x, y, colour, centred, blending);
+        return;
+    }
+    const int right = field<short>(g_persona, kRectAt + 4) - 4;
+    g_limited(right - x, x, y, soul.c_str(), colour);
 }
 
 void __fastcall draw_hook(char* self, void*)
@@ -1093,7 +1123,7 @@ void install_persona(HMODULE game)
                std::memcmp(code + call - sizeof kPictureLoad, kPictureLoad, sizeof kPictureLoad) == 0;
     };
     if (!picture_call(kShapeCall) || !picture_call(kSubShapeCall) ||
-        !redirect_call(at + kShapeCall, reinterpret_cast<const void*>(&job_shape)) ||
+        !redirect_call(at + kShapeCall, reinterpret_cast<const void*>(&main_job_shape)) ||
         !redirect_call(at + kSubShapeCall, reinterpret_cast<const void*>(&job_shape)))
         log::write(L"Status window: the game's drawing of the jobs' names wasn't as known: in Japanese, its own window keeps them");
 }
@@ -1174,7 +1204,7 @@ void on_frame()
     if (!g_language_searched)
         find_language();
     // a game in Japanese: hooked for its jobs' names, status on or off
-    if (g_on || !g_exp_level || g_exp_short_next || japanese())
+    if (g_on || !g_exp_level || g_exp_short_next || japanese() || soulspire::engine().enabled())
         install_hook();
 }
 

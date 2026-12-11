@@ -349,6 +349,9 @@ public:
     void update_live_job_level(std::uint8_t job, std::uint8_t effective_level);
     void clear_active_soul(std::string_view reason);
     ActiveSoul active_soul() const;
+    void begin_player_search();
+    void record_search_soul(std::uint32_t id, std::uint8_t job, std::uint8_t branch);
+    std::uint8_t player_menu_branch(std::uint32_t id, int job, bool search, std::uint64_t now_ms) const;
 
     // Action catalog & visibility.
     std::uint32_t replace_actions(std::vector<ActionRecord> records);
@@ -366,6 +369,8 @@ public:
 
     // Weapon eligibility & Phase D presentation queries.
     bool has_weapon_rules_for_active() const;
+    bool allows_equipment_slot(std::uint32_t slot, std::uint16_t item) const;
+    std::uint32_t restricted_equipment_job(std::uint16_t slots, std::uint16_t item) const;
     bool allows_sub_weapon(std::uint16_t main_skill, std::uint16_t main_item_id,
                            std::uint16_t sub_skill, std::uint16_t sub_item_id) const;
     bool allows_dual_2h_menu_item(std::uint16_t sub_skill, std::uint16_t sub_item_id) const;
@@ -407,6 +412,7 @@ public:
     DiagnosticsSnapshot diagnostics() const;
 
 private:
+    bool allows_equipment_slot_locked(std::uint32_t slot, std::uint16_t item) const;
     static std::uint64_t make_action_key(std::uint8_t job, std::uint8_t branch, ActionKind kind, std::uint16_t id) noexcept;
 
     std::atomic<bool> enabled_{false};
@@ -442,9 +448,15 @@ private:
     DynamicSpellbookRuntime dynamic_runtime_{};
 
     std::vector<WeaponRuleRecord> weapon_rules_;
+    struct SlotRule {
+        int job, branch, level, slot, selector, value;
+    };
+    std::vector<SlotRule> slot_rules_;
     std::vector<AppearanceMaskRecord> appearance_masks_;
     std::vector<RangedOnlyRecord> ranged_only_;
     std::unordered_map<std::uint32_t, PeerSoulRecord> peers_;
+    struct SearchSoul { std::uint8_t job, branch; };
+    std::unordered_map<std::uint32_t, SearchSoul> search_souls_;
     std::string weapon_config_hash_;
     std::uint16_t local_equip_main_item_id_ = 0;
     std::uint16_t local_equip_main_skill_ = 0;

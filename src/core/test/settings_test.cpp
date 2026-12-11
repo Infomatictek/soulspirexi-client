@@ -580,6 +580,29 @@ int main()
         check(st.authorizes_sub_main_namespace(peer_id, 0x0120u, 265) &&
                   !st.authorizes_sub_main_namespace(peer_id, 84u, 265),
               "Remote peer Berserker OXSI authorizes Sub->Main remap and denies fallback model 84");
+        // Production OXSI has two actor identifiers, then job/branch and variable strings.
+        std::uint8_t announced[36]{};
+        std::memcpy(announced + 4, "OXSI", 4);
+        announced[8] = announced[9] = 1;
+        std::memcpy(announced + 10, &peer_id, 4);
+        std::memcpy(announced + 14, &peer_id, 4);
+        announced[18] = 17; announced[19] = 2;
+        announced[20] = 4; announced[21] = 7;
+        std::memcpy(announced + 22, "PeerGambler", 11);
+        packets::on_incoming(st, 0x1fc, announced, sizeof announced, 270);
+        check(st.player_menu_branch(peer_id, 17, false, 271) == 2 &&
+              st.player_menu_branch(cid, 17, false, 271) == 3 &&
+              !st.player_menu_branch(peer_id, 1, false, 271), "Examine resolves the checked actor and main job");
+        check(!st.player_menu_branch(peer_id, 17, false, 120271), "Examine expires old nearby announcements");
+        announced[9] = announced[19] = announced[21] = 0;
+        std::memset(announced + 26, 0, 10);
+        packets::on_incoming(st, 0x1fc, announced, 28, 272);
+        check(!st.player_menu_branch(peer_id, 17, false, 273), "Examine respects peer removal");
+        st.record_search_soul(peer_id, 17, 1);
+        check(st.player_menu_branch(peer_id, 17, true, 274) == 1 && st.player_menu_branch(cid, 17, true, 274) == 3,
+              "Search keeps same-job players separate");
+        st.begin_player_search();
+        check(!st.player_menu_branch(peer_id, 17, true, 275), "New search drops previous results");
         st.set_active_soul(cid, 13, 1, 75, true, "unit_test", 260);
         check(!st.allows_sub_weapon(6, 18000, 6, 18001), "Shinobi denied Berserker Dual Great Axe");
 

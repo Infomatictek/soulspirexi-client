@@ -21,6 +21,8 @@ jobs:
     name: Build & Package (Release|x86 + Dlss x64)
     runs-on: windows-latest
     timeout-minutes: 60
+    env:
+      VALIDATION_ONLY: ${{ startsWith(github.head_ref || github.ref_name, 'validate/') }}
     outputs:
       short_sha: ${{ steps.toolchain.outputs.short_sha }}
       base_version: ${{ steps.toolchain.outputs.base_version }}
@@ -112,6 +114,15 @@ jobs:
           & $msbuild "VanaCore.sln" "-t:VanaCore_GfxTest:Rebuild" -p:Configuration=Release -p:Platform=x86 -m -v:minimal -nologo
           if ($LASTEXITCODE -ne 0) { throw "VanaCore.GfxTest build failed with exit code $LASTEXITCODE" }
           "gfx_test_build=passed" >> $env:GITHUB_OUTPUT
+
+          $vsPath = "${{ steps.toolchain.outputs.vs_path }}"
+          $vsDevCmd = Join-Path $vsPath "Common7\Tools\VsDevCmd.bat"
+          if (-not (Test-Path -LiteralPath $vsDevCmd)) { throw "Missing VsDevCmd.bat at $vsDevCmd" }
+          $equipOut = cmd /c "call `"$vsDevCmd`" -arch=x86 -host_arch=amd64 -no_logo && cl /nologo /std:c++20 /EHsc /O2 /Fe:build\equipment-test.exe src\core\soulspire\state.cpp src\core\test\equipment_slots_test.cpp && build\equipment-test.exe src\core\test\fixtures\soul-weapon-config.json" 2>&1
+          $equipExit = $LASTEXITCODE
+          $equipOut | ForEach-Object { Write-Host $_ }
+          if ($equipExit -ne 0) { throw "equipment_slots_test failed with exit code $equipExit" }
+          "equipment_slots_test=passed" >> $env:GITHUB_OUTPUT
 
       - name: Stage SoulspireXI minimal runtime files if present
         shell: pwsh
@@ -262,7 +273,7 @@ jobs:
               [ordered]@{ name = "Ashita v4 SDK ABI/headers"; path = "third_party/ashita-sdk"; license = "LGPL-3.0-or-later / GPL-3.0-or-later" }
             )
           }
-          $inventoryPath = Join-Path $stage "dependency-inventory.json"
+          $inventoryPath = Join-Path $pkgRoot "symbols/dependency-inventory.json"
           $inventory | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $inventoryPath -Encoding utf8
 
           # 2. Build provenance (written before final SHA256SUMS so provenance is hashed too)
@@ -296,6 +307,7 @@ jobs:
               dlss_fsr_sha256_verified = $true
               settings_test = "${{ steps.tests.outputs.settings_test }}"
               gfx_test_compile = "${{ steps.tests.outputs.gfx_test_build }}"
+              equipment_slots_test = "${{ steps.tests.outputs.equipment_slots_test }}"
               license_notices_verified = $true
             }
             primary_binaries = [ordered]@{
@@ -306,6 +318,17 @@ jobs:
           }
           $provenancePath = Join-Path $stage "build-provenance.json"
           $provenance | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $provenancePath -Encoding utf8
+
+          # The CLI refusal smoke test may create a runtime log inside the package.
+          $smokeLog = Join-Path $stage "logs/vanacore.log"
+          if (Test-Path -LiteralPath $smokeLog -PathType Leaf) {
+            Remove-Item -LiteralPath $smokeLog
+          }
+          $privateFiles = Get-ChildItem -LiteralPath $stage -Force -Recurse -File | Where-Object {
+            $_.Extension -in '.log', '.pdb', '.map', '.dmp', '.pfx', '.key', '.sqlite' -or
+              $_.Name -in '.env', 'dependency-inventory.json', 'ffximain_functions.bin'
+          }
+          if ($privateFiles) { throw "Unapproved files in staged native client" }
 
           # 3. Deterministic SHA256SUMS.txt covering every file in the runnable package
           $files = Get-ChildItem -LiteralPath $stage -Recurse -File | Sort-Object FullName
@@ -335,7 +358,6 @@ jobs:
           )
           [IO.File]::WriteAllLines((Join-Path $pkgRoot "ARTIFACT_SHA256SUMS.txt"), $topSums, [Text.UTF8Encoding]::new($false))
           Copy-Item -LiteralPath $provenancePath -Destination (Join-Path $pkgRoot "build-provenance.json") -Force
-          Copy-Item -LiteralPath $inventoryPath -Destination (Join-Path $pkgRoot "dependency-inventory.json") -Force
 
           "zip_name=$zipName" >> $env:GITHUB_OUTPUT
           "zip_sha256=$zipHash" >> $env:GITHUB_OUTPUT
@@ -347,7 +369,7 @@ jobs:
 
           - **Channel:** Experimental (NOT runtime-certified — requires Windows live playtest against `play.soulspirexi.com`)
           - **Solution Configuration:** `Release|x86` (`VanaCore.Launcher`, `VanaCore.Core`, `VanaCore.Gfx` = `Win32`; `VanaCore.Dlss` = `x64`)
-          - **Automated Tests:** `VanaCore.SettingsTest.exe` = `${{ steps.tests.outputs.settings_test }}`; `VanaCore.GfxTest` compile = `${{ steps.tests.outputs.gfx_test_build }}`
+          - **Automated Tests:** `VanaCore.SettingsTest.exe` = `${{ steps.tests.outputs.settings_test }}`; `VanaCore.GfxTest` compile = `${{ steps.tests.outputs.gfx_test_build }}`; `equipment_slots_test` = `${{ steps.tests.outputs.equipment_slots_test }}`
           - **Runnable Package ZIP:** `$zipName` (`sha256:$zipHash`)
           - **Debug Symbols ZIP:** `$symZipName` (`sha256:$symZipHash`)
           - **Primary Binaries:**
@@ -357,6 +379,7 @@ jobs:
           "@ >> $env:GITHUB_STEP_SUMMARY
 
       - name: Upload experimental Windows client artifact
+        if: env.VALIDATION_ONLY != 'true'
         uses: actions/upload-artifact@v4
         with:
           name: soulspirexi-client-experimental-win32-${{ steps.toolchain.outputs.short_sha }}
@@ -364,11 +387,11 @@ jobs:
             build/package/${{ steps.package.outputs.zip_name }}
             build/package/ARTIFACT_SHA256SUMS.txt
             build/package/build-provenance.json
-            build/package/dependency-inventory.json
           retention-days: 5
           if-no-files-found: error
 
       - name: Upload debug symbols artifact
+        if: github.event.repository.private == true && env.VALIDATION_ONLY != 'true'
         uses: actions/upload-artifact@v4
         with:
           name: soulspirexi-client-symbols-win32-${{ steps.toolchain.outputs.short_sha }}
@@ -400,7 +423,6 @@ jobs:
           cd release-assets
           sha256sum -c <(grep "${{ needs.build-windows-x86.outputs.zip_name }}" ARTIFACT_SHA256SUMS.txt)
           test -s build-provenance.json
-          test -s dependency-inventory.json
 
       - name: Publish Experimental GitHub Prerelease
         uses: softprops/action-gh-release@v2
@@ -413,4 +435,3 @@ jobs:
             release-assets/${{ needs.build-windows-x86.outputs.zip_name }}
             release-assets/ARTIFACT_SHA256SUMS.txt
             release-assets/build-provenance.json
-            release-assets/dependency-inventory.json
