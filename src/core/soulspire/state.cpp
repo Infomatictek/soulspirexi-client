@@ -947,7 +947,7 @@ std::vector<ActionRecord> EngineState::search_actions(std::string_view query, st
     return out;
 }
 
-std::uint32_t EngineState::replace_visibility(std::vector<VisibilityRecord> records)
+std::uint32_t EngineState::replace_visibility(const std::vector<VisibilityRecord>& records)
 {
     std::unordered_map<std::uint64_t, VisibilityRecord> next;
     next.reserve(records.size());
