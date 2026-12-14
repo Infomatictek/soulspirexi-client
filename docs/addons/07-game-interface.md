@@ -61,7 +61,7 @@ as before.
 The player sees your hide in the **HUD Manager** (`/hud`) as if they had switched it on themselves: the element's Hide
 switch shows on and is locked, its tooltip names your addon, and its box isn't drawn in the game. The switch goes back
 when you show the element again or unload. `vana.gameui.hidden(element)` answers who has an element hidden, as one string
-of names (or `nil`); fancychat counts for `chat_log` and `chat_input`. It doesn't include the player's own switch.
+of names (or `nil`); fancychat counts for `chat_log` and `chat_input`, and the XIUI+ plugin (`XIUIplus`) for `chat_log`. It doesn't include the player's own switch.
 
 ## The elements
 
@@ -151,8 +151,8 @@ The game's Config menu (Main Menu > Config). VanaCore's own buttons are already 
 then HUD, FPS Graph and Game Stats. `vana.gameui.add('config_menu', label, fn[, colour])` puts yours after them;
 `fn()` runs, on the next frame, when the player chooses it.
 
-- **Label:** 1 to 10 characters, drawn letter by letter in the game's own menu font. A to Y, a to z and spaces work;
-  **Z and the digits aren't drawn yet** and show as gaps. A label too wide is set a little tighter.
+- **Label:** 1 to 10 characters, drawn letter by letter in the game's own menu font. A to Z, a to z, 0 to 9 and spaces work;
+  anything else shows as a gap. A label too wide is set a little tighter.
 - **Colour**, left out for the game's blue: `'blue'`, `'green'`, `'yellow'`, `'red'` (Monstrosity's), `'purple'`
   (VanaCore's), `'grey'` (untinted), or `'#RRGGBB'` (tints a grey button, so bright colours read best). Anything else
   raises an error.

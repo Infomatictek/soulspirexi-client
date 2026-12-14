@@ -41,25 +41,17 @@ end
 -------------------------------------------------------------------------------
 
 local handlers = {} -- event name -> list of { key, fn }, in the order they were added
+local subscribed = {} -- event name -> true once VanaCore raises it here, every time
 local after = {}    -- event name -> VanaCore's own functions (lua/settings.lua's), run after the addon's handlers
 local anonymous = 0
 
 vana.events = {}
 
--- Calls fn whenever VanaCore raises the event `name`. `key` names the handler so it can be removed
--- (a second handler with the same key replaces the first); without one, fn itself is the key.
-function vana.events.on(name, fn, key)
-    assert(type(name) == 'string', 'vana.events.on: the event name must be a string')
-    assert(type(fn) == 'function', 'vana.events.on: the handler must be a function')
-    name = name:lower()
-    if key == nil then
-        key = fn
-    end
+local function add_handler(name, fn, key)
     local list = handlers[name]
     if list == nil then
         list = {}
         handlers[name] = list
-        native.subscribe(name)
     end
     for _, handler in ipairs(list) do
         if handler.key == key then
@@ -69,6 +61,29 @@ function vana.events.on(name, fn, key)
     end
     list[#list + 1] = { key = key, fn = fn }
     return key
+end
+
+-- Calls fn whenever VanaCore raises the event `name`. `key` names the handler so it can be removed
+-- (a second handler with the same key replaces the first); without one, fn itself is the key.
+function vana.events.on(name, fn, key)
+    assert(type(name) == 'string', 'vana.events.on: the event name must be a string')
+    assert(type(fn) == 'function', 'vana.events.on: the handler must be a function')
+    name = name:lower()
+    if not subscribed[name] then
+        subscribed[name] = true
+        native.subscribe(name)
+    end
+    return add_handler(name, fn, key == nil and fn or key)
+end
+
+-- For the Windower compat only (it takes it away): fn at 'packet_in' for what it needs of the packets with these ids, so
+-- VanaCore hands the addon no others for it. (It still sees every one if another handler listens for them all.) Handing
+-- each packet to 24 addons that only asked where they were took 1.5 ms of a busy zone's burst (issue #59).
+function vana.events.native_on_received(ids, fn, key)
+    if not subscribed.packet_in then
+        native.subscribe('packet_in', unpack(ids))
+    end
+    return add_handler('packet_in', fn, key)
 end
 
 -- Removes the handler added with `key` (or the function itself) for the event `name`.
@@ -93,10 +108,13 @@ end
 vana.on = vana.events.on
 vana.off = vana.events.off
 
+local entries = 0 -- the times VanaCore has called into the addon: a frame, or an event
+
 -- Runs each handler for `name` with `...`, then what's to run after them (whether the addon has any or not). An error
 -- in one is reported and the rest still run. Returns true if a handler returned true (for 'command': the command is
 -- handled).
 local function raise(name, ...)
+    entries = entries + 1
     local handled = false
     local list = handlers[name]
     if list ~= nil and #list > 0 then
@@ -135,8 +153,14 @@ end
 local tasks = {}
 local frame_count = 0
 local SLEEP = {}
+-- Seconds of a frame that tasks carrying on from a plain yield may take, or nil: a plain yield waits for the next frame.
+-- Windower's compat sets it (vana.tasks.native_yield_soon): Windower runs an addon's coroutines on a thread of its
+-- own, where a plain yield goes straight back in the queue. FindAll yields once per bag per character, ~200 times a
+-- search, which one a frame made an 8-second wait.
+local yield_budget = nil
 
--- A task waiting to run (again): at `at` seconds, or at frame `frame`.
+-- A task waiting to run (again): at `at` seconds, or at frame `frame`. Windower's compat (coroutine.schedule) hands
+-- addons `co` and may swap in a coroutine of the addon's own before it starts.
 local function schedule(fn, args, seconds, frames)
     local task = {
         co = coroutine.create(function () return fn(unpack(args, 1, args.n)) end),
@@ -162,6 +186,9 @@ local function after_resume(task, ok, ...)
     if marker == SLEEP then
         task.at = seconds and (vana.time.clock() + seconds) or nil
         task.frame = frames and (frame_count + frames) or nil
+        task.soon = nil
+    elseif yield_budget ~= nil then
+        task.at, task.frame, task.soon = nil, frame_count, true -- a plain yield: again this frame, while there's time
     else
         task.at, task.frame = nil, frame_count + 1 -- a plain yield: next frame
     end
@@ -243,23 +270,49 @@ function coroutine.sleepf(frames)
     coroutine.yield(SLEEP, nil, tonumber(frames) or 0)
 end
 
-local function run_tasks()
-    if #tasks == 0 then
-        return
-    end
+-- One pass over the queue: the tasks due run (after the first pass, only those carrying on from a plain yield). Returns
+-- true if one of them yielded plainly again.
+local function run_due(first)
     local now = vana.time.clock()
     local due = tasks
+    local again = false
     tasks = {}
     for _, task in ipairs(due) do
         if task.cancelled then
             task.queued = false
-        elseif (task.at ~= nil and now < task.at) or (task.frame ~= nil and frame_count < task.frame) then
+        elseif (task.at ~= nil and now < task.at) or (task.frame ~= nil and frame_count < task.frame)
+            or (not first and not task.soon) then
             tasks[#tasks + 1] = task
         else
             task.queued = false
             after_resume(task, coroutine.resume(task.co))
+            again = again or (task.queued and task.soon == true)
         end
     end
+    return again
+end
+
+local function run_tasks()
+    if #tasks == 0 then
+        return
+    end
+    local start = vana.time.clock()
+    local again = run_due(true)
+    while again and vana.time.clock() - start < yield_budget do
+        again = run_due(false)
+    end
+end
+
+-- For the Windower compat only (it takes it away): a plain coroutine.yield() carries on in the same frame while the
+-- frame's tasks have taken under `seconds`.
+function vana.tasks.native_yield_soon(seconds)
+    yield_budget = tonumber(seconds)
+end
+
+-- For the Windower compat only (it takes it away): a number that changes each time VanaCore calls into the addon. What was
+-- read of the game stays as it was while the number does, since the game doesn't run in between.
+function vana.tasks.native_entry()
+    return entries
 end
 
 -- Functions that run first in every frame (lua/net.lua's: what the network threads finished). They must not raise.
@@ -269,6 +322,7 @@ local pumps = {}
 -- tasks, then the 'present' event.
 local function frame()
     frame_count = frame_count + 1
+    entries = entries + 1
     for i = 1, #pumps do
         pumps[i]()
     end
@@ -353,7 +407,9 @@ if vana.gameui ~= nil then
     local native_on, native_off = gameui.native_on, gameui.native_off
     gameui.native_on, gameui.native_off = nil, nil
     local triggers = {} -- id -> fn
-    local EVENTS = { up = 1, down = 2, right = 3, left = 4, select = 5, cancel = 6, menu = 0x1C }
+    -- the game's numbers: its keys give 2 for up, 1 for down, 3 for left and 4 for right (FFXiMain's 0x101A9F80), and a
+    -- window's row goes to its link at +0x17, +0x18, +0x19 or +0x1A for 2, 1, 3, 4 (0x1011AE20)
+    local EVENTS = { up = 2, down = 1, left = 3, right = 4, select = 5, cancel = 6, menu = 0x1C }
     local EVENT_NAMES = {}
     for name, code in pairs(EVENTS) do
         EVENT_NAMES[code] = name
@@ -486,7 +542,8 @@ end
 -- from the game's DATs and CatsEyeXI's server by CatsEyeXI's dats repository (tools/gen_gamedata.py) into addons\vanacore\libs\gamedata.
 -- vana.gamedata.spells[id] loads spells.lua the first time it's asked for; a table in parts (items) loads the part
 -- an id is in. vana.gamedata.find(table, name) gives an id by name, vana.gamedata.all(table) the whole table (every
--- part loaded, so pairs() walks it all), vana.gamedata.tables() what's there. docs/addons/04-game-data.md.
+-- part loaded, so pairs() walks it all), vana.gamedata.tables() what's there. The files are CatsEyeXI's; on retail
+-- (vana.game.server().retail) retail\<table>.lua's changes are put over each as it loads. docs/addons/04-game-data.md.
 -------------------------------------------------------------------------------
 
 do
@@ -508,8 +565,63 @@ do
     local function entry(name)
         if manifest == nil then
             manifest = load_file('manifest') or { tables = {} }
+            local on_retail = vana.game.server().retail
+            for _, meta in pairs(manifest.tables) do
+                local retail = meta.retail
+                meta.data, meta.retail = 'catseyexi', nil
+                if on_retail and retail ~= nil then
+                    meta.data, meta.rows = 'retail', retail.rows
+                    meta.files, meta.parts, meta.changes = meta.parts, retail.parts, retail.changes
+                end
+            end
         end
         return manifest.tables[name]
+    end
+
+    -- retail's changes put over CatsEyeXI's rows: false for a row retail hasn't, a whole row for one only it has, else the
+    -- fields that differ and, in _without, the names of those to take out
+    local function put_over(rows, changes)
+        for id, change in pairs(changes) do
+            local row = rows[id]
+            if change == false then
+                rows[id] = nil
+            elseif row == nil then
+                rows[id] = change
+            else
+                for _, field in ipairs(change._without or {}) do
+                    row[field] = nil
+                end
+                change._without = nil
+                for field, value in pairs(change) do
+                    row[field] = value
+                end
+            end
+        end
+    end
+
+    -- A table's rows, or one part's, from its files: nil, why when they can't be read
+    local function load_rows(name, meta, part)
+        local file = part ~= nil and name .. '_' .. part or name
+        local rows, err = {}, nil
+        if part == nil or (meta.files or meta.parts)[part] ~= nil then
+            rows, err = load_file(file)
+            if rows == nil then
+                return nil, err
+            end
+        end
+        local changes = meta.changes
+        if type(changes) == 'table' then
+            changes = changes[part]
+        end
+        if changes ~= nil and changes ~= 0 then
+            local over
+            over, err = load_file('retail\\' .. file)
+            if over == nil then
+                return nil, err
+            end
+            put_over(rows, over)
+        end
+        return rows
     end
 
     local parted = {} -- name -> { parts = { [part] = true | false }, meta }
@@ -535,7 +647,7 @@ do
                         if state.parts[part] == nil then
                             state.parts[part] = false
                             if meta.parts[part] ~= nil then
-                                local loaded, err = load_file(name .. '_' .. part)
+                                local loaded, err = load_rows(name, meta, part)
                                 if loaded ~= nil then
                                     for k, v in pairs(loaded) do
                                         rawset(rows, k, v)
@@ -551,7 +663,7 @@ do
                 })
             else
                 local err
-                data, err = load_file(name)
+                data, err = load_rows(name, meta)
                 if data == nil then
                     if err ~= nil then
                         vana.log(('vana.gamedata.%s failed to load: %s'):format(name, tostring(err)))
@@ -579,7 +691,17 @@ do
         return data
     end
 
-    -- gamedata.tables(): { name = { rows, generated, part_size?, parts? } }
+    -- gamedata.part(name, part): the rows of one part of a table in parts, read from its file each time and not kept (for
+    -- an addon that wants little of each of the 25,000 items); nil, why when there's none
+    function gamedata.part(name, part)
+        local meta = entry(name)
+        if meta == nil or meta.parts == nil or meta.parts[part] == nil then
+            return nil, 'no such part'
+        end
+        return load_rows(name, meta, part)
+    end
+
+    -- gamedata.tables(): { name = { rows, generated, data = 'catseyexi' or 'retail', part_size?, parts? } }
     function gamedata.tables()
         entry('')
         return manifest.tables

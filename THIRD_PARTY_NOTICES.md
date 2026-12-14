@@ -60,6 +60,66 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
+## TrueFPS
+
+Source: TrueFPS by SQLCommit (https://github.com/SQLCommit/TrueFPS), version 1.3, commit `ef24055cc48f9bdfc76bce376bae3071f75f6576`. `third_party\truefps` holds its engine unchanged (`limiter.h`, `patch.h`, `smooth.h`, `watchdog.h`, `caret.h`, `cutscene.h`, `profile.h`), compiled into VanaCore.Core.dll, and `src/core/smoothfps.cpp` drives it in place of its Ashita plugin (`truefps.cpp`): the game at its normal speed above 60 FPS. Licensed under the MIT License:
+
+```
+MIT License
+
+Copyright (c) 2026 SQLCommit
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
+
+## XIris
+
+Additional credit: XIris by KraturLabs (https://github.com/KraturLabs/XIris), a Direct3D 12 renderer for FINAL FANTASY XI. XIris is licensed under the GNU General Public License, version 3 or later, with the additional permissions its own `THIRD_PARTY_NOTICES.md` describes.
+
+## xiperf
+
+Additional credit: xiperf by xirefined (https://github.com/xirefined/xiperf), performance fixes for FINAL FANTASY XI on Ashita v4 and Windower 4, licensed under the MIT License. `[client] cpu.sse` (`src/core/skinsse.cpp`), the game's own SSE skinning on AMD CPUs, is its fix, found and written up by petreman in VanaCore issue #38. `[client] texture.uncompressed` (`src/core/texplain.cpp`), the game's palette textures made uncompressed, is its fix too, with its two patterns, from VanaCore issue #37; neither has xiperf code. `[graphics] dxvk.fixes` (`src/core/dxvk.cpp`), the game's waits on DXVK's Direct3D 8, is ported from xiperf's `src/glare.c`, `src/vblock.c`, `src/texpool.c` and `src/sbguard.c` (commit 6a38548775efcf3e1fd1956fea4d75734cd7a4e3), rewritten for VanaCore's compiler and hooks; found and written up by petreman in VanaCore issue #53. `[client] cpu.skin` (`src/core/skinbuf.cpp`), characters skinned in ordinary memory, is ported from xiperf's `src/skinbuf.c`, rewritten for VanaCore; found and written up by petreman in VanaCore issue #64. Its license:
+
+```
+MIT License
+
+Copyright (c) 2026 xirefined
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
+
 ## Material Symbols Outlined
 
 Source: Google's Material Symbols (https://fonts.google.com/icons, https://github.com/google/material-design-icons), the Outlined font as Google Fonts serves it, `fonts/material-symbols-outlined.woff2`, unmodified. Copyright Google LLC, licensed under the Apache License, Version 2.0 (https://www.apache.org/licenses/LICENSE-2.0). The full license text is beside it (`fonts/LICENSE-MaterialSymbols.txt`).
@@ -155,6 +215,60 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
 FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
+```
+
+## SQLite
+
+Source: https://www.sqlite.org/2026/sqlite-amalgamation-3540100.zip (SQLite 3.54.1, the amalgamation: `sqlite3.c`, `sqlite3.h`, `sqlite3ext.h`), vendored unmodified in `third_party/sqlite`, built into VanaCore.Core.dll for addons (`require 'sqlite3'`). SQLite is in the public domain:
+
+```
+The author disclaims copyright to this source code.  In place of
+a legal notice, here is a blessing:
+
+   May you do good and not evil.
+   May you find forgiveness for yourself and forgive others.
+   May you share freely, never taking more than you give.
+```
+
+## lsqlite3
+
+Source: http://lua.sqlite.org/home/zip/lsqlite3_v096.zip (lsqlite3 0.9.6, check-in 0311791a70), `lsqlite3.c` vendored unmodified in `third_party/lsqlite3` (with its `README` and `HISTORY`): the `sqlite3` module for addons, built into VanaCore.Core.dll.
+
+```
+lsqlite3
+Copyright (C) 2002-2016 Tiago Dionizio, Doug Currie
+All rights reserved.
+Author    : Tiago Dionizio <tiago.dionizio@ist.utl.pt>
+Author    : Doug Currie <doug.currie@alum.mit.edu>
+Library   : lsqlite3 - an SQLite 3 database binding for Lua 5
+
+Permission is hereby granted, free of charge, to any person obtaining
+a copy of this software and associated documentation files (the
+"Software"), to deal in the Software without restriction, including
+without limitation the rights to use, copy, modify, merge, publish,
+distribute, sublicense, and/or sell copies of the Software, and to
+permit persons to whom the Software is furnished to do so, subject to
+the following conditions:
+
+The above copyright notice and this permission notice shall be
+included in all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
+EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
+IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT,
+TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
+SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+```
+
+## Mbed TLS
+
+Source: https://github.com/Mbed-TLS/mbedtls (Mbed TLS 4.2.0, with TF-PSA-Crypto), its library and headers vendored unmodified in `third_party/mbedtls`, with its default settings. Built into `src/tls` (VanaCore.Tls) and linked into VanaCore.exe and VanaCore.Core.dll: TLS 1.3 for a server that takes nothing older, on a Windows whose own TLS has no 1.3. Mbed TLS is dual-licensed Apache-2.0 or GPL-2.0-or-later; VanaCore takes it under Apache-2.0, whose full text is in `third_party/mbedtls/LICENSE`.
+
+```
+Copyright The Mbed TLS Contributors
+SPDX-License-Identifier: Apache-2.0 OR GPL-2.0-or-later
 ```
 
 ## stb_image

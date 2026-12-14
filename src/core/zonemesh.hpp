@@ -22,6 +22,7 @@ namespace vanacore::zonemesh {
 struct Range {
     std::uint32_t first = 0, count = 0; // vertices in Mesh::pos (texture < 0) or Mesh::cut
     std::int32_t texture = -1;          // -1 solid; else the cut-out's texture in Mesh::textures
+    bool rt_only = false;               // for the ray-traced reflections alone (read's `shade`): a part that moves or is blended
     float lo[3] = {0, 0, 0}, hi[3] = {0, 0, 0};
 };
 
@@ -37,6 +38,12 @@ struct Mesh {
     // how far the surface there is curved and smoothly shaded (0 to 1; curve_of): for the sun's shading of curved rock
     std::vector<float> nrm;
     std::vector<float> cut; // 5 a vertex: x, y, z, u, v (cut out)
+    // for the ray-traced reflections (read's `shade`): what colours a surface they find. The solid vertices' uv (2 a vertex) and
+    // vertex colour (0xAARRGGBB, the zone's baked light), and each solid triangle's texture (an index in `textures`, -1 none); the
+    // cut-out vertices' colour. Left empty without `shade`
+    std::vector<float> uv;
+    std::vector<std::uint32_t> col, cut_col;
+    std::vector<std::int32_t> tex;
     std::vector<Range> ranges;
     std::vector<Texture> textures;
     // what was read and left out, for the log
@@ -47,7 +54,18 @@ struct Mesh {
 
 // The DAT's meshes where its ZoneDef places them. `table1` and `table2`: FFXiMain.dll's key tables (null: read as they are,
 // for a zone that isn't encrypted). False, and `why` said, when it has no ZoneDef or nothing placed.
-bool read(const std::vector<std::uint8_t>& dat, const std::uint8_t* table1, const std::uint8_t* table2, Mesh& out, std::string& why);
+bool read(const std::vector<std::uint8_t>& dat, const std::uint8_t* table1, const std::uint8_t* table2, Mesh& out, std::string& why,
+          bool shade = false);
+
+// The triangles (9 floats each, in the world) the zone draws with a texture whose name has one of `textures` in it: of what stands
+// still and isn't blended (bare_ground.cpp). False when it has no ZoneDef, or that can't be read.
+bool drawn_with(const std::vector<std::uint8_t>& dat, const std::uint8_t* table1, const std::uint8_t* table2,
+                const std::vector<std::string>& textures, std::vector<float>& tris);
+
+// The zone's sub-areas (xi-tools docs/zone/subareas.md): a town's houses and shops, whose rooms the game draws from a DAT of their
+// own (file id: the id + 0x64, + 0x144F7 from 0x258) in place of the building's closed shell while the player is in them. Their
+// ids, each once, as the DAT's ZoneInteraction section (0x36, "RID", not encrypted) gives its 'm' volumes; empty with none.
+std::vector<int> sub_areas(const std::vector<std::uint8_t>& dat);
 
 // The second key table from the bytes of FFXiMain.dll's file (zonefloor::key_table has the first). False if it isn't there.
 bool key_table2(const std::vector<std::uint8_t>& dll, std::uint8_t out[256]);

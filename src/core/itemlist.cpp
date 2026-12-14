@@ -14,6 +14,7 @@
 #include "log.hpp"
 #include "scan.hpp"
 #include "sigs.hpp"
+#include "sortorder.hpp"
 
 namespace vanacore::itemlist {
 namespace {
@@ -123,7 +124,6 @@ constexpr char kShopItem[] = "8D 54 24 10 53 52 E8 ?? ?? ?? ?? 83 C4 08 84 C0 74
 constexpr std::ptrdiff_t kShopListCall = 6, kItemDataAt = 0x2F, kItemDataCall = 0x33;
 constexpr std::ptrdiff_t kEntryIdAt = 0xC;
 // (retail's build has the item's data fields 0x800 further on: sigs::item_data_shift)
-constexpr std::ptrdiff_t kItemNameAt = 0xCC8; // an item's data: its name as the lists show it (the shop's own column)
 // The windows' list, from the menu manager's drawing of them, as statuswindow.cpp finds it (node +0 next, +10h window)
 constexpr char kWindows[] = "32 DB B9 ?? ?? ?? ?? E8 ?? ?? ?? ?? 85 C0 89 44 24 0C 74 3A 8D 44 24 0C B9 ?? ?? ?? ?? 50 E8";
 constexpr std::ptrdiff_t kWindowsAt = 3;
@@ -137,6 +137,7 @@ constexpr std::ptrdiff_t kWindowsAt = 3;
 constexpr char kSort[] = "A1 ?? ?? ?? ?? 83 EC 08 85 C0 53 55 56 57 8B D1 0F 84 ?? ?? ?? ?? 8B 44 24 1C 8B 5C 24 20 89 42 10 "
                         "8A 44 24 28 84 C0 89 5A 0C";
 constexpr int kSortedKey = 1, kSortArg = 0x12;
+constexpr std::ptrdiff_t kStoreKeyAt = 0xC, kStoreFilterAt = 0x10; // what the sort was last given
 // Further in it, the table's items (8 bytes each: +0 their kind, +4 the item's id, +6 its slot; the first is the table's
 // own) put in order by qsort with the game's comparison (by kind, then id): and eax,0FFh; push (the comparison); dec eax;
 // push 8; push eax
@@ -423,12 +424,30 @@ int __cdecl az_compare(const void* a, const void* b)
     return g_game_compare(a, b);
 }
 
-// The sort's comparison: A-Z for items.sort=az, else the game's
+// vana.sort.items: two of them by the ranks an addon gave (the lower first, what has none last), then as az_compare or
+// the game has them
+int __cdecl rank_compare(const void* a, const void* b)
+{
+    const sortorder::Order* order = sortorder::order(sortorder::List::items);
+    if (order == nullptr) // let go since the comparison was last put in (apply_compare)
+        return g_az ? az_compare(a, b) : g_game_compare(a, b);
+    const std::uint16_t rank_a = order->ranks[*reinterpret_cast<const std::uint16_t*>(static_cast<const char*>(a) + kEntryItemAt)];
+    const std::uint16_t rank_b = order->ranks[*reinterpret_cast<const std::uint16_t*>(static_cast<const char*>(b) + kEntryItemAt)];
+    if (rank_a != rank_b) {
+        if (rank_a == 0 || rank_b == 0)
+            return rank_a != 0 ? -1 : 1;
+        return rank_a < rank_b ? -1 : 1;
+    }
+    return order->by_name ? az_compare(a, b) : g_game_compare(a, b);
+}
+
+// The sort's comparison: an addon's order (vana.sort.items) while one is held, else A-Z for items.sort=az, else the game's
 void apply_compare()
 {
     if (g_sort_compare == 0)
         return;
-    const auto compare = reinterpret_cast<std::uintptr_t>(g_az ? &az_compare : g_game_compare);
+    const auto compare =
+        reinterpret_cast<std::uintptr_t>(sortorder::order(sortorder::List::items) != nullptr ? &rank_compare : g_az ? &az_compare : g_game_compare);
     if (operand<std::uintptr_t>(g_sort_compare + kSortCompareAt) != compare)
         write_code(g_sort_compare + kSortCompareAt, &compare, sizeof compare);
 }
@@ -689,8 +708,8 @@ void __fastcall set_line_hook(char* self, void* edx, int rows)
     rows = static_cast<short>(rows); // pushed as a short
     // items.autosort: the Items list's or the storage list's Open (which gives the game's rows a page first, then makes
     // the list; its window may be up already, with another storage picked): the bag's store put in the sorted order, as
-    // the Sort option does
-    if (g_autosort && g_sort != nullptr && rows == kGameRows && g_item_window != nullptr && g_bank_window != nullptr) {
+    // the Sort option does. An addon's order (vana.sort.items) is put in the same way, items.autosort on or not
+    if ((g_autosort || sortorder::order(sortorder::List::items) != nullptr) && g_sort != nullptr && rows == kGameRows && g_item_window != nullptr && g_bank_window != nullptr) {
         char* store = self == *g_item_window   ? field<char*>(self, kItemStoreAt)
                       : self == *g_bank_window ? field<char*>(self, kBankStoreAt)
                                                : nullptr;
@@ -878,7 +897,7 @@ bool shop_item(char* name, std::size_t size, std::uint32_t& price)
         price = *reinterpret_cast<const std::uint32_t*>(entry);
         const auto id = *reinterpret_cast<const std::uint16_t*>(entry + kEntryIdAt);
         char* item = *g_item_data_store != nullptr ? g_item_data(*g_item_data_store, nullptr, id) : nullptr;
-        const char* shown = item != nullptr ? field<const char*>(item, kItemNameAt + sigs::item_data_shift()) : nullptr;
+        const char* shown = item != nullptr ? field<const char*>(item, sigs::item_name_offset()) : nullptr;
         if (shown != nullptr)
             strncpy_s(name, size, shown, _TRUNCATE);
         else
@@ -1081,17 +1100,37 @@ void install(const wchar_t* ini)
 
 void on_frame()
 {
-    if ((most_rows() > kGameRows || g_chat_rows > kChatGameRows || g_currency_rows > kCurrencyGameRows || g_autosort || g_az ||
+    const sortorder::Order* order = sortorder::order(sortorder::List::items);
+    if ((order != nullptr || most_rows() > kGameRows || g_chat_rows > kChatGameRows || g_currency_rows > kCurrencyGameRows || g_autosort || g_az ||
          g_shop_total) &&
         !g_tried)
         install_hook();
-    if (g_az && !g_names_warmed) {
+    apply_compare(); // an addon's order taken or let go since the last frame
+    if ((g_az || (order != nullptr && order->by_name)) && !g_names_warmed) {
         g_names_warmed = true;
         if (HANDLE thread = CreateThread(nullptr, 0, &warm_names, nullptr, 0, nullptr))
             CloseHandle(thread);
     }
     if (g_reposition != nullptr)
         move_item_info();
+}
+
+bool sort_now()
+{
+    if (g_sort == nullptr || g_item_window == nullptr || g_bank_window == nullptr)
+        return false;
+    apply_compare(); // (the order may have been given this frame)
+    bool sorted = false;
+    const auto sort = [&sorted](char* list, std::ptrdiff_t store_at) {
+        char* store = list != nullptr && field<char*>(list, kWindowAt) != nullptr ? field<char*>(list, store_at) : nullptr;
+        if (store == nullptr || field<int>(store, kStoreKeyAt) != kSortedKey)
+            return; // closed, or drawn by another of the bag's tables
+        g_sort(store, nullptr, field<int>(store, kStoreFilterAt), kSortedKey, kSortArg, 0); // its rows are made again each frame
+        sorted = true;
+    };
+    sort(*g_item_window, kItemStoreAt);
+    sort(*g_bank_window, kBankStoreAt);
+    return sorted;
 }
 
 char* open_list()

@@ -11,12 +11,13 @@
 // and can add packets of their own. Game thread only, except inject().
 namespace vanacore::packets {
 
-// `ini` (vanacore.ini): [client] packets.keepactions read now, and again whenever it changes. An action from the server
+// `ini` (vanacore.ini): [client] packets.keepactions and [logging] packets.addons (packets_log.h: the packets addons and
+// plugins add, in logs\packets-<date>-<time>.log) read now, and again whenever it changes; `install_dir`: VanaCore's folder. An action from the server
 // (0x028) that an addon blocks still goes to the game, without its chat lines, so its animation plays: an addon that blocks
 // one by mistake (SimpleLog's resend check) took the cast, the weapon skill or the spell's effect away. A buffer the
 // server sends again keeps the addons' blocks (its actions came the first time), and so does a plugin's block. On unless
 // the settings file turns it off.
-void configure(const wchar_t* ini);
+void configure(const wchar_t* ini, const wchar_t* install_dir);
 
 // Once per frame, from Present: the first time, hooks the game's packet decryption and
 // encryption in FFXiMain.dll (its code is decrypted by then). The setting is read again when its file changes.
@@ -33,10 +34,21 @@ std::uint32_t buffer_number(bool incoming);
 // its own packet inside its Add...Packet call, where plugins like LegacyAC (which re-add the cast packet
 // after changing gear) have a guard that ignores it; VanaCore adds the packet to the next buffer, so the
 // plugin is left out when the packet goes through the plugins, or its own packet would start its swap again.
-void inject(bool incoming, std::uint16_t id, std::uint32_t size, const std::uint8_t* data, std::string_view from = {});
+// `sender`: the addon or plugin adding it (an Ashita addon's "addon <name>" too), for [logging] packets.addons; empty for
+// VanaCore's own.
+void inject(bool incoming, std::uint16_t id, std::uint32_t size, const std::uint8_t* data, std::string_view from = {},
+            std::string_view sender = {});
+
+// A packet `sender` put in the game's own outgoing queue (Ashita's QueuePacket), `size` bytes as filled: in the
+// [logging] packets.addons file. Any thread.
+void log_queued(std::string_view sender, const std::uint8_t* packet, std::uint32_t size);
 
 // True once the hooks are in.
 bool ready();
+
+// Where the game's decryption of a buffer (`incoming`) or its encryption of one is, for the sampler to name what calls
+// it; 0 before the hooks are in. Game thread.
+std::uintptr_t game_function(bool incoming);
 
 // Whether the character is between zones: the server's zone-out packet (0x00B) came and the player isn't back in the world
 // (`in_world` false) yet. Ashita's login status reads 1 ("loading") then, not 0 (the title screen): addons such as FancyChat
@@ -55,6 +67,8 @@ std::uint16_t player_zone(std::uint16_t listed);
 // Whether the player is in their own Mog House, as the server's last zone-in packet (0x00A) said (its byte 0x80: 1 there, 2
 // elsewhere); false before one came. Any thread.
 bool in_mog_house();
+// Which Mog House room (its model DAT is file 100 + it); 0: not in one, or not said
+unsigned mog_house_room();
 
 // Whether a home point's teleport is under way: the destination picked (0x05B, option 2) and the zone not yet left (0x00B),
 // for 15 s at most. Any thread.
@@ -64,5 +78,8 @@ bool warping();
 // if none yet. Any thread.
 // `at`, if given, is when it came (seconds; later packets have later times).
 std::string last(bool incoming, std::uint16_t id, double* at = nullptr);
+// The last job data packet (0x044) the server sent for the main job (`sub` false) or the sub job: it sends them as a
+// pair, so last(true, 0x044) is only ever the second. Empty if none yet. Any thread.
+std::string last_job_data(bool sub, double* at = nullptr);
 
 } // namespace vanacore::packets

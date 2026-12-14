@@ -130,7 +130,7 @@ a window shows them and they stop once it's closed. `gpu` is true when NVIDIA's 
 | `ram_used_mb`, `ram_total_mb`, `ram_game_mb` | The PC's memory in use (every program's) and in all, and this game's private memory (Task Manager's Commit size) |
 | `power`, `ac`, `battery`, `power_plan`, `power_mode` | Plugged in, % charged (-1 none), Windows' power plan and mode |
 
-The rest of the table (`dlss_indicator`, `dlss_crash_test`, `grass_*`) serves the /vana window and isn't for addons.
+The rest of the table (`dlss_indicator`, `dlss_crash_test`, `sun_balls`, `grass_*`) serves the /vana window and isn't for addons.
 
 An addon that draws its own effects or depends on the renderer checks `info().active` and `info().running`.
 
@@ -157,6 +157,48 @@ local function loaded(name)
     end
     return false
 end
+```
+
+### Between addons
+
+Each addon has its own Lua state: a global set in one isn't seen by another. Two addons that work together, when both are
+loaded, send each other messages:
+
+```lua
+vana.addons.send(name, topic, data) -- true, or false and why (no addon of that name is loaded; data that can't go)
+
+vana.on('addon_message', function (e)  -- e.from (the sender), e.topic, e.data
+end)
+vana.on('addon_loaded', function (e)   -- another addon was loaded: e.name, e.source, e.version
+end)
+vana.on('addon_unloaded', function (e) -- another was unloaded (a reload: unloaded, then loaded)
+end)
+```
+
+A message comes at the next frame, before the game events and `present`. `data` is copied: what the receiver gets is its
+own table, built in its own state, with nil, booleans, numbers, strings and tables of them (keys strings, numbers or
+booleans). Functions, userdata and cdata can't be sent, and a table that holds itself stops at 32 levels. The topic is
+yours to name; check `e.from` before trusting a message. A send fails when the messages waiting for the next frame hold
+64 MB already. `addon_loaded` comes at the next frame for each addon loaded since the last one, so addons loaded together
+(boot.txt's) each hear of all the others, even those loaded before them; for one loaded in an earlier frame, at your `load`,
+`vana.addons.loaded()` says which are there already.
+
+```lua
+-- a monster card that shows spawns on a map addon, when there is one
+local map = false
+vana.on('load', function ()
+    for _, a in ipairs(vana.addons.loaded()) do map = map or a.name == 'vanamaps' end
+end)
+vana.on('addon_loaded', function (e) if e.name == 'vanamaps' then map = true end end)
+vana.on('addon_unloaded', function (e) if e.name == 'vanamaps' then map = false end end)
+
+local function show_on_map(zone, points)
+    if map then vana.addons.send('vanamaps', 'show_points', { zone = zone, points = points }) end
+end
+
+vana.on('addon_message', function (e)
+    if e.from == 'vanamaps' and e.topic == 'mob_clicked' then open_card(e.data.id) end
+end)
 ```
 
 `plugin_event` is how plugins and addons signal each other: `vana.plugins.raise('myaddon.refresh', payload)` reaches
@@ -207,15 +249,17 @@ read where it is and put it somewhere, which is all a camera path needs:
 vana.camera.free(true)                      -- on; true, or false and why (no character in the world)
 local cs = vana.camera.state()              -- { on, have, hold, float, lag, speed }
 if cs.have then                             -- the pose is taken from the game's view a frame after it comes on
-    local x, y, z, yaw, tilt = vana.camera.pose()
+    local x, y, z, yaw, tilt, roll = vana.camera.pose()
     vana.camera.hold(true)                  -- the keys and mouse stop moving it
-    vana.camera.set_pose(x + 5, y, z, yaw, tilt)   -- each frame, from a present handler
+    vana.camera.set_pose(x + 5, y, z, yaw, tilt, roll)   -- each frame, from a present handler
 end
 ```
 
-Yaw and tilt are radians, yaw about the world's up from the world's x axis toward its z, tilt up from level (limited to 89
-degrees). `hold` is dropped when the free camera goes off, by itself on a zone. The `freecam` addon (opened by `/freecam`) is a window and a
-keyframe sequencer over these calls, and a worked example.
+Yaw, tilt and roll are radians, yaw about the world's up from the world's x axis toward its z, tilt up from level (limited to 89
+degrees), roll its top leaning to its right (below 0: its left; `set_pose` without one puts it level). `hold` is dropped when the free camera goes off, by itself on a zone. The `freecam` addon (opened by `/freecam`) is a window and a
+keyframe sequencer over these calls, and a worked example. VanaCam (CatsAndBoats/cexi-addons, `addons\vanacore\vanacam`)
+is the same over a larger window, and takes the freecam addon's place where an install has it: `/freecam` and `/photo`
+open it.
 
 Its **Weather** (`/freecam weather <name|0-19|off>`) shows any weather on this screen only, for photos, with `vana.packets`
 alone (`addons\vanacore\freecam\weather.lua`). It hands the game the server's weather packet, incoming 0x057, as if received:

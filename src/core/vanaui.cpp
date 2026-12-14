@@ -1,6 +1,6 @@
 #include "vanaui.hpp"
 
-#include <imgui_internal.h> // GetWindowResizeCornerID: whether ImGui's resize grip is under the mouse or held
+#include <imgui_internal.h> // GetWindowResizeCornerID: whether ImGui's resize grip is under the mouse or held; ImTextCharFromUtf8
 #include <windows.h>
 
 #include <algorithm>
@@ -24,6 +24,10 @@ const char* const kIconSave = "\xEF\x83\x87";   // floppy-disk U+F0C7
 const char* const kIconTrash = "\xEF\x87\xB8";  // trash U+F1F8
 const char* const kIconPause = "\xEF\x81\x8C";  // pause U+F04C
 const char* const kIconPlay = "\xEF\x81\x8B";   // play U+F04B
+const char* const kIconTerminal = "\xEF\x84\xA0"; // terminal U+F120
+const char* const kIconCopy = "\xEF\x83\x85";   // copy U+F0C5
+const char* const kIconFold = "\xEF\x84\x82";   // angles-up U+F102
+const char* const kIconUnfold = "\xEF\x84\x83"; // angles-down U+F103
 const char* const kIconDot = "";
 
 float g_scale = 1.0f;
@@ -146,8 +150,20 @@ void text_right_mid(ImDrawList* dl, float right, float cy, const char* text, uns
 void icon(ImDrawList* dl, float cx, float cy, const char* glyph, unsigned rgb, float size, float alpha)
 {
     push_icons(size);
-    const ImVec2 sz = ImGui::CalcTextSize(glyph);
-    dl->AddText(ImVec2(std::floor(cx - sz.x * 0.5f), std::floor(cy - sz.y * 0.5f)), u32(rgb, alpha), glyph);
+    // Centred by its ink, not its text box: the icon font's glyphs have 4 px of spacing after them (gui.cpp add_fonts, as
+    // Ashita's) and sit a little high in their line, so one centred by its box was drawn 2 px left and high of the middle of
+    // its button (the close X in the corner of the box that takes its click)
+    unsigned int c = 0;
+    ImTextCharFromUtf8(&c, glyph, nullptr);
+    const ImFontGlyph* g = c != 0 ? ImGui::GetFontBaked()->FindGlyph(static_cast<ImWchar>(c)) : nullptr;
+    ImVec2 mid;
+    if (g != nullptr && g->X1 > g->X0 && g->Y1 > g->Y0) {
+        mid = ImVec2((g->X0 + g->X1) * 0.5f, (g->Y0 + g->Y1) * 0.5f);
+    } else {
+        const ImVec2 sz = ImGui::CalcTextSize(glyph);
+        mid = ImVec2(sz.x * 0.5f, sz.y * 0.5f);
+    }
+    dl->AddText(ImVec2(std::floor(cx - mid.x + 0.5f), std::floor(cy - mid.y + 0.5f)), u32(rgb, alpha), glyph);
     ImGui::PopFont();
 }
 
@@ -233,38 +249,73 @@ bool begin_window(const char* name, ImGuiWindowFlags flags)
     return shown;
 }
 
-void title_bar(const char* glyph, const char* title, const char* command, bool& open)
+void title_bar(const char* glyph, const char* title, const char* command, bool& open, TitleButton* extra)
 {
     ImDrawList* dl = ImGui::GetWindowDrawList();
     const ImVec2 pos = ImGui::GetWindowPos();
     const float w = ImGui::GetWindowWidth(), pad = S(kPad), cy = pos.y + S(kTitleH) * 0.5f;
-    const float close_x = pos.x + w - pad;
+    const float close_x = pos.x + w - pad, extra_x = close_x - S(30);
+    const float command_right = (extra != nullptr ? extra_x : close_x) - S(22);
     icon(dl, pos.x + pad + S(6), cy, glyph, P::accent, 13.0f);
     text_mid(dl, pos.x + pad + S(20), cy, title, P::white, g_fonts.semi, kBody + 2.0f);
-    if (command != nullptr && close_x - S(22) - text_width(command, g_fonts.text, kSmall) > pos.x + pad + S(20) + text_width(title, g_fonts.semi, kBody + 2.0f) + S(16))
-        text_right_mid(dl, close_x - S(22), cy + S(1), command, P::faint, g_fonts.text, kSmall);
+    if (command != nullptr && command_right - text_width(command, g_fonts.text, kSmall) > pos.x + pad + S(20) + text_width(title, g_fonts.semi, kBody + 2.0f) + S(16))
+        text_right_mid(dl, command_right, cy + S(1), command, P::faint, g_fonts.text, kSmall);
     ImGui::SetCursorScreenPos(ImVec2(close_x - S(11), cy - S(11)));
     if (ImGui::InvisibleButton("##close", ImVec2(S(22), S(22))))
         open = false;
     const float lit = ease("##close.lit", ImGui::IsItemHovered() ? 1.0f : 0.0f, 22.0f);
     icon(dl, close_x, cy, kIconClose, mix(P::dim, P::rose, lit), 13.0f);
+    if (extra != nullptr) {
+        ImGui::SetCursorScreenPos(ImVec2(extra_x - S(11), cy - S(11)));
+        extra->clicked = ImGui::InvisibleButton("##title_extra", ImVec2(S(22), S(22)));
+        const bool hovered = ImGui::IsItemHovered();
+        const float extra_lit = ease("##title_extra.lit", hovered ? 1.0f : 0.0f, 22.0f);
+        icon(dl, extra_x, cy, extra->glyph, mix(extra->on ? P::accent : P::dim, P::text, extra_lit), 13.0f);
+        if (hovered && extra->tip != nullptr)
+            ImGui::SetTooltip("%s", extra->tip);
+    }
     dl->AddLine(ImVec2(pos.x, pos.y + S(kTitleH)), ImVec2(pos.x + w, pos.y + S(kTitleH)), u32(P::line));
     ImGui::SetCursorScreenPos(ImVec2(pos.x + pad, pos.y + S(kTitleH) + S(12)));
-    ImGui::BeginChild("##body", ImVec2(0.0f, 0.0f), ImGuiChildFlags_None, ImGuiWindowFlags_NoNavInputs);
+    // Extend the scroll viewport to the inside border, but keep the content's right margin.
+    const float spill = std::max(0.0f, pad - ImGui::GetCurrentWindow()->WindowBorderSize);
+    ImGui::BeginChild("##body", ImVec2(ImGui::GetContentRegionAvail().x + spill, 0.0f), ImGuiChildFlags_None, ImGuiWindowFlags_NoNavInputs);
+    ImGuiWindow* body = ImGui::GetCurrentWindow();
+    body->WorkRect.Max.x -= spill;
+    body->ContentRegionRect.Max.x -= spill;
 }
 
 // The resize corner, bottom right, as API Explorer's and the /vana window's: three short lines across it, lit while ImGui's
 // own grip there (unseen: push_theme's colours) is under the mouse or held. In the window's margin, clear of its body.
+// ImGui's grip takes the mouse from 4 px outside the corner to 0.75 of its font-sized grip inside (~13 px), short of the
+// lines drawn here (out to S(17) from the corner's S(5) inset): seen 2026-12-09, the lines dead and the corner taken only
+// on and past the window's edge. So the square the lines are drawn in takes it too: pressed there, ImGui's grip is made
+// active as its own press would (the click offset that keeps the corner where it is), and ImGui resizes from the next frame.
 static void resize_corner()
 {
     ImGuiWindow* window = ImGui::GetCurrentWindow();
     if ((window->Flags & ImGuiWindowFlags_NoResize) != 0)
         return;
-    const ImGuiContext& g = *ImGui::GetCurrentContext();
+    ImGuiContext& g = *ImGui::GetCurrentContext();
     const ImGuiID id = ImGui::GetWindowResizeCornerID(window, 0);
-    const bool held = g.ActiveId == id, lit = held || g.HoveredId == id;
-    ImDrawList* dl = window->DrawList;
     const ImVec2 pos = window->Pos, end(pos.x + window->Size.x, pos.y + window->Size.y);
+    const float reach = S(22);
+    const ImVec2 mouse = g.IO.MousePos;
+    const bool in_square = g.HoveredWindow != nullptr && g.HoveredWindow->RootWindow == window &&
+                           mouse.x >= end.x - reach && mouse.y >= end.y - reach && mouse.x < end.x && mouse.y < end.y;
+    if (in_square && g.ActiveId == 0 && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
+        // as ButtonBehavior's press on ImGui's grip rectangle (Min = corner - its inner size): the offset from there makes
+        // UpdateWindowManualResize's corner target the mouse plus the press's distance from the corner
+        // (its sizes from the font at Begin, before push_font: FontRefSize)
+        const float fs = window->FontRefSize;
+        const float inner = IM_TRUNC(IM_TRUNC(ImMax(fs * 1.35f, window->WindowRounding + 1.0f + fs * 0.2f)) * 0.75f);
+        ImGui::SetActiveID(id, window);
+        g.ActiveIdMouseButton = ImGuiMouseButton_Left;
+        g.ActiveIdClickOffset = ImVec2(mouse.x - (end.x - inner), mouse.y - (end.y - inner));
+    }
+    const bool held = g.ActiveId == id, lit = held || g.HoveredId == id || (in_square && g.ActiveId == 0);
+    if (lit)
+        ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeNWSE);
+    ImDrawList* dl = window->DrawList;
     const float right = end.x - S(5), bottom = end.y - S(5);
     dl->PushClipRect(pos, end, false);
     for (const float k : {4.0f, 8.0f, 12.0f})
@@ -355,6 +406,27 @@ bool button(const char* id, const char* label, const char* glyph, Kind kind, flo
     text_mid(dl, x, cy, label, fg, g_fonts.text, kSmall + 0.5f);
     ImGui::PopID();
     return clicked;
+}
+
+bool search_box(const char* id, const char* hint, char* buffer, size_t size, float width)
+{
+    const ImVec2 at = ImGui::GetCursorScreenPos();
+    const float w = width > 0.0f ? width : ImGui::GetContentRegionAvail().x, h = S(32);
+    const ImVec2 end(at.x + w, at.y + h);
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    dl->AddRectFilled(at, end, u32(P::search), S(4));
+    icon(dl, at.x + S(15), at.y + h * 0.5f, kIconSearch, P::dim, 12.0f);
+    ImGui::SetCursorScreenPos(ImVec2(at.x + S(28), at.y));
+    ImGui::SetNextItemWidth(w - S(32));
+    for (const ImGuiCol frame : {ImGuiCol_FrameBg, ImGuiCol_FrameBgHovered, ImGuiCol_FrameBgActive})
+        ImGui::PushStyleColor(frame, vec4(P::search, 0.0f));
+    ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(S(2), std::floor((h - ImGui::GetFontSize()) * 0.5f)));
+    ImGui::InputTextWithHint(id, hint, buffer, size);
+    const bool active = ImGui::IsItemActive(), hovered = ImGui::IsItemHovered();
+    ImGui::PopStyleVar();
+    ImGui::PopStyleColor(3);
+    dl->AddRect(at, end, u32(active ? P::accent_lo : hovered ? mix(P::search_edge, P::accent_lo, 0.5f) : P::search_edge), S(4));
+    return active;
 }
 
 void headers_row()

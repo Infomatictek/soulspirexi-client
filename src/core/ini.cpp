@@ -313,11 +313,13 @@ bool edit(Text<Char>& all, const std::wstring& section, const std::wstring& key,
             }
             return removed;
         }
-        if (value == nullptr) { // commented out where it is
-            if (active == lines.size())
-                return false;
-            lines[active].text.insert(active_entry.key_from, 1, Char(';'));
-            return true;
+        if (value == nullptr) { // commented out where it is, every copy of it: Windows would read the next
+            for (size_t i = active; i < end; ++i) {
+                Entry<Char> e{};
+                if (entry(lines[i].text, e) && !e.commented && same(lines[i].text, e.key_from, e.key_to, key))
+                    lines[i].text.insert(e.key_from, 1, Char(';'));
+            }
+            return active != lines.size();
         }
         if (active != lines.size()) {
             Text<Char>& text = lines[active].text;
@@ -731,8 +733,9 @@ void on_write(void (*callback)())
 bool session_only(const std::wstring& section, const std::wstring& key)
 {
     const std::wstring s = lowered(section), k = lowered(key);
-    return (s == L"graphics.effects" && (k == L"debug" || k == L"sun_gate")) ||
-           (s == L"graphics" && (k == L"grass.rings.show" || k == L"grass.cover.show" || k == L"collision.show" || k == L"rain.freeze"));
+    return (s == L"graphics.effects" && (k == L"debug" || k == L"sun_gate" || k == L"normalmap_view")) ||
+           (s == L"graphics" && (k == L"grass.rings.show" || k == L"grass.cover.show" || k == L"collision.show" || k == L"rain.freeze" ||
+                                    k == L"weather.preview" || k.rfind(L"weather.roll.", 0) == 0));
 }
 
 } // namespace vanacore::ini

@@ -324,7 +324,15 @@ int gfx_hlsl_vs1(Sb* b, const GfxVsKey* k, const uint32_t* t)
             sb_printf(b, "  o.cn = float4(0, 0, 0, 0);\n");
     }
     sb_printf(b, "  o.pos.x += o.pos.w / u.vp.z;\n  o.pos.y -= o.pos.w / u.vp.w;\n");
-    sb_printf(b, "  o.d = saturate(oD0);\n  o.s = saturate(oD1);\n  o.fog = oFog.x;\n  o.ez = oPos.w;\n");
+    sb_printf(b, "  oD0 = saturate(oD0);\n");
+    gfx_hlsl_baked(b, "oD0");
+    /* ... and the game's bump mapping (d3d8_night.h baked_light: mat_e.w -2), which gives its pixel shader the light's colour in oT2 and
+     * what lies under it in oT3: scaled, by what Dark night leaves of each too (mat_s.x the light's, mat_s.y the ambient's), and the
+     * second raised */
+    sb_printf(b, "  if (u.mat_e.w < -1.5) {\n    oT2.rgb = saturate(oT2.rgb * u.mat_e.x * u.mat_s.x);\n"
+                 "    oT3.rgb = saturate(oT3.rgb * u.mat_e.x * u.mat_s.y);\n"
+                 "    oT3.rgb = saturate(oT3.rgb + max(u.mat_e.y - max(oT3.r, max(oT3.g, oT3.b)), 0.0));\n  }\n");
+    sb_printf(b, "  o.d = oD0;\n  o.s = saturate(oD1);\n  o.fog = oFog.x;\n  o.ez = oPos.w;\n");
     if (k->cpos)
         sb_printf(b, "  o.cp = oPos;\n");
     for (int i = 0; i < k->ntex; ++i)
@@ -435,20 +443,28 @@ static void cpu_dst(uint32_t d, const float value[4], float (*r)[4], float* a0, 
             o[j] = (d >> 20) & 1 ? fminf(fmaxf(value[j], 0.0f), 1.0f) : value[j];
 }
 
+static const uint8_t g_cpu_bytes[] = { 4, 8, 12, 16, 4, 4, 4, 8 }; /* an element's, by its type */
+
+/* 1 when the CPU has the first vertex's register whole, or the draw reads none */
+static int cpu_has(const GfxDraw* d, int reg)
+{
+    const GfxElem* e = &d->vs.el[reg];
+    const int32_t at = d->u.offset[reg];
+    return !e->used ||
+        (d->cpu[e->stream] && e->type <= GFX_SHORT4 && at >= 0 && (uint32_t)at + g_cpu_bytes[e->type] <= d->cpu_size[e->stream]);
+}
+
 static int cpu_fetch(const GfxDraw* d, int reg, float out[4])
 {
     const GfxElem* e = &d->vs.el[reg];
     out[0] = out[1] = out[2] = 0.0f, out[3] = 1.0f;
+    if (!cpu_has(d, reg))
+        return 0;
     if (!e->used)
         return 1;
-    static const uint8_t bytes[] = { 4, 8, 12, 16, 4, 4, 4, 8 };
-    const uint8_t* p = (const uint8_t*)d->cpu[e->stream];
-    const int32_t at = d->u.offset[reg];
-    if (!p || e->type > GFX_SHORT4 || at < 0 || (uint32_t)at + bytes[e->type] > d->cpu_size[e->stream])
-        return 0;
-    p += at;
+    const uint8_t* p = (const uint8_t*)d->cpu[e->stream] + d->u.offset[reg];
     uint32_t w[4];
-    memcpy(w, p, bytes[e->type]);
+    memcpy(w, p, g_cpu_bytes[e->type]);
     switch (e->type)
     {
     case GFX_FLOAT4: memcpy(&out[3], &w[3], 4); /* fall through */
@@ -484,7 +500,8 @@ static int clip_eval(const GfxDraw* d, const float* pos, float out[4])
             v[i][0] = pos[0], v[i][1] = pos[1], v[i][2] = pos[2], v[i][3] = 1.0f;
             continue;
         }
-        if (!cpu_fetch(d, i, v[i]))
+        /* (the fixed function's position is all that's read below: every zone piece that casts has its own run here) */
+        if (d->vs.prog || i == GFX_R_POSITION ? !cpu_fetch(d, i, v[i]) : !cpu_has(d, i))
             return 0;
     }
     if (d->vs.rhw)

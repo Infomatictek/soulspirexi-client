@@ -13,6 +13,8 @@
 #include <string>
 
 #include "addons.hpp"
+#include "camera.hpp"
+#include "compat/ashita/xiuiplus.hpp"
 #include "imports.hpp"
 #include "log.hpp"
 #include "menulog.hpp"
@@ -422,13 +424,17 @@ bool area(int& left, int& top, int& width, int& height)
     return width > 0 && height > 0;
 }
 
-// Where macrobar.x and .y put a bar `wide` x `high`, kept on the screen
+// Where macrobar.x and .y put a bar `wide` x `high`, kept on the screen. Over the XIUI+ plugin's chat, where its "Keep
+// menus above chat" would lift it (xiuiplus::chat_lift, as hudwin's windows): it does every frame from wherever it's put,
+// so put here it went there and back each frame
 void wanted(int wide, int high, int& x, int& y)
 {
     int left = 0, top = 0, width = 0, height = 0;
     area(left, top, width, height);
     x = std::clamp(left + static_cast<int>(std::lround(width * g_x / 100.0)), left, std::max(left, left + width - wide));
     y = std::clamp(top + static_cast<int>(std::lround(height * g_y / 100.0)), top, std::max(top, top + height - high));
+    y -= xiuiplus::chat_lift(static_cast<unsigned>(std::max(left + width, 0)), static_cast<unsigned>(std::max(top + height, 0)), x, y,
+                             x + wide, y + high);
 }
 
 // A palette put where macrobar.x and .y say, or (switched off while it's up) back where it opened; false while its
@@ -794,7 +800,8 @@ void watch()
             tap == 0x74 ? "the game's own" : tap == 0xEB ? "changed (the macrofix addon, or macrobar.mode)" : "not found",
             blocked ? why : "allowed");
     }
-    const bool down[2] = {front && (GetAsyncKeyState(VK_CONTROL) & 0x8000) != 0, front && (GetAsyncKeyState(VK_MENU) & 0x8000) != 0};
+    const bool down[2] = {front && (GetAsyncKeyState(VK_CONTROL) & 0x8000) != 0,
+                          front && !camera::fly_on() && (GetAsyncKeyState(VK_MENU) & 0x8000) != 0}; // (/freecam keeps Alt)
     const bool any_down = down[0] || down[1];
 
     // The game saying no: for 20 s, whatever is held

@@ -147,10 +147,8 @@ float gfx_seek_reach(float* stretch)
         *stretch = g_seek_stretch;
     if (!g_dev || g_fxs.fx == 0.0f || g_fxs.sun <= 0.0f || g_fxs.sun_seek == 0.0f || g_fxs.sun_casters == 1.0f)
         return 0.0f;
-#ifdef VANACORE
-    if (zonemesh_resident())
-        return 0.0f; /* the zone's own meshes cast in its place (zonemesh.c) */
-#endif
+    /* With the zone's own meshes held (zonemesh.c) the pass draws only what they leave out, the zone's doors and lifts
+     * (vanacore_gfx_seek_reach's movers) */
     return fmaxf(g_fxs.sun_distance, 4.0f) + SUN_REACH;
 }
 
@@ -385,6 +383,7 @@ static struct
     uint64_t own; /* casters from buffers the game rewrites, read as drawn from the ring (caster_bytes) */
     uint64_t sought; /* casters the caster pass drew, out of the camera's view (caster_only) */
     uint64_t fading; /* kept casters drawn fading (cache_let_go) */
+    uint64_t movers_out, movers_in; /* moving casters left out of a map past its sides, and covered by the map inside it (gfx_sun_inner.h) */
     uint64_t late;   /* the world's pieces the game drew after the effects, taken into the cache for the next frame (sun_cache_late) */
     uint64_t still_frames, still_drawn; /* frames the far map was made from its still layer (sun_far_hold), and the layer drawn */
     uint64_t near_frames, near_drawn;   /* ... the sharp map from its own (sun_near_hold) */
@@ -444,7 +443,8 @@ static void fx_stats(void)
                     "round you); the cache holds %u (%u the pass's draws, by piece), %.0f "
                     "drawn into the maps; %.0f left out past the maps' sides; copies held %u, %.0f drawn; "
                     "%llu copies made, %llu refused (%llu without the vertices, %llu for room), %llu dropped as seen gone; the cache %llu "
-                    "let go of (%llu in plain view, not drawn); %.0f drawn fading; the far map from its still layer %llu frames, the layer drawn %llu times; the sharp "
+                    "let go of (%llu in plain view, not drawn); %.0f drawn fading; characters' and effects' draws left out of a map "
+                    "%.0f past its sides, %.0f covered by the map inside it; the far map from its still layer %llu frames, the layer drawn %llu times; the sharp "
                     "map from its own %llu frames, drawn %llu times; %llu moved along (drift %.2f %.2f %.2f a frame); %.0f drawn after "
                     "the effects, taken for the next frame\n",
         g_sst.casters / f, g_sst.fixed / f, g_sst.placed / f, g_sst.placed_fixed / f, g_sst.own / f, g_sst.sought / f, g_ncache,
@@ -452,7 +452,7 @@ static void fx_stats(void)
         g_sst.culled / f, g_nsnaps, g_sst.copies_drawn / f, (unsigned long long)g_sst.made,
         (unsigned long long)(g_sst.refused_cpu + g_sst.refused_room), (unsigned long long)g_sst.refused_cpu,
         (unsigned long long)g_sst.refused_room, (unsigned long long)g_sst.stale, (unsigned long long)g_sst.gone,
-        (unsigned long long)g_sst.in_view, g_sst.fading / f,
+        (unsigned long long)g_sst.in_view, g_sst.fading / f, g_sst.movers_out / f, g_sst.movers_in / f,
         (unsigned long long)g_sst.still_frames, (unsigned long long)g_sst.still_drawn, (unsigned long long)g_sst.near_frames,
         (unsigned long long)g_sst.near_drawn, (unsigned long long)g_sst.moved,
         g_drift[0], g_drift[1], g_drift[2], g_sst.late / f);
@@ -642,7 +642,7 @@ static int caster_at(const Caster* c, const float* clip_world, float at[3])
     {
         for (int j = 0; j < 3; ++j)
             at[j] = c->clip0[j] / c->clip0[3];
-        return isfinite(at[0]) && isfinite(at[1]) && isfinite(at[2]);
+        return gfx_finite(at[0]) && gfx_finite(at[1]) && gfx_finite(at[2]);
     }
     float w[4];
     for (int j = 0; j < 4; ++j)
@@ -651,7 +651,7 @@ static int caster_at(const Caster* c, const float* clip_world, float at[3])
         return 0;
     for (int j = 0; j < 3; ++j)
         at[j] = w[j] / w[3];
-    return isfinite(at[0]) && isfinite(at[1]) && isfinite(at[2]);
+    return gfx_finite(at[0]) && gfx_finite(at[1]) && gfx_finite(at[2]);
 }
 
 /* The map's cells: a key's entries standing within CACHE_CELL of each other share one, chained (Cached.next) from
@@ -900,6 +900,7 @@ static void sun_forget(GfxBuf* b, GfxTex* t)
                 c->dead = 1;
         }
     }
+    mfx_forget(b, t); /* the reflections' effects kept this frame (their sun_seen is this frame's too) */
     if (b)
         b->sun_seen = 0, b->sun_cached = 0;
     if (t)
@@ -1066,6 +1067,8 @@ static void cache_holds(const Caster* c)
 static void piece_see(uint32_t i, const float* clip_world, const float* cam)
 {
     const Caster* c = &g_casters[i];
+    if (c->mover) /* (a door's or a lift's: drawn as it stands each frame, never kept) */
+        return;
     if (!cache_takes(c))
     {
         piece_refused_note(c);

@@ -41,6 +41,8 @@ local SUB_H = 32      -- a sub-panel's heading, with room above it
 local BODY_MAX = 460  -- the settings' height before they scroll
 local NAME = BODY - 1 -- the rows' names
 local INDENT = 12     -- a place's X and Y, under its name
+local UNDER_H = 11    -- more for a line whose values are under its tracks (an addon window's X, Y and Scale)
+local LIFT = 7        -- that line nearer its name, and it isn't set in (Josh, 2026-12-08: "closer to the title")
 local TOGGLE_W = 30   -- a title line switch's icon, centre to centre (and the last's to close)
 local EDIT_GAP = 13   -- the presets' edit, its centre from their drop-down's right edge
 -- NoBringToFrontOnFocus, while the /vana window is up: a click here leaves this under it
@@ -83,7 +85,7 @@ function M.hud_pick(title, box)
         for _, sec in ipairs(M.hud.elements()) do
             if sec.title == title then
                 for _, row in ipairs(sec.rows) do
-                    box = box or row.outline
+                    box = box or (type(row.outline) == 'string' and row.outline or nil)
                 end
             end
         end
@@ -155,8 +157,11 @@ end
 local function sub_lines(row)
     local lines, i = {}, 1
     while i <= #row.sliders do
-        local sub, after = row.sliders[i], row.sliders[i + 1]
-        if sub.label == 'X' and after ~= nil and after.label == 'Y' then
+        local sub, after, third = row.sliders[i], row.sliders[i + 1], row.sliders[i + 2]
+        if sub.label == 'X' and after ~= nil and after.label == 'Y' and third ~= nil and third.label == 'Scale' then
+            lines[#lines + 1] = { sub, after, third } -- (an addon's window: its X, Y and Scale on one line, asked 2026-12-08)
+            i = i + 3
+        elseif sub.label == 'X' and after ~= nil and after.label == 'Y' then
             lines[#lines + 1] = { sub, after }
             i = i + 2
         elseif sub.kind == 'slider' and after ~= nil and after.kind == 'colour' then
@@ -168,6 +173,25 @@ local function sub_lines(row)
         end
     end
     return lines
+end
+
+-- an addon window's X, Y and Scale line (sub_lines): its values under the tracks
+local function trio(line)
+    return #line == 3 and not line.tint
+end
+
+-- a sub line's height: X, Y and Scale's has their values under the tracks, and is lifted nearer its name
+local function line_height(line)
+    return S(ROW_H) + (trio(line) and S(UNDER_H) - S(LIFT) or 0)
+end
+
+-- a place's sliders' lines, all of them
+local function subs_height(row)
+    local h = 0
+    for _, line in ipairs(sub_lines(row)) do
+        h = h + line_height(line)
+    end
+    return h
 end
 
 -- A place's own sub-panel (a heading, then only its Position or Sub-menu row and its Anchor: the Main Menu's sub-menus,
@@ -249,7 +273,7 @@ end
 local function boxes_of(sec)
     local ids = {}
     for _, row in ipairs(sec.rows) do
-        if row.outline ~= nil then
+        if type(row.outline) == 'string' then -- (a font line's outline is its Outline setting, not a box)
             ids[#ids + 1] = row.outline
         end
     end
@@ -275,7 +299,29 @@ end
 
 -- an element with a box in the game starts with its Toggle Move Widget row (draw_row's 'widget')
 local function view_of(sec)
-    local view, rows, i = {}, sec.rows, 1
+    local view, rows, i = {}, {}, 1
+    -- a window's Position row (X, Y) and the Scale row after it as one: X, Y and Scale on a line, as an addon window's
+    -- (draw_subs' trio). A copy of the Position row holds the three; the page's own rows stay as they are.
+    do
+        local src, k = sec.rows, 1
+        while k <= #src do
+            local row, scale = src[k], src[k + 1]
+            local s = row.sliders
+            if row.kind == 'layout' and row.place and s ~= nil and #s == 2 and s[1].label == 'X' and s[2].label == 'Y'
+               and scale ~= nil and scale.kind == 'slider' and scale.label == 'Scale' then
+                local merged = {}
+                for key, value in pairs(row) do
+                    merged[key] = value
+                end
+                merged.sliders = { s[1], s[2], scale }
+                rows[#rows + 1] = merged
+                k = k + 2
+            else
+                rows[#rows + 1] = row
+                k = k + 1
+            end
+        end
+    end
     local ids = boxes_of(sec)
     if #ids > 0 then
         view[1] = { kind = 'widget', label = 'Toggle Move Widget', boxes = ids }
@@ -308,7 +354,7 @@ end
 
 local function row_height(row, first)
     if row.kind == 'block' then
-        return (first and S(ROW_H) or S(SUB_H)) + (placed(row.place) and #sub_lines(row.place) * S(ROW_H) or 0)
+        return (first and S(ROW_H) or S(SUB_H)) + (placed(row.place) and subs_height(row.place) or 0)
     end
     if row.show_if ~= nil then
         local ok, on = pcall(row.show_if)
@@ -318,12 +364,12 @@ local function row_height(row, first)
     end
     if row.kind == 'subheader' then
         return first and S(ROW_H) or S(SUB_H)
-    elseif row.kind == 'widget' then
+    elseif row.kind == 'widget' or row.kind == 'button' then
         return S(ROW_H)
     elseif row.kind == 'controls' then
         return S(ROW_H) * #row.items + S(8)
     elseif row.kind == 'layout' then
-        return S(ROW_H) * (1 + #sub_lines(row))
+        return S(ROW_H) + subs_height(row)
     elseif row.kind == 'toggle' or row.kind == 'choice' or row.kind == 'slider' or row.kind == 'colour' then
         return S(ROW_H)
     end
@@ -416,14 +462,25 @@ local function draw_subs(dl, row, id, x, cy, w, enabled, alpha)
     end
     local sx, sw = x + S(INDENT), w - S(INDENT)
     local gap = S(16)
-    for i, line in ipairs(lines) do
-        local scy = cy + S(ROW_H) * (i - 1)
+    local scy = cy
+    for _, line in ipairs(lines) do
+        local line_cy = scy
+        if trio(line) then
+            scy = scy - S(LIFT)
+        end
         -- each sub's { left, width, label's width (0: none) }
         local spans
         if line.tint then -- the swatch (its box, a gap, the hex) at the end, no label: the line's name says what
             local value = M.read(line[2])
             local swatch_w = S(23) + M.measure(value ~= '' and value or "Game's", fonts.text, SMALL + 0.5)
             spans = { { sx, sw - swatch_w - gap, first_w }, { sx + sw - swatch_w, swatch_w, 0 } }
+        elseif #line == 3 then -- (X, Y and Scale: a third each from the name's left, the values under the tracks, no reset: 1.00x is it)
+            local tgap = S(12)
+            local tw = (w - tgap * 2) / 3
+            spans = {}
+            for k = 1, 3 do
+                spans[k] = { x + (tw + tgap) * (k - 1), tw, M.measure(line[k].label, fonts.text, SMALL) + S(8) }
+            end
         elseif #line == 2 then
             local hw = (sw - gap) / 2
             spans = { { sx, hw, first_w }, { sx + hw + gap, hw, M.measure(line[2].label, fonts.text, SMALL) + S(10) } }
@@ -444,9 +501,10 @@ local function draw_subs(dl, row, id, x, cy, w, enabled, alpha)
             if sub.kind == 'colour' then
                 M.draw_colour(sub, sub_id, at + sub_w, scy, sub_on, alpha)
             else
-                M.draw_slider(sub, sub_id, at + label_w, scy, sub_on, alpha, sub_w - label_w, S(40))
+                M.draw_slider(sub, sub_id, at + label_w, scy, sub_on, alpha, sub_w - label_w, S(40), #line == 3)
             end
         end
+        scy = line_cy + line_height(line)
     end
 end
 
@@ -510,9 +568,6 @@ local function draw_row(sec, row, x, y, w, first)
         -- the element's move widget: its boxes drawn in the game or not (the element still picks; its sliders still move
         -- it), the eye open or shut by it, in light yellow
         local cy = y + S(ROW_H) / 2
-        if M.over(x - S(6), y, w + S(12), h) then
-            M.fill(dl, x - S(6), y, w + S(12), h, P.hover, S(3), 0, 0.8)
-        end
         local shown = M.hud.widget_shown(row.boxes[1])
         local on, flipped = M.switch(id, x + w - S(M.SW_W), cy, shown, true, 1)
         if flipped then
@@ -521,6 +576,17 @@ local function draw_row(sec, row, x, y, w, first)
         M.icon_centred(dl, x + S(7), cy, on and 'eye' or 'eye_off', P.hud, 11, 1)
         name(dl, id, row.label, 'Its box in the game, to drag. Off, it isn\'t drawn: pick it here and use its sliders',
              x + S(20), cy, w - S(M.SW_W) - S(30), P.hud, 1)
+        return h
+    end
+    if row.kind == 'button' then
+        -- a button across the row (an addon's own editor: XIUI+'s, hud.addon_section), its row.run when clicked
+        local bw = math.min(w, M.measure(row.label, fonts.semi, BODY) + S(40))
+        if M.button(id, x, y + S(ROW_H) / 2, row.label, nil, nil, true, 1, 26, bw, fonts.semi, BODY) then
+            pcall(row.run)
+        end
+        if row.tip ~= nil and M.over(x, y, bw, S(ROW_H)) then
+            M.tooltip(row.tip)
+        end
         return h
     end
     if row.kind == 'controls' then
@@ -546,9 +612,7 @@ local function draw_row(sec, row, x, y, w, first)
         end
         return h
     end
-    if M.over(x - S(6), y, w + S(12), h) then
-        M.fill(dl, x - S(6), y, w + S(12), h, P.hover, S(3), 0, 0.8)
-    end
+    -- (no highlight under the mouse: Josh, 2026-12-08)
     local color = enabled and P.text or P.dim
     if row.kind == 'toggle' then
         local on, flipped = M.switch(id, right - S(M.SW_W), cy, M.read(row), enabled, alpha)

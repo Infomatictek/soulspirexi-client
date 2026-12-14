@@ -1,5 +1,6 @@
 // [camera] walls, and the game's own checks of its camera with an offset (camera.cpp): wall_ray, keep_out (the view as
-// drawn kept out of walls), drawn_eye (the camera as the offset draws it), and the game's checks against the zone made on
+// drawn kept out of walls), drawn_eye (the camera as the offset draws it), wall_room (how far out the camera can go before a
+// wall: lock's ease and the zoom), and the game's checks against the zone made on
 // that (kWallSites: camera_ray, floor_drawn, ceiling_drawn, slide_drawn; find_walls, patch_walls). camera.cpp includes this
 // inside its anonymous namespace, after the free camera and the trace, before shift_view; it is no file of its own.
 #pragma once
@@ -124,6 +125,28 @@ bool drawn_eye(const float* at, const float* eye, float* drawn)
     return true;
 }
 
+// How far out along its line the camera (the game's `eye`, `distance` from `at`, the point it looks at) can go toward `want`: the
+// game's own ray, out to there and a little past, along the camera as drawn (with an offset, as the game's checks have it:
+// camera_ray()); a wall there stops it kLockWallGap short, the hit (`hit_distance`, -1 for none) as far along the game's line
+float wall_room(const float* at, const float* eye, float distance, float want, float* hit_distance)
+{
+    *hit_distance = -1.0f;
+    if (g_wall_ray == nullptr || !(distance > 0.01f))
+        return want;
+    float to[3], hit[8] = {}, drawn[3];
+    drawn_eye(at, eye, drawn);
+    const float dx = drawn[0] - at[0], dy = drawn[1] - at[1], dz = drawn[2] - at[2];
+    const float stretch = std::sqrt(dx * dx + dy * dy + dz * dz) / distance; // the drawn line's length against the game's
+    const float reach = (want + kLockWallGap) / distance;
+    for (int i = 0; i < 3; ++i)
+        to[i] = at[i] + (drawn[i] - at[i]) * reach;
+    if (!wall_ray(at, to, hit) || !(stretch > 0))
+        return want;
+    const float hx = hit[0] - at[0], hy = hit[1] - at[1], hz = hit[2] - at[2];
+    *hit_distance = std::sqrt(hx * hx + hy * hy + hz * hz) / stretch;
+    return std::min(want, *hit_distance - kLockWallGap);
+}
+
 // The game's own checks of its camera against the zone, in its camera's frame (FUN_1001EC70; the camera there is
 // offset_camera()'s), each made on its eye. With an offset the camera's drawn up or aside from that by a share of its distance,
 // so the ground met the game's camera first: the game pulled it in, or kept it 0.17 over the floor under it, while the camera as
@@ -163,7 +186,9 @@ using HeightFn = std::uint8_t(__thiscall*)(void* collision, float x, float y, fl
 using SetEyeFn = void(__thiscall*)(void* camera, const float* eye);
 std::uintptr_t g_wall_site[kWallSiteCount] = {}; // each check's call; 0: not found
 std::uintptr_t g_wall_game[kWallSiteCount] = {}; // where it called
+bool g_wall_ours[kWallSiteCount] = {};           // it calls ours
 bool g_walls_patched = false;
+bool g_walls_said = false;
 HeightFn g_floor = nullptr;
 HeightFn g_ceiling = nullptr;
 SetEyeFn g_set_eye = nullptr;
@@ -249,7 +274,7 @@ void find_walls(HMODULE module)
     for (std::size_t i = 0; i < kWallSiteCount; ++i) {
         const WallSite& site = kWallSites[i];
         const std::uintptr_t at = scan::find(module, site.pattern);
-        const std::uintptr_t target = at != 0 ? call_target(at + site.call) : 0;
+        const std::uintptr_t target = at != 0 ? smoothfps::call_target(at + site.call) : 0; // smooth timing's may be in
         bool ok = target != 0;
         if (ok && site.kind == WallRay)
             ok = target == reinterpret_cast<std::uintptr_t>(g_wall_ray);
@@ -288,17 +313,22 @@ std::uintptr_t wall_hook(WallKind kind)
     return 0;
 }
 
-// The game's checks on its camera through ours, or straight again
+// The game's checks on its camera through ours, or straight again. Through smooth timing, which has the first of them too
+// (smoothfps::swap_call). One that's another patch's is left alone, said once.
 void patch_walls(bool on)
 {
     if (on == g_walls_patched)
         return;
     for (std::size_t i = 0; i < kWallSiteCount; ++i) {
-        if (g_wall_site[i] == 0)
+        if (g_wall_site[i] == 0 || g_wall_ours[i] == on)
             continue;
-        std::uint8_t call[5];
-        branch(call, 0xE8, g_wall_site[i], on ? wall_hook(kWallSites[i].kind) : g_wall_game[i]);
-        write_code(g_wall_site[i], call, sizeof call);
+        const std::uintptr_t hook = wall_hook(kWallSites[i].kind);
+        if (smoothfps::swap_call(g_wall_site[i], on ? g_wall_game[i] : hook, on ? hook : g_wall_game[i])) {
+            g_wall_ours[i] = on;
+        } else if (!g_walls_said) {
+            g_walls_said = true;
+            log::write(L"Camera: one of the game's checks on its camera isn't as it was found (another patch has it); it's left as it is");
+        }
     }
     g_walls_patched = on;
 }

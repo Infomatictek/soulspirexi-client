@@ -4,6 +4,7 @@ rem afresh each time from the build and the repository, never from build\Release
 rem Debug symbols go to build\package\symbols.
 rem
 rem   VanaCore.exe, VanaCore.Core.dll   the build (x86 Release)
+rem   LuaCore.dll                       VanaCore's stand-in for Windower's: the Lua C API for Windower addons' own DLLs
 rem   VanaCore.Core.map                 kept with the separate tester symbols. An authorized tester can install it beside
 rem                                     the DLL for detailed /vana stats profiling.
 rem   dlss\                             VanaCore.Dlss.exe (the 64-bit DLSS helper, x64 Release), NVIDIA's DLSS and
@@ -87,12 +88,12 @@ rem Rebuilt from clean: Release links with whole-program optimization, which ref
 rem another compiler version, and MSBuild keeps objects a different Visual Studio made (2022's, when
 rem this picks 2026) as up to date.
 echo Building VanaCore %VERSION% ^(Release, x86; the DLSS helper x64^)
-"%MSBUILD%" "%ROOT%VanaCore.sln" "-t:VanaCore_Launcher:Rebuild;VanaCore_Core:Rebuild;VanaCore_Dlss:Rebuild" -p:Configuration=Release -p:Platform=x86 -m -v:minimal -nologo
+"%MSBUILD%" "%ROOT%VanaCore.sln" "-t:VanaCore_Launcher:Rebuild;VanaCore_LuaCore:Rebuild;VanaCore_Core:Rebuild;VanaCore_Dlss:Rebuild" -p:Configuration=Release -p:Platform=x86 -m -v:minimal -nologo
 if errorlevel 1 (
     echo build-release: the build failed
     exit /b 1
 )
-for %%f in (VanaCore.exe VanaCore.Core.dll dlss\VanaCore.Dlss.exe) do if not exist "%OUT%\%%f" (
+for %%f in (VanaCore.exe VanaCore.Core.dll LuaCore.dll dlss\VanaCore.Dlss.exe) do if not exist "%OUT%\%%f" (
     echo build-release: the build made no %%f
     exit /b 1
 )
@@ -104,11 +105,11 @@ for /f "usebackq delims=" %%i in (`"%VSWHERE%" -latest -prerelease -products * -
 set "CRT="
 for /d %%v in ("%VSPATH%\VC\Redist\MSVC\1*") do for /d %%c in ("%%v\x64\Microsoft.VC*.CRT") do set "CRT=%%c"
 if not defined CRT (
-    echo build-release: no 64-bit C++ runtime in %VSPATH%\VC\Redist\MSVC ^(the C++ redistributable files^)
+    echo build-release: no 64-bit C++ runtime in "%VSPATH%\VC\Redist\MSVC" ^(the C++ redistributable files^)
     exit /b 1
 )
 for %%f in (msvcp140.dll vcruntime140.dll vcruntime140_1.dll) do if not exist "%CRT%\%%f" (
-    echo build-release: %CRT% has no %%f
+    echo build-release: "%CRT%" has no %%f
     exit /b 1
 )
 
@@ -118,6 +119,7 @@ if exist "%PACKAGE%" rmdir /s /q "%PACKAGE%"
 mkdir "%STAGE%" "%STAGE%\scripts" "%STAGE%\licenses" "%STAGE%\dlss" "%SYMBOLS%" || exit /b 1
 copy /y "%OUT%\VanaCore.exe" "%STAGE%\" >nul || exit /b 1
 copy /y "%OUT%\VanaCore.Core.dll" "%STAGE%\" >nul || exit /b 1
+copy /y "%OUT%\LuaCore.dll" "%STAGE%\" >nul || exit /b 1
 if exist "%OUT%\VanaCore.Core.map" (
     copy /y "%OUT%\VanaCore.Core.map" "%SYMBOLS%\" >nul || exit /b 1
 ) else (
@@ -130,14 +132,16 @@ for %%f in (msvcp140.dll vcruntime140.dll vcruntime140_1.dll) do copy /y "%CRT%\
 copy /y "%ROOT%LICENSE" "%STAGE%\LICENSE.txt" >nul || exit /b 1
 copy /y "%ROOT%LICENSING.md" "%STAGE%\" >nul || exit /b 1
 copy /y "%ROOT%THIRD_PARTY_NOTICES.md" "%STAGE%\" >nul || exit /b 1
+copy /y "%ROOT%third_party\mbedtls\LICENSE" "%STAGE%\licenses\LICENSE-Mbed-TLS.txt" >nul || exit /b 1
 copy /y "%DLSS%\LICENSE.txt" "%STAGE%\licenses\LICENSE-NVIDIA-DLSS.txt" >nul || exit /b 1
 copy /y "%FSR%\license.md" "%STAGE%\licenses\LICENSE-AMD-FSR-SDK.md" >nul || exit /b 1
 copy /y "%ROOT%third_party\ashita-sdk\LICENSE-*.md" "%STAGE%\licenses\" >nul || exit /b 1
 copy /y "%ROOT%vanacore.example.ini" "%STAGE%\" >nul || exit /b 1
 copy /y "%ROOT%scripts\boot.txt" "%STAGE%\scripts\" >nul || exit /b 1
-rem The optional profiler table has pending redistribution clearance. The sampler supports its absence.
-robocopy "%ROOT%addons" "%STAGE%\addons" /E /XF ffximain_functions.bin /NFL /NDL /NJH /NJS /NP >nul
+rem The optional profiler table and un-cleared game-derived gamedata tables are excluded from distribution packages.
+robocopy "%ROOT%addons" "%STAGE%\addons" /E /XF ffximain_functions.bin /XD "%ROOT%addons\vanacore\libs\gamedata" /NFL /NDL /NJH /NJS /NP >nul
 if errorlevel 8 exit /b 1
+if exist "%STAGE%\addons\vanacore\libs\gamedata" rmdir /s /q "%STAGE%\addons\vanacore\libs\gamedata"
 rem Ashita plugins a distribution ships with VanaCore: VanaCore loads them from plugins\vanacore before plugins\ashita,
 rem and the launcher's Ashita mirror never touches that folder. Only what's there besides the folder's README.
 robocopy "%ROOT%plugins\vanacore" "%STAGE%\plugins\vanacore" /E /XF README.md /NFL /NDL /NJH /NJS /NP >nul
@@ -152,6 +156,7 @@ mkdir "%STAGE%\docs\html" || exit /b 1
 copy /y "%ROOT%docs\html\index.html" "%STAGE%\docs\html\" >nul || exit /b 1
 copy /y "%OUT%\VanaCore.pdb" "%SYMBOLS%\" >nul
 copy /y "%OUT%\VanaCore.Core.pdb" "%SYMBOLS%\" >nul
+copy /y "%OUT%\LuaCore.pdb" "%SYMBOLS%\" >nul
 copy /y "%OUT%\dlss\VanaCore.Dlss.pdb" "%SYMBOLS%\" >nul
 
 echo VanaCore %VERSION% packaged in %STAGE%

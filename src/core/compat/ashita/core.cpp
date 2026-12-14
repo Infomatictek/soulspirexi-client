@@ -20,16 +20,19 @@
 #include "../../aliases.hpp"
 #include "../../binds.hpp"
 #include "../../chat.hpp"
+#include "../../console.hpp"
 #include "../../gamepad.hpp"
 #include "../../graphics.hpp"
 #include "../../ini.hpp"
+#include "../../input.hpp"
 #include "../../log.hpp"
 #include "../../packets.hpp"
-#include "../../pivot.hpp"
 #include "../../plugins.hpp"
 #include "../../scan.hpp"
+#include "../../sigs.hpp"
 #include "../../window.hpp"
 #include "backend.hpp"
+#include "host.hpp"
 
 namespace vanacore::ashita {
 namespace {
@@ -69,61 +72,9 @@ Function system_function(const wchar_t* dll, const char* name)
     return module != nullptr ? reinterpret_cast<Function>(GetProcAddress(module, name)) : nullptr;
 }
 
-// cexidats (before its 1.17) and cexislots look for CatsEyeXI's overlays at <install>\polplugins\DATs\<overlay>\ themselves.
-// Ashita's folder has that; VanaCore's doesn't (the launcher mirrors plugins, addons, resources and config, and the overlays
-// are too big to copy). So for those two the install path is the folder whose polplugins\DATs is the pivot root, as in
-// Ashita; every other plugin keeps VanaCore's, where its config and resources are. nullptr: the pivot root isn't in that
-// shape (or pivot is off), and they get VanaCore's.
-const char* overlay_install_path()
-{
-    static std::mutex lock;
-    static std::string path;
-    static bool tried = false;
-    const std::lock_guard guard(lock);
-    if (tried)
-        return path.empty() ? nullptr : path.c_str();
-
-    const std::wstring& root = pivot::overlay_root();
-    if (root.empty())
-        return nullptr; // pivot isn't installed yet (or it's off): ask again later
-    tried = true;
-
-    constexpr std::wstring_view tail = L"\\polplugins\\DATs";
-    if (root.size() <= tail.size() || _wcsicmp(root.c_str() + root.size() - tail.size(), tail.data()) != 0) {
-        log::write(L"Ashita plugins: [pivot] rootfolder %ls doesn't end in polplugins\\DATs: cexidats and cexislots get VanaCore's folder",
-                   root.c_str());
-        return nullptr;
-    }
-    const std::wstring parent = root.substr(0, root.size() - tail.size()) + L"\\";
-    BOOL lossy = FALSE;
-    BOOL* check = GetACP() == CP_UTF8 ? nullptr : &lossy;
-    const int length = WideCharToMultiByte(CP_ACP, 0, parent.c_str(), -1, nullptr, 0, nullptr, check);
-    if (length <= 1 || lossy) {
-        log::write(L"Ashita plugins: %ls can't be told to cexidats and cexislots in the ANSI code page", parent.c_str());
-        return nullptr;
-    }
-    path.assign(static_cast<size_t>(length), '\0');
-    WideCharToMultiByte(CP_ACP, 0, parent.c_str(), -1, path.data(), length, nullptr, nullptr);
-    path.pop_back();
-    log::write(L"Ashita plugins: cexidats and cexislots are told the install path is %ls (their polplugins\\DATs is the pivot root)",
-               parent.c_str());
-    return path.c_str();
-}
-
-bool reads_overlays(std::string_view)
-{
-    return false;
-}
-
 struct CoreImpl {
     static HMODULE GetHandle(void*) { return self(); }
-    static const char* GetInstallPath(void*)
-    {
-        if (reads_overlays(calling()))
-            if (const char* path = overlay_install_path())
-                return path;
-        return install_path().c_str();
-    }
+    static const char* GetInstallPath(void*) { return install_path().c_str(); }
     static void* GetDirect3DDevice(void*) { return device(); }
     static void* GetProperties(void* c) { return links(c).properties; }
     static void* GetChatManager(void* c) { return links(c).chat; }
@@ -340,26 +291,26 @@ struct ChatImpl {
 
     // The chat line's text set: the raw text the game edits (and its length and caret), its parsed copy and what it
     // shows, each the text given (plain text: auto-translate phrases aren't made up here)
-    static void put(std::uintptr_t offset, const char* text, size_t length)
+    static constexpr size_t kInputMost = 0x1C3; // each buffer's room (the raw text's, to its length's field), less the NUL
+    // Returns how much of it went in
+    static uint32_t put(std::uintptr_t offset, std::string_view text, size_t most)
     {
+        const size_t length = chat::fitting(text, most);
         const std::uintptr_t object = chat::input_object();
         if (object == 0)
-            return;
-        constexpr size_t kCapacity = 0x1C4; // each buffer's room (the raw text's, to its length's field)
-        length = std::min(length, kCapacity - 1);
+            return 0;
         auto* to = reinterpret_cast<char*>(object + offset);
-        std::memcpy(to, text, length);
+        std::memcpy(to, text.data(), length);
         to[length] = 0;
+        return static_cast<uint32_t>(length);
     }
     static void SetInputTextRaw(void*, const char* text, uint32_t length)
     {
         if (text == nullptr)
             return;
-        const size_t n = std::min<size_t>(length, std::strlen(text));
-        put(kInputRaw, text, n);
+        const uint32_t stored = put(kInputRaw, {text, strnlen(text, length)}, chat::kInputLine);
         const std::uintptr_t object = chat::input_object();
         if (object != 0) {
-            const uint32_t stored = static_cast<uint32_t>(std::min<size_t>(n, 0x1C3));
             std::memcpy(reinterpret_cast<void*>(object + kInputRawLength), &stored, 4);
             std::memcpy(reinterpret_cast<void*>(object + kInputRawCaret), &stored, 4);
         }
@@ -368,26 +319,20 @@ struct ChatImpl {
     {
         if (text == nullptr)
             return;
-        const size_t n = std::strlen(text);
-        put(kInputParsed, text, n);
+        const uint32_t stored = put(kInputParsed, text, kInputMost);
         const std::uintptr_t object = chat::input_object();
-        if (object != 0) {
-            const uint32_t stored = static_cast<uint32_t>(std::min<size_t>(n, 0x1C3));
+        if (object != 0)
             std::memcpy(reinterpret_cast<void*>(object + kInputParsedLength), &stored, 4);
-        }
     }
     static void SetInputTextDisplay(void*, const char* text)
     {
         if (text != nullptr)
-            put(kInputDisplay, text, std::strlen(text));
+            put(kInputDisplay, text, kInputMost);
     }
-    static void SetInputText(void* c, const char* text)
+    static void SetInputText(void*, const char* text)
     {
-        if (text == nullptr)
-            return;
-        SetInputTextRaw(c, text, static_cast<uint32_t>(std::strlen(text)));
-        SetInputTextParsed(c, text);
-        SetInputTextDisplay(c, text);
+        if (text != nullptr)
+            chat::set_input_line(text);
     }
 };
 
@@ -767,6 +712,10 @@ struct LogImpl {
         static constexpr const char* kLevels[] = {"", "critical", "error", "warning", "info", "debug"};
         log::write(L"[%hs] %hs: %hs", source != nullptr ? source : "?", level < 6 ? kLevels[level] : "?",
                    message != nullptr ? message : "");
+        // /console: as the plugin (or addon) calling, its critical and error lines errors, warnings warnings
+        const std::string from = calling().empty() ? std::string(source != nullptr ? source : "Plugin") : std::string(calling());
+        console::add(level <= 2 ? console::Kind::Error : level == 3 ? console::Kind::Warning : console::Kind::Print, from,
+                     message != nullptr ? message : "");
         return true;
     }
     static bool LogfV(void* c, uint32_t level, const char* source, const char* text, va_list args)
@@ -782,6 +731,71 @@ struct LogImpl {
 
 std::mutex g_offsets_lock;
 std::map<std::pair<std::string, std::string>, int32_t> g_offsets; // (section, key), lower case
+
+// What Ashita's offset manager starts with: config\ashita\ashita.offsets.ini, the same in 4.16 and 4.30 (a key it hasn't
+// is 0, as in Ashita.dll's OffsetManager::Get). Plugins read the game's objects by them: XIUI+ takes the game's chat line
+// over for its own chat bar with [chat.inputtext], and without it the line opened hidden under XIUI+'s chat.
+struct KnownOffset {
+    const char* section;
+    const char* key;
+    int32_t offset;
+};
+constexpr KnownOffset kKnownOffsets[] = {
+    {"chat.inputtext", "inputtext.main", 0x7E30},
+    {"chat.inputtext", "inputtext.state", 0xF108},
+    {"chat.inputtext", "inputtext.history.count", 0x06BC},
+    {"chat.inputtext", "inputtext.history.index", 0x06C0},
+    {"chat.inputtext", "inputtext.raw.string", 0x06C4},
+    {"chat.inputtext", "inputtext.raw.length", 0x0888},
+    {"chat.inputtext", "inputtext.raw.caret", 0x0A58},
+    {"chat.inputtext", "inputtext.parsed.string", 0x088C},
+    {"chat.inputtext", "inputtext.parsed.length", 0x0A50},
+    {"chat.inputtext", "inputtext.parsed.lengthmax", 0x0A54},
+    {"chat.inputtext", "inputtext.display.string", 0x6E04},
+    {"chat.logfile", "offset1", 0x0000},
+    {"chat.logfile", "offset2", 0x0000},
+    {"chat.logfile", "offset3", 0x0004},
+    {"chat.logfile", "offset4", 0x02F4},
+    {"chat.parseautotranslate.this", "offset1", 0x0000},
+    {"chat.parseautotranslate.this", "offset2", 0x0000},
+    {"chat.parseautotranslate.this", "offset3", 0x7E6C},
+    {"inventory", "offset", 0x0007},
+    {"inventory.selecteditem", "name.offset1", 0x0000},
+    {"inventory.selecteditem", "name.offset2", 0x000C},
+    {"inventory.selecteditem", "name.offset3", 0x001C},
+    {"inventory.selecteditem", "id.offset1", 0x0000},
+    {"inventory.selecteditem", "id.offset2", 0x000C},
+    {"inventory.selecteditem", "id.offset3", 0x001C},
+    {"inventory.selecteditem", "id.offset4", 0x00B0},
+    {"inventory.selecteditem", "index.offset1", 0x0000},
+    {"inventory.selecteditem", "index.offset2", 0x000C},
+    {"inventory.selecteditem", "index.offset3", 0x0026},
+    {"player.hasability", "offset1", 0x0001},
+    {"player.hasability", "offset2", 0x000B},
+    {"player.hasability", "offset3", 0x001E},
+    {"player.hasspell", "offset1", 0x0001},
+    {"player.hasspell", "offset2", 0x000C},
+    {"player.hasspell", "offset3", 0x0018},
+    {"player.joblevels", "offset1", 0x0002},
+    {"player.joblevels", "offset2", 0x001A},
+    {"player.joblevels", "offset3", 0x002B},
+    {"player.jobmasterlevels", "offset1", 0x0002},
+    {"player.jobmasterlevels", "offset2", 0x001A},
+    {"player.loginstatus", "offset1", 0x0094},
+    {"player.pettp", "offset1", 0x000C},
+    {"target.settarget", "offset1", 0x0002},
+    {"target.settarget", "offset2", 0x0016},
+    {"target.settarget", "offset3", 0x0017},
+    {"target.target", "offset1", 0x02F4},
+};
+
+void seed_offsets()
+{
+    const std::lock_guard lock(g_offsets_lock);
+    for (const KnownOffset& known : kKnownOffsets)
+        g_offsets.try_emplace({known.section, known.key}, known.offset);
+    g_offsets.try_emplace({"inventory.selecteditem", "name.offset4"}, sigs::item_name_offset());
+}
 
 struct OffsetImpl {
     static void Add(void*, const char* section, const char* key, int32_t offset)
@@ -993,6 +1007,7 @@ bool queue_outgoing(uint16_t id, uint16_t length, uint16_t align, uint32_t p1, u
         return false;
     fill(packet);
     seal(packet, length, align);
+    packets::log_queued(calling(), packet, static_cast<std::uint32_t>((packet[0] | packet[1] << 8) >> 9) * 4); // [logging] packets.addons
     return true;
 }
 
@@ -1002,8 +1017,8 @@ struct PacketImpl {
     {
         return calling();
     }
-    static void AddIncomingPacket(void*, uint16_t id, uint32_t size, uint8_t* data) { packets::inject(true, id, size, data, injector()); }
-    static void AddOutgoingPacket(void*, uint16_t id, uint32_t size, uint8_t* data) { packets::inject(false, id, size, data, injector()); }
+    static void AddIncomingPacket(void*, uint16_t id, uint32_t size, uint8_t* data) { packets::inject(true, id, size, data, injector(), injector()); }
+    static void AddOutgoingPacket(void*, uint16_t id, uint32_t size, uint8_t* data) { packets::inject(false, id, size, data, injector(), injector()); }
     static bool QueueOutgoingPacket(void*, uint16_t id, uint16_t length, uint16_t align, uint32_t p1, uint32_t p2,
                                     std::function<void(uint8_t*)> callback)
     {
@@ -1030,6 +1045,9 @@ struct InputImpl {
     static void* GetKeyboard(void* c) { return links(c).keyboard; }
     static void* GetMouse(void* c) { return links(c).mouse; }
     static void* GetXInput(void* c) { return links(c).xinput; }
+    // [input] gamepad.disable, for the session (as /vana's switch, live)
+    static bool GetDisableGamepad(void*) { return input::gamepads_disabled(); }
+    static void SetDisableGamepad(void*, bool off) { input::disable_gamepads(off); }
 };
 
 struct KeyboardImpl {
@@ -1051,6 +1069,40 @@ struct KeyboardImpl {
     static bool IsBound(void*, uint32_t key, bool down, bool alt, bool apps, bool ctrl, bool shift, bool win)
     {
         return binds::bound(key, modifiers(alt, apps, ctrl, shift, win), !down);
+    }
+    // 4.30's, with requireInputClosed and requireInputOpened after `win`: /bind's % and $. One that asks for both never
+    // runs in Ashita, so none is made.
+    struct Key430 {
+        uint32_t key = 0;
+        bool down = false, alt = false, apps = false, ctrl = false, shift = false, win = false;
+        bool closed = false, opened = false;
+        const char* command = nullptr;
+        unsigned held() const { return modifiers(alt, apps, ctrl, shift, win); }
+        bool runs() const { return !closed || !opened; }
+        char when() const { return closed ? 'c' : opened ? 'o' : 'a'; }
+    };
+    template <typename... Args>
+        requires(sizeof...(Args) == 10)
+    static void Bind(void*, Args... args)
+    {
+        const Key430 k{args...};
+        if (k.runs())
+            binds::add(k.key, k.held(), !k.down, k.command != nullptr ? k.command : "", k.when());
+    }
+    template <typename... Args>
+        requires(sizeof...(Args) == 9)
+    static void Unbind(void*, Args... args)
+    {
+        const Key430 k{args...};
+        if (k.runs())
+            binds::remove(k.key, k.held(), !k.down, k.when());
+    }
+    template <typename... Args>
+        requires(sizeof...(Args) == 9)
+    static bool IsBound(void*, Args... args)
+    {
+        const Key430 k{args...};
+        return k.runs() && binds::bound(k.key, k.held(), !k.down, k.when());
     }
     // DirectInput key codes are keyboard scan codes (DIK_*); 0x80 and up are the extended keys.
     static uint32_t V2D(void*, uint32_t key)
@@ -1092,12 +1144,22 @@ struct KeyboardImpl {
     static void RemoveCallback(void*, const char* alias) { input_remove(alias, InputDevice::Keyboard); }
     static bool GetBlockBindsDuringInput(void*) { return binds::block_during_input(); }
     static void SetBlockBindsDuringInput(void*, bool block) { binds::set_block_during_input(block); }
+    // The game kept from the keyboard (host.hpp), the Windows keys and the binds' chat lines: for this session, as Ashita
+    static bool GetBlockInput(void*) { return keyboard_blocked(); }
+    static void SetBlockInput(void*, bool block) { block_keyboard(block); }
+    static bool GetWindowsKeyEnabled(void*) { return input::windows_key_enabled(); }
+    static void SetWindowsKeyEnabled(void*, bool on) { input::set_windows_key_enabled(on); }
+    static bool GetSilentBinds(void*) { return binds::silent(); }
+    static void SetSilentBinds(void*, bool silent) { binds::set_silent(silent); }
 };
 
 struct MouseImpl {
     // Called with the mouse's window messages over the game window, in the game's pixels (host.cpp)
     static void AddCallback(void*, const char* alias, sdk::mousecallback_f mouse) { input_add_mouse(alias, mouse); }
     static void RemoveCallback(void*, const char* alias) { input_remove(alias, InputDevice::Mouse); }
+    // The game kept from the mouse (host.hpp)
+    static bool GetBlockInput(void*) { return mouse_blocked(); }
+    static void SetBlockInput(void*, bool block) { block_mouse(block); }
 };
 
 // IController (DirectInput controllers) and IXInput: callbacks for each read and each change (gamepad.cpp), presses
@@ -1131,8 +1193,9 @@ void run_command(int32_t mode, const char* command, bool queue)
 {
     if (command == nullptr)
         return;
-    // Ashita's own modes (parse, script, force-handle) run as typed.
-    const int game_mode = mode < 0 ? 1 : mode;
+    // Ashita's own modes (parse, script, force-handle) run as typed. The line is the plugin's or addon's, handed to the game
+    // (chat::kFromAddon: an alias whose command runs its own trigger doesn't run again for it).
+    const int game_mode = (mode < 0 ? 1 : mode) | chat::kFromAddon;
     if (queue)
         chat::run(game_mode, command);
     else
@@ -1176,6 +1239,7 @@ void build_core(Links& a, Links& b)
     b.log = make<v430::LogManagerObject, LogImpl>(&b);
     a.offsets = make<v416::OffsetManagerObject, OffsetImpl>(&a);
     b.offsets = make<v430::OffsetManagerObject, OffsetImpl>(&b);
+    seed_offsets();
     a.pointers = make<v416::PointerManagerObject, PointerImpl>(&a);
     b.pointers = make<v430::PointerManagerObject, PointerImpl>(&b);
     a.plugins = make<v416::PluginManagerObject, PluginManagerImpl>(&a);

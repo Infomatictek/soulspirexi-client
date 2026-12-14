@@ -557,7 +557,10 @@ void draw_equip(char* quad, int x, int y, float sx, float sy, std::uint32_t colo
 // How wide the quad is drawn: across its corners, times its scale. A quad never drawn yet has its corners all at 0 (the
 // game lays them from its size, kSize, as it draws it): its size then. With items.slot=hide the Equipment window's squares
 // are drawn only by draw_equip, so a square the game hadn't drawn before measured 0 wide, was taken for a badge and hidden,
-// and never drawn: after a restart only one of the 16 showed (read live 2026-11-06: their corners all 0, size 32 x 32)
+// and never drawn: after a restart only one of the 16 showed (read live 2026-11-06: their corners all 0, size 32 x 32).
+// Nor are a never-drawn quad's corners always 0: one had what the heap left in its first (0x0769008C, a float of
+// 1.7e-34, the other three 0), which measured next to nothing wide and hid Ring 1's square the same way (read live
+// 2026-12-11). So the corners count only when they're as far apart as a picture can be: half a texel to twice its size
 float quad_width(const char* quad, float sx)
 {
     float low = 0, high = 0;
@@ -567,12 +570,12 @@ float quad_width(const char* quad, float sx)
         low = i == 0 ? x : std::min(low, x);
         high = i == 0 ? x : std::max(high, x);
     }
-    if (!(high > low)) {
-        std::int16_t size = 0;
-        std::memcpy(&size, quad + kSize, sizeof size);
+    std::int16_t size = 0;
+    std::memcpy(&size, quad + kSize, sizeof size);
+    const float across = high - low;
+    if (!(across >= 0.5f && across <= static_cast<float>(size) * 2))
         return static_cast<float>(size) * std::fabs(sx);
-    }
-    return (high - low) * std::fabs(sx);
+    return across * std::fabs(sx);
 }
 
 // An Equipment window square that's one of its slots: as wide as the widest it draws, not the small badge in a slot's
@@ -833,7 +836,7 @@ void __fastcall draw_hook(char* quad, void*, int x, int y, float sx, float sy, s
     if (buttons::on_quad(quad, x, y, sx, sy, colour, flags))
         return; // a button's bar with [client] buttons.style=flat: its box drawn in its place (buttons.cpp)
     if (labeltext::letter(quad, x, y, sx, sy, colour))
-        return; // a Config window's label's letter: its label is VanaCore's own text, drawn whole (labeltext.cpp)
+        return; // a Config or main menu window's label's letter: its label is VanaCore's own text, drawn whole (labeltext.cpp)
     if (std::memcmp(quad + kName, kButtonName, sizeof kButtonName - 1) == 0 && draw_button(quad, x, y, sx, sy, colour, flags))
         return; // a button bar: drawn solid, recoloured, or both
     if (name_under_icon(quad, x, y))
@@ -1039,7 +1042,7 @@ void on_frame()
     if ((g_style != Style::Game || g_equip || g_solid_wanted || buttons::bars_coloured() || buttons::active() ||
          sliders::active() ||                        // (the Config windows' sliders drawn flat)
          gamewin::wants_quads() || jplabels::on() || // (a game in Japanese: True Font's labels' words, jplabels.cpp)
-         labeltext::wants_quads() ||                 // (the Config windows' labels drawn whole)
+         labeltext::wants_quads() ||                 // (the Config and main menu windows' labels drawn whole)
          listtext::equip_wanted() ||                 // (the Equipment window's slot names drawn whole: its squares noted)
          profilewin::wants_quads()) &&               // (the Profile panel's titles' True Font)
         !g_tried)

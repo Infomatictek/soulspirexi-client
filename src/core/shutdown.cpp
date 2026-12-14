@@ -6,6 +6,7 @@
 
 #include "addons.hpp"
 #include "clients.hpp"
+#include "freezewatch.hpp"
 #include "gamesave.hpp"
 #include "imports.hpp"
 #include "log.hpp"
@@ -28,6 +29,7 @@ void unload_everything(const wchar_t* why, bool as_game_thread)
 {
     if (g_started.exchange(true))
         return;
+    freezewatch::stop();
     log::write(L"Shutdown: %ls: unloading addons and plugins%ls", why,
                as_game_thread ? L"" : L" (from another thread than the game's: plugins are left as they are)");
     addons::shutdown(as_game_thread);
@@ -85,6 +87,44 @@ void end_now(const wchar_t* why, unsigned wait_ms)
     run_bounded(why, wait_ms);
     TerminateProcess(GetCurrentProcess(), 0);
     ExitProcess(0);
+}
+
+namespace {
+
+// cppcheck-suppress constParameterCallback ; CreateThread's start routine takes a void*
+DWORD WINAPI watch_thread(void* param)
+{
+    const unsigned wait_ms = static_cast<unsigned>(reinterpret_cast<ULONG_PTR>(param));
+    Sleep(wait_ms);
+    log::write_from_crash(L"Shutdown: the game was still here %u ms after its window closed; the process ends now", wait_ms);
+    TerminateProcess(GetCurrentProcess(), 0);
+    return 0;
+}
+
+} // namespace
+
+void watch(unsigned wait_ms)
+{
+    static std::atomic<bool> watching{false};
+    if (watching.exchange(true))
+        return;
+    void* const param = reinterpret_cast<void*>(static_cast<ULONG_PTR>(wait_ms));
+    if (const HANDLE thread = CreateThread(nullptr, 0, &watch_thread, param, 0, nullptr))
+        CloseHandle(thread);
+}
+
+void window_closing(unsigned wait_ms)
+{
+    watch(wait_ms);
+    run(L"the game's window is closing");
+}
+
+void finish(int code)
+{
+    run_bounded(L"the game process is ending", 5000);
+    log::write_from_crash(L"The game process is exiting"); // (DllMain's line: it isn't called from here on)
+    TerminateProcess(GetCurrentProcess(), static_cast<UINT>(code));
+    ExitProcess(static_cast<UINT>(code));
 }
 
 void install()

@@ -5,7 +5,7 @@ CLIENT-MODERN-001 — Phase 1 Minimal Runtime Verification Package
 
 STATUS: EXPERIMENTAL — NOT RUNTIME-CERTIFIED
   This package is a reproducible Windows x86 MSVC Release CI build derived from
-  CatsAndBoats/VanaCore (pinned commit 04545ec52120c2df527ac3c0c4ab32392cfc10c5).
+  CatsAndBoats/VanaCore release v0.9.57 (commit e5ff4dd5027832823502f2cdf2c2dcda6b3db739).
   Classic Ashita v4 remains the supported Stable default until live Windows
   runtime certification passes.
 

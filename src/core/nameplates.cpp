@@ -17,6 +17,7 @@
 #include "dats.hpp"
 #include "game.hpp"
 #include "gameui.hpp"
+#include "hideui.hpp"
 #include "gmicons.hpp"
 #include "soulspire/echo_icons.hpp"
 #include "log.hpp"
@@ -222,7 +223,7 @@ NameFn g_draw_name = nullptr;     // the game's
 LineFn g_draw_line = nullptr;     // the game's
 PlayerFn g_player = nullptr;      // the game's
 const void* g_hidden = nullptr;   // the actor whose name was just left out: the line under it too
-bool g_hide_all = false;          // an addon has vana.gameui.hide('nameplates'): no name is drawn
+bool g_hide_all = false;          // the player hid the interface or an addon hid nameplates
 bool g_swallow = false;           // a hidden name that widgets sit at is being laid out: its quads draw nothing
 void* const* g_renderer_slot = nullptr; // where the game keeps its renderer (kRenderer's operand), for Pass
 // nameplates.smooth (kDepthCut)
@@ -394,8 +395,9 @@ bool decode_alpha(const std::uint8_t* data, std::size_t size, char kind, int wid
     return true;
 }
 
-// The font sheet from `file`: its "font    font" picture's alpha. False if it hasn't one it can read.
-bool load_sheet(const std::wstring& file, Sheet& sheet)
+// The picture called `name` (16 characters: "font    font    ", the font sheet) from `file`: its alpha. False if it
+// hasn't one it can read.
+bool load_sheet(const std::wstring& file, const char* name, Sheet& sheet)
 {
     std::vector<std::uint8_t> dat;
     if (!dats::read_file(file, dat))
@@ -408,7 +410,7 @@ bool load_sheet(const std::wstring& file, Sheet& sheet)
         // an image: flag, name, a BITMAPINFOHEADER; flag A1 is DXT: its kind, size and one more, then it
         const std::uint8_t* image = &dat[at + 16];
         if ((info & 0x7F) == 0x20 && size >= 16 + 69 && image[0] == 0xA1 &&
-            std::memcmp(image + 1, kSheetName, 16) == 0 && std::memcmp(image + 58, "TXD", 3) == 0) {
+            std::memcmp(image + 1, name, 16) == 0 && std::memcmp(image + 58, "TXD", 3) == 0) {
             sheet.width = static_cast<int>(u32(image + 21));
             sheet.height = static_cast<int>(u32(image + 25));
             return sheet.width > 0 && sheet.width <= 4096 && sheet.height > 0 && sheet.height <= 4096 &&
@@ -1594,7 +1596,7 @@ void log_state(const Names& names)
     swprintf_s(state, L"%ls; yours %ls, your party's %ls, the alliance's %ls, other players' %ls, NPCs' %ls, monsters' %ls, "
                       L"trusts' %ls, pets' %ls; bazaar bags %ls, linkshell pearls %ls, mastery stars %ls; %.2fx the size, "
                       L"%.0f%% of the game's shrinking with distance",
-               g_hide_all ? L"all hidden by an addon" : L"as set", word(names.hide_own), word(names.hide_party),
+               g_hide_all ? L"all hidden" : L"as set", word(names.hide_own), word(names.hide_party),
                word(names.hide_alliance), word(names.hide_players), word(names.hide_npcs), word(names.hide_monsters),
                word(names.hide_trusts), word(names.hide_pets),
                word(!names.bazaar), word(!names.linkshell), word(!names.mastery && g_draw_line != nullptr), names.size,
@@ -1709,11 +1711,29 @@ void sharp_frame(bool sharp, const Names& names)
     sweep_sprites();
 }
 
+// The Nameplate plugin (Shirk's, for Windower 3 and Ashita) rewrites the same name-drawing code. Held off while VanaCore
+// draws the names (True Font, or the shape/spacing fix), so the two don't fight and VanaCore can find and patch that
+// code; it loads again when Letters is Game's and the spacing fix is off. (Nameplate also hid your own name with
+// NameMode=2; use Hide own nameplate for that.)
+void hold_or_release(bool draws)
+{
+    if (draws)
+        plugins::hold("nameplate", "VanaCore is drawing the names over characters' heads (/vana > Game Options > "
+                                   "Nameplates); it loads again when Letters is Game's and the spacing fix is off");
+    else
+        plugins::release("nameplate");
+}
+
 } // namespace
+
+void hold_plugin(bool fix, bool spaced, const Names& names)
+{
+    hold_or_release(fix || spaced || names.sharp || moves(names));
+}
 
 void apply(bool fix_wanted, bool spaced, float gap, float shape, const Names& names)
 {
-    g_hide_all = gameui::hidden("nameplates");
+    g_hide_all = hideui::hidden_by_player() || gameui::hidden("nameplates");
     // sharp letters are VanaCore's text: the game's letters' spacing doesn't come into it. Its shape does, for what the
     // game still draws: the pearl and the bag keep the one shape in any window (and with the game's letters), and the
     // space after them the one width
@@ -1721,22 +1741,17 @@ void apply(bool fix_wanted, bool spaced, float gap, float shape, const Names& na
     const bool fix = fix_wanted;
     const bool spacing = spaced && !sharp;
     // the parts are moved at the letters' draw, which is found the way sharp's is
-    const bool shaped = (fix || spacing || sharp) && names.pearl_shape > 0.0f;
+    // (nameplates.pearl.shape=auto, < 0: the shape the icons' art is drawn for, measured when it's first wanted)
+    const bool shaping = fix || spacing || sharp;
+    const float icon_shape = names.pearl_shape < 0.0f ? (shaping ? art_shape() : 0.0f) : names.pearl_shape;
+    const bool shaped = shaping && icon_shape > 0.0f;
     const bool pearl = moves(names) || shaped;
-    // Ashita's Nameplate plugin rewrites the same name-drawing code. Held off while VanaCore draws the names (True
-    // Font, or the shape/spacing fix), so the two don't fight and VanaCore can find and patch that code; it loads
-    // again when Letters is Game's and the spacing fix is off. (Nameplate also hid your own name with NameMode=2;
-    // use Hide own nameplate for that.)
-    if (fix || spacing || sharp || pearl)
-        plugins::hold("nameplate", "VanaCore is drawing the names over characters' heads (/vana > Game Options > "
-                                   "Nameplates); it loads again when Letters is Game's and the spacing fix is off");
-    else
-        plugins::release("nameplate");
+    hold_or_release(fix || spacing || sharp || pearl);
     const HMODULE game = GetModuleHandleW(L"FFXiMain.dll");
     set_names(game, names, shaped);
     set_blink(game, names.blink);
     // with nameplates=stretched and the game's letters the icons are the game's, in the window's shape
-    g_names.pearl_shape = shaped ? names.pearl_shape : 0.0f;
+    g_names.pearl_shape = shaped ? icon_shape : 0.0f;
     update_shown();
     sharp_frame(sharp, names);
     // Looked for the first time it's wanted. Not there when something else has rewritten it (Ashita's
@@ -1782,7 +1797,7 @@ void apply(bool fix_wanted, bool spaced, float gap, float shape, const Names& na
         g_sheet_tried = true;
         const std::wstring folder = dats::ffxi_folder();
         const std::wstring file = folder.empty() ? std::wstring() : pivot::resolve(folder + kSheetDat);
-        if (!file.empty() && load_sheet(file, g_sheet))
+        if (!file.empty() && load_sheet(file, kSheetName, g_sheet))
             log::write(L"Graphics: the names' letters measured from %ls (%dx%d)", file.c_str(), g_sheet.width,
                        g_sheet.height);
         else

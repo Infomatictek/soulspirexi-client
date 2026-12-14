@@ -196,7 +196,7 @@ void start(bool login)
     g_timeline = Timeline{};
     g_log_on = log_wanted();
     if (g_log_on && !g_logs.empty())
-        g_logging = g_report.open(g_logs, L"zoneload", log::file_stamp());
+        g_logging = g_report.open(g_logs, L"zoneload", log::file_stamp() + L"-pid" + std::to_wstring(GetCurrentProcessId()));
     g_tracking = true;
     note(login ? "login's zone-in: the timeline starts" : "zone-out (0x00B): the timeline starts");
 }
@@ -674,19 +674,21 @@ void on_packet(bool incoming, const std::uint8_t* packet, std::size_t length)
     }
 }
 
-void on_present()
+bool on_present()
 {
     g_render_thread = GetCurrentThreadId();
     if (g_broken || (!g_tracking && !g_logging))
-        return;
+        return false;
     try {
         const Held held;
         const double t = now_ms();
         time_frame(t);
         if (g_tracking)
             advance(t);
+        return g_load.phase == Phase::Server || g_load.phase == Phase::Zone;
     } catch (...) {
         broke("a frame");
+        return false;
     }
 }
 

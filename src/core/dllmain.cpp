@@ -17,8 +17,10 @@
 #include "castbar.hpp"
 #include "hudwin.hpp"
 #include "tpbar.hpp"
+#include "mousewalk.hpp"
 #include "noblink.hpp"
 #include "fishing.hpp"
+#include "folders.hpp"
 #include "autologin.hpp"
 #include "macrobar.hpp"
 #include "menuhover.hpp"
@@ -57,6 +59,7 @@
 #include "mousediag.hpp"
 #include "loader.hpp"
 #include "log.hpp"
+#include "logclean.hpp"
 #include "mcp.hpp"
 #include "helpbar.hpp"
 #include "targetwin.hpp"
@@ -102,6 +105,26 @@ void install_settings()
     vanacore::inicache::install(vanacore::settings::copy());
 }
 
+// The log and what's written to it, from [logging]. Returns crashdumps: how much a crash leaves behind (crash.hpp)
+int open_log()
+{
+    vanacore::log::install(g_boot.install_dir); // so /vana logs can turn logging on while the game runs
+
+    // [logging] enabled (on by default): logs\vanacore.log. With it off nothing is logged, printed or dumped.
+    // crashdumps: how much a crash leaves behind (crash.hpp).
+    const wchar_t* ini = g_boot.settings_ini;
+    const bool logging = ini[0] != L'\0' && GetPrivateProfileIntW(L"logging", L"enabled", 1, ini) != 0;
+    const int dumps = logging ? static_cast<int>(GetPrivateProfileIntW(L"logging", L"crashdumps", 1, ini)) : 0;
+    if (logging)
+        vanacore::log::open(g_boot.install_dir);
+    vanacore::log::set_extra(ini[0] != L'\0' && GetPrivateProfileIntW(L"logging", L"extra", 0, ini) != 0);
+    if (g_boot.attached != 0)
+        vanacore::log::mirror_to_console();
+    vanacore::log::write(L"VanaCore.Core v%ls loaded into process %lu (crashdumps=%d)", vanacore::kVersion,
+                         GetCurrentProcessId(), dumps);
+    return dumps;
+}
+
 // What measures and records the game for the player and for us (/vana abtest, debug, stats; the zone load timeline)
 void install_diagnostics()
 {
@@ -111,6 +134,7 @@ void install_diagnostics()
     vanacore::stats::install(g_boot.install_dir);
     vanacore::hwmon::install(g_boot.install_dir);
     vanacore::zoneload::install(g_boot.settings_ini, g_boot.install_dir); // after pivot's: its CreateFile hooks call pivot's
+    vanacore::logclean::install(g_boot.settings_ini, g_boot.install_dir); // [logging] keep.days: the old logs deleted
 }
 
 } // namespace
@@ -147,19 +171,7 @@ extern "C" DWORD WINAPI VanaCoreInstall(LPVOID param)
     }
     g_boot = *boot;
     g_boot.server[std::size(g_boot.server) - 1] = L'\0';
-    vanacore::log::install(g_boot.install_dir); // so /vana logs can turn logging on while the game runs
-
-    // [logging] enabled (on by default): logs\vanacore.log. With it off nothing is logged, printed or dumped.
-    // crashdumps: how much a crash leaves behind (crash.hpp).
-    const wchar_t* ini = g_boot.settings_ini;
-    const bool logging = ini[0] != L'\0' && GetPrivateProfileIntW(L"logging", L"enabled", 1, ini) != 0;
-    const int dumps = logging ? static_cast<int>(GetPrivateProfileIntW(L"logging", L"crashdumps", 1, ini)) : 0;
-    if (logging)
-        vanacore::log::open(g_boot.install_dir);
-    if (g_boot.attached != 0)
-        vanacore::log::mirror_to_console();
-    vanacore::log::write(L"VanaCore.Core v%ls loaded into process %lu (crashdumps=%d)", vanacore::kVersion,
-                         GetCurrentProcessId(), dumps);
+    const int dumps = open_log();
     vanacore::client::set_server(g_boot.server); // the server's host (gmicons_staff.h's GM_LIST is by it)
     // DEP on for good, before the game's own DLLs load. Windows already keeps it on for VanaCore.exe (it's
     // NX-compatible), so this changes nothing there. Wine instead makes the whole process's data memory executable
@@ -171,8 +183,8 @@ extern "C" DWORD WINAPI VanaCoreInstall(LPVOID param)
     // (1 or 0; the /vana Client page's "DEP at start") overrides either way
     {
         wchar_t dep_setting[16] = L"";
-        if (ini[0] != L'\0')
-            GetPrivateProfileStringW(L"client", L"dep", L"", dep_setting, 16, ini);
+        if (g_boot.settings_ini[0] != L'\0')
+            GetPrivateProfileStringW(L"client", L"dep", L"", dep_setting, 16, g_boot.settings_ini);
         const bool forced_on = wcscmp(dep_setting, L"1") == 0;
         const bool forced_off = wcscmp(dep_setting, L"0") == 0;
         const char* host = nullptr;
@@ -203,7 +215,7 @@ extern "C" DWORD WINAPI VanaCoreInstall(LPVOID param)
     vanacore::window::dpi_aware(g_boot.settings_ini); // before the game makes any window
     vanacore::window::hook_metrics();
     vanacore::frametime::install(g_boot.settings_ini); // [logging] frametimes
-    vanacore::session::install(g_boot.attached != 0);
+    vanacore::session::install(g_boot.attached != 0, g_boot.retail != 0);
 
     if (g_boot.settings_ini[0] != L'\0') {
         vanacore::client::install(g_boot.settings_ini, g_boot.retail != 0); // [client] retail, --retail: before anything that serves what a server's setup stands in for
@@ -229,10 +241,11 @@ extern "C" DWORD WINAPI VanaCoreInstall(LPVOID param)
         vanacore::profilewin::install(g_boot.settings_ini); // [client] profile.*: the Profile panel's title bars and layout
         vanacore::alliancelist::install(g_boot.settings_ini); // [client] alliance.macrobar: the alliance lists stay with the macro bar
         vanacore::tpbar::install(g_boot.settings_ini); // [client] party.tpbar: a TP bar for members with no spells (and partylist)
+        vanacore::mousewalk::install(g_boot.settings_ini); // [input] mouse.noleftwalk: a left drag doesn't walk
         vanacore::noblink::install(g_boot.settings_ini); // [client] blink.disable: your character doesn't blink on a gear change
         vanacore::fishing::install(g_boot.settings_ini); // [input] fishing.dpad: the D-pad fights a hooked fish
         vanacore::sound::install(g_boot.settings_ini); // [client] sound.follow: the game's sound moves with Windows' default output
-        vanacore::soundslots::install(); // 100 sound slots, [ffxi] sound.max_sounds live; failed sounds' -1
+        vanacore::soundslots::install(g_boot.settings_ini); // the sound slots, sound.max_sounds live; failed sounds' -1
         vanacore::autologin::install(g_boot.settings_ini); // [client] autologin: the title screen goes by on its own
         vanacore::helpbar::install(g_boot.settings_ini); // [client] helpbar.*: the help bar's frame, title, text, caption
         vanacore::targetwin::install(g_boot.settings_ini); // [client] target.move: the Target window at the top middle
@@ -259,8 +272,8 @@ extern "C" DWORD WINAPI VanaCoreInstall(LPVOID param)
     vanacore::layout::install(g_boot.install_dir); // where their windows were moved to (config\layout.json)
     vanacore::graphics::install(g_boot.settings_ini, g_boot.install_dir); // before overlay: Direct3DCreate8
     vanacore::overlay::install(g_boot.settings_ini, name, L"SoulspireXI Client (based on " + name + L")",
-                               std::wstring(g_boot.install_dir) + L"\\addons\\vanacore\\vana\\logo.png",
-                               std::wstring(g_boot.install_dir) + L"\\VanaCore.exe");
+                               std::wstring(g_boot.install_dir) + L"\\addons\\vanacore\\vana\\logo.png");
+    vanacore::folders::install(g_boot.install_dir); // where addons and plugins go: addons\ashita, addons\windower, plugins\...
     vanacore::addons::install(g_boot.install_dir, g_boot.settings_ini);
     vanacore::plugins::install(g_boot.install_dir, g_boot.settings_ini);
     vanacore::shutdown::install(); // ExitProcess: addons and plugins unloaded first
@@ -270,7 +283,7 @@ extern "C" DWORD WINAPI VanaCoreInstall(LPVOID param)
     vanacore::framepacing::install(g_boot.settings_ini); // [client] framepacing: 60 FPS timing kept to the clock
     vanacore::packetflow::install(g_boot.settings_ini); // [client] packetflow: the game sends sooner once the server answers
     vanacore::packetwatch::install(g_boot.settings_ini); // [client] packets.watch: the server's packets logged as they come
-    vanacore::packets::configure(g_boot.settings_ini); // [client] packets.keepactions: an action an addon blocked still plays
+    vanacore::packets::configure(g_boot.settings_ini, g_boot.install_dir); // [client] packets.keepactions: an action an addon blocked still plays
     vanacore::soulspire::install(g_boot.install_dir, g_boot.settings_ini); // [soulspire] enabled: VanaCore-native Soulspire engine
     vanacore::mcp::install(g_boot.install_dir, g_boot.settings_ini); // [mcp] enabled: the MCP server
     vanacore::discord::install(g_boot.settings_ini); // [discord] enabled: the character and zone on Discord
@@ -289,5 +302,6 @@ extern "C" int WINAPI VanaCoreRunGame()
         vanacore::log::write(L"VanaCoreRunGame: VanaCore.exe didn't log in for this process");
         return vanacore::kExitGameStartFailed;
     }
-    return vanacore::loader::run_game(g_boot);
+    // (not back to VanaCore.exe's own exit: every DLL's unloading, where a process can be left behind for good)
+    vanacore::shutdown::finish(vanacore::loader::run_game(g_boot));
 }

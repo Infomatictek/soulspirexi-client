@@ -26,6 +26,7 @@
 #include "mapwin.hpp"
 #include "log.hpp"
 #include "soulspire/soulspire.hpp"
+#include "ownspace.hpp"
 
 // ImGui's failed checks (imconfig.h): logged once each, then ImGui carries on as Ashita's does.
 void vanacore_imgui_assert(const char* expression, const char* file, int line)
@@ -56,10 +57,12 @@ ImGuiContext* g_context = nullptr;
 bool g_visible = true;
 bool g_in_frame = false;
 
-// Drawn and taking the mouse and keyboard: visible (IGuiManager's), and the game's interface not hidden ([ui] hide.key)
+// Drawn and taking the mouse and keyboard: visible (IGuiManager's), and the game's interface not hidden by the player
+// ([ui] hide.key, the game's own key). Hidden by an addon (Balloon's cinematic mode) its ImGui windows stay up, as Ashita
+// has them: Balloon's balloon is one, and went at once in every cutscene and most NPC talks (reported 2026-12-08)
 bool shown()
 {
-    return g_visible && !hideui::hidden();
+    return g_visible && !hideui::hidden_by_player();
 }
 
 void* g_device = nullptr;
@@ -119,10 +122,16 @@ void set_ime_data(ImGuiContext* context, ImGuiViewport* viewport, ImGuiPlatformI
     RECT client{};
     const HWND window = static_cast<HWND>(viewport->PlatformHandleRaw);
     const ImVec2 size = context->IO.DisplaySize;
+    // the text box as it's drawn (an own addon's window, or a scaled one)
+    if (context->ActiveIdWindow != nullptr) {
+        ImVec2 end(data->InputPos.x, data->InputPos.y + data->InputLineHeight);
+        layout::visual_rect(context->ActiveIdWindow, scaled.InputPos.x, scaled.InputPos.y, end.x, end.y);
+        scaled.InputLineHeight = end.y - scaled.InputPos.y;
+    }
     if (window != nullptr && size.x > 0 && size.y > 0 && GetClientRect(window, &client)) {
         const float sx = static_cast<float>(client.right) / size.x, sy = static_cast<float>(client.bottom) / size.y;
-        scaled.InputPos = ImVec2(data->InputPos.x * sx, data->InputPos.y * sy);
-        scaled.InputLineHeight = data->InputLineHeight * sy;
+        scaled.InputPos = ImVec2(scaled.InputPos.x * sx, scaled.InputPos.y * sy);
+        scaled.InputLineHeight *= sy;
     }
     g_default_ime(context, viewport, &scaled);
 }
@@ -695,6 +704,24 @@ void raise_own_windows()
         ImGui::BringWindowToDisplayFront(window);
 }
 
+// An open modal popup (the addon package prompt, a preset's dialog) last of all, with what's begun inside it, over every
+// other window: ImGui gives nothing else the mouse while it's up. raise_own_windows put VanaCore's windows and the picked
+// addon's over it, and where one of them covered it no click landed on either (reported 2026-12-13: VanaCam over the
+// update prompt).
+void raise_modal()
+{
+    ImGuiWindow* modal = ImGui::GetTopMostPopupModal();
+    if (modal == nullptr || !modal->Active)
+        return;
+    std::vector<ImGuiWindow*> front; // in the order they were
+    for (ImGuiWindow* window : GImGui->Windows)
+        if (window->Active && (window->Flags & (ImGuiWindowFlags_ChildWindow | ImGuiWindowFlags_Tooltip)) == 0 &&
+            ImGui::IsWindowWithinBeginStackOf(window, modal))
+            front.push_back(window);
+    for (ImGuiWindow* window : front)
+        ImGui::BringWindowToDisplayFront(window);
+}
+
 } // namespace
 
 void install(const wchar_t* install_dir, const wchar_t* settings_ini)
@@ -743,6 +770,8 @@ void begin_frame(void* device, HWND window, unsigned width, unsigned height, uns
     g_game_per_ui_x = game_per_ui_x;
     g_game_per_ui_y = game_per_ui_y;
     layout::set_own_scale(std::sqrt(game_per_ui_x * game_per_ui_y));
+    ownspace::begin_frame(static_cast<float>(width), static_cast<float>(height), static_cast<float>(game_width),
+                          static_cast<float>(game_height)); // VanaCore's addons: in the interface's pixels
     width = game_width;
     height = game_height;
     ImGuiIO& io = ImGui::GetIO();
@@ -794,6 +823,7 @@ void begin_frame(void* device, HWND window, unsigned width, unsigned height, uns
     }
     ImGui::NewFrame();
     layout::after_new_frame();
+    ownspace::after_new_frame();
     addonbox::after_new_frame(on_screen.x, on_screen.y); // over an addon's box (Addon View), its window doesn't have the mouse
     if (g_gamepad_frames > 0)
         --g_gamepad_frames;
@@ -808,6 +838,7 @@ void end_frame()
     layout::end_frame(); // addons' and plugins' windows drawn at their scale, and the Layout tab's outline
     addonbox::end_frame(); // the HUD Manager's Addon View: a box over each, in its window's draw list
     raise_own_windows();
+    raise_modal();
     ImGui::Render(); // (anything left open is closed first: recovery_log)
     g_in_frame = false;
     publish();

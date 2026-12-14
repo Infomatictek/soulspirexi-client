@@ -5,6 +5,7 @@
 #include <vanacore/log_file.hpp>
 
 #include <algorithm>
+#include <atomic>
 #include <cctype>
 #include <cmath>
 #include <cstdio>
@@ -15,6 +16,7 @@
 #include <string>
 
 #include "../../chat.hpp"
+#include "../../console.hpp"
 #include "../../crash.hpp"
 #include "../../d3d8.hpp"
 #include "../../addons.hpp"
@@ -23,8 +25,10 @@
 #include "../../plugin_memory.hpp"
 #include "../../pluginapi.hpp"
 #include "../../stats.hpp"
+#include "../../window.hpp"
 #include "../plugin_move.hpp"
 #include "backend.hpp"
+#include "xiuiplus.hpp"
 
 namespace vanacore::ashita {
 namespace {
@@ -51,6 +55,7 @@ struct Plugin {
     int32_t priority = 0;
     bool crashed = false;   // faulted: never called again, and its DLL stays loaded
     bool unloading = false; // asked to unload while plugins were being called
+    uint8_t draws = 0x0F;   // which of its four draw methods do anything (draw_methods), a bit each: the others aren't called
 };
 
 std::vector<std::unique_ptr<Plugin>> g_plugins; // call order: priority, then load order
@@ -60,11 +65,13 @@ std::string g_install;
 std::wstring g_ini;
 void* g_device = nullptr;
 DWORD g_thread = 0;          // the game's thread (the first to call in)
-std::string g_calling;       // the plugin being called on the game thread
+std::string_view g_calling;  // the plugin being called on the game thread (its display name, which outlives the call)
 std::string g_calling_addon; // ... or else the Ashita addon ("addon <name>"): what they make is theirs
 int g_depth = 0;             // calls into plugins in progress
 bool g_closing = false;      // the game is closing (shutdown): plugins' DLLs stay loaded (one may have hooked the window)
 bool g_built = false;
+bool g_block_keyboard = false; // IKeyboard::SetBlockInput (keyboard_blocked)
+bool g_block_mouse = false;    // IMouse::SetBlockInput
 
 std::mutex g_unimplemented_lock;
 std::set<std::string> g_unimplemented;
@@ -90,6 +97,70 @@ bool uses(const Plugin& plugin, PluginFlags flag)
     return (plugin.flags & static_cast<uint32_t>(flag)) != 0;
 }
 
+// A plugin's draw methods are IPluginBase's 22nd to 25th (abi.hpp: Direct3DDrawPrimitive, Direct3DDrawIndexedPrimitive,
+// Direct3DDrawPrimitiveUP, Direct3DDrawIndexedPrimitiveUP), and the bytes of arguments each takes off the stack.
+constexpr int kDrawSlot = 21;
+constexpr uint8_t kDrawArgs[4] = {12, 20, 16, 32};
+
+// How many plugins have a draw method that does anything (count_draw_askers): none, and the game's draws aren't handed
+// to plugins at all (wants_draws). It may count one that has since crashed or is unloading: ask_draw leaves those out.
+std::atomic<int> g_draw_askers{0};
+
+bool read_bytes(const void* at, void* out, size_t size) noexcept
+{
+    __try {
+        memcpy(out, at, size);
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+
+// Whether the method at `code` only answers false and returns (taking `args` bytes off the stack): what the SDK's
+// IPlugin gives a plugin for a draw method it doesn't write itself. As the compilers write it: al or eax cleared, then
+// ret, with or without a frame, behind a linker's jumps or not. Anything else is a method that does something.
+bool answers_false(const void* code, uint8_t args) noexcept
+{
+    uint8_t c[16] = {};
+    for (int hop = 0;; ++hop) {
+        if (code == nullptr || !read_bytes(code, c, sizeof c))
+            return false;
+        if (c[0] != 0xE9 || hop == 4)
+            break;
+        int32_t rel = 0;
+        memcpy(&rel, c + 1, sizeof rel);
+        code = static_cast<const uint8_t*>(code) + 5 + rel;
+    }
+    size_t i = 0;
+    const bool framed = c[0] == 0x55 && c[1] == 0x8B && c[2] == 0xEC; // push ebp; mov ebp, esp
+    if (framed)
+        i = 3;
+    const bool cleared = (c[i] == 0x32 && c[i + 1] == 0xC0) || (c[i] == 0x33 && c[i + 1] == 0xC0) || (c[i] == 0xB0 && c[i + 1] == 0x00);
+    if (!cleared)
+        return false;
+    i += 2;
+    if (framed && c[i++] != 0x5D) // pop ebp
+        return false;
+    return c[i] == 0xC2 && c[i + 1] == args && c[i + 2] == 0x00; // ret args
+}
+
+// Which of a plugin's four draw methods do anything, a bit each. A plugin with UseDirect3D is called for every draw the
+// game makes, as Ashita calls it, and nearly all of them are there for Present or the scene's start and end alone: in a
+// crowd that was some 3,500 calls a frame into each, every one into a method that answers false (Lower Jeuno, 2026-12-11).
+uint8_t draw_methods(const PluginObject& object) noexcept
+{
+    const void* const* table = nullptr;
+    const void* methods[4] = {};
+    if (!read_bytes(&object, &table, sizeof table) || table == nullptr ||
+        !read_bytes(table + kDrawSlot, methods, sizeof methods))
+        return 0x0F;
+    uint8_t out = 0;
+    for (int i = 0; i < 4; ++i)
+        if (!answers_false(methods[i], kDrawArgs[i]))
+            out |= static_cast<uint8_t>(1u << i);
+    return out;
+}
+
 // a fault in a plugin's code (plugin_fault.hpp)
 using plugin_fault::describe;
 using plugin_fault::Fault;
@@ -106,7 +177,7 @@ bool call_plugin(Plugin& plugin, const char* what, Call call)
 {
     if (plugin.crashed)
         return false;
-    const std::string outer = g_calling;
+    const std::string_view outer = g_calling;
     g_calling = plugin.display;
     ++g_depth;
     Fault fault;
@@ -121,15 +192,18 @@ bool call_plugin(Plugin& plugin, const char* what, Call call)
         // Thrown and not caught: its frames were unwound, as a catch in Ashita would; it carries on.
         const std::string reason = fault.message[0] != '\0' ? fault.message : "a C++ exception";
         log::write(L"Ashita plugins: %hs failed in %hs: %hs (it carries on)", plugin.display.c_str(), what, reason.c_str());
+        const console::As as(plugin.display, console::Origin::AshitaPlugin);
         say_error("(Ashita Plugin) " + plugin.display + " failed in " + what + ": " + reason);
         return false;
     }
     if (!ok) {
         plugin.crashed = true;
         pluginapi::release(plugin.display); // what it asked of VanaCore's plugin API undone, as an addon's that crashes
+        g_block_keyboard = g_block_mouse = false; // (it can't let them go now)
         const std::string details = describe(fault);
         log::write(L"Ashita plugins: %hs crashed in %hs: %hs; it's disabled (its DLL stays loaded)", plugin.display.c_str(),
                    what, details.c_str());
+        const console::As as(plugin.display, console::Origin::AshitaPlugin, static_cast<int>(console::Kind::Crash));
         say_error("(Ashita Plugin) " + plugin.display + " crashed (" + details + "): disabled until the game restarts");
     }
     return ok;
@@ -155,12 +229,20 @@ std::vector<Plugin*> snapshot()
     return out;
 }
 
+void count_draw_askers()
+{
+    int count = 0;
+    for (const auto& plugin : g_plugins)
+        if (uses(*plugin, PluginFlags::UseDirect3D) && plugin->draws != 0)
+            ++count;
+    g_draw_askers.store(count, std::memory_order_relaxed);
+}
+
 void remove(Plugin& plugin)
 {
     std::erase_if(g_input, [&](const InputCallback& callback) { return callback.owner == plugin.display; });
     if (!plugin.crashed) {
         call_plugin(plugin, "Release", [&] { plugin.object->Release(); });
-        release_objects(plugin.display);
         call_plugin(plugin, "its destructor", [&] {
             if (plugin.destroy != nullptr)
                 plugin.destroy(plugin.object);
@@ -168,6 +250,8 @@ void remove(Plugin& plugin)
                 delete plugin.object;
         });
     }
+    // its fonts and primitives, after its destructor (which may still use or delete them, as in Ashita) and before its DLL goes
+    release_objects(plugin.display);
     if (!plugin.crashed && !g_closing) {
         Fault fault;
         auto free = [&] { FreeLibrary(plugin.module); };
@@ -178,7 +262,6 @@ void remove(Plugin& plugin)
     } else if (!plugin.crashed) {
         // the game is closing: its DLL stays loaded
     } else {
-        release_objects(plugin.display);
         log::write(L"Ashita plugins: %hs crashed earlier: its DLL stays loaded", plugin.display.c_str());
     }
     pluginapi::release(plugin.display); // (after its Release and destructor, which may still ask)
@@ -188,6 +271,7 @@ void remove(Plugin& plugin)
             break;
         }
     }
+    count_draw_askers();
 }
 
 // Unloads plugins that asked to go while plugins were being called.
@@ -201,6 +285,15 @@ void process_unloads()
         else
             ++i;
     }
+}
+
+// A plugin with UseDirect3D given the game's device. False when it said no (the SDK: it's then not to be loaded) or crashed.
+bool initialize_device(Plugin& plugin)
+{
+    bool ready = false;
+    call_plugin(plugin, "Direct3DInitialize",
+                [&] { ready = plugin.object->Direct3DInitialize(static_cast<sdk::IDirect3DDevice8*>(g_device)); });
+    return ready && !plugin.crashed;
 }
 
 void build()
@@ -276,7 +369,7 @@ std::string_view calling()
 {
     if (g_thread != 0 && GetCurrentThreadId() != g_thread)
         return {};
-    return g_calling.empty() ? std::string_view(g_calling_addon) : std::string_view(g_calling);
+    return g_calling.empty() ? std::string_view(g_calling_addon) : g_calling;
 }
 
 void* addon_object(const std::string& name, bool v430)
@@ -346,6 +439,10 @@ bool load(const std::string& display, const std::string& path, const std::string
     const HMODULE module = LoadLibraryExA(path.c_str(), nullptr, LOAD_WITH_ALTERED_SEARCH_PATH);
     const DWORD code = GetLastError();
     plugin_memory::loaded(module, display);
+    if (module != nullptr) {
+        window::plugin_pixels(module); // the game window's client area is the game's picture's size to it
+        plugin_move::plugin_module(module, display); // (and the mouse where it drew what's under it)
+    }
     // its DLL let go of, uncounted
     const auto free_module = [&] {
         FreeLibrary(module);
@@ -400,12 +497,14 @@ bool load(const std::string& display, const std::string& path, const std::string
         p.flags = p.object->GetFlags();
         p.priority = p.object->GetPriority();
     });
+    p.draws = draw_methods(*p.object);
 
     // In call order: lower priorities first, the same priority in load order.
     auto at = g_plugins.begin();
     while (at != g_plugins.end() && (*at)->priority <= p.priority)
         ++at;
     g_plugins.insert(at, std::move(plugin));
+    count_draw_askers();
 
     bool started = false;
     call_plugin(p, "Initialize", [&] {
@@ -413,16 +512,14 @@ bool load(const std::string& display, const std::string& path, const std::string
                                        reinterpret_cast<sdk::v430::ILogManager*>(p.links->log),
                                        static_cast<uint32_t>(reinterpret_cast<uintptr_t>(module)));
     });
-    if (!started || p.crashed) {
-        error = p.crashed ? "it crashed starting" : "its Initialize failed";
+    const bool initialized = started && !p.crashed;
+    if (!initialized || (g_device != nullptr && uses(p, PluginFlags::UseDirect3D) && !initialize_device(p))) {
+        error = p.crashed ? "it crashed starting" : initialized ? "its Direct3DInitialize failed" : "its Initialize failed";
         if (!p.crashed)
             p.unloading = true;
         process_unloads();
         return false;
     }
-    if (g_device != nullptr && uses(p, PluginFlags::UseDirect3D))
-        call_plugin(p, "Direct3DInitialize",
-                    [&] { p.object->Direct3DInitialize(static_cast<sdk::IDirect3DDevice8*>(g_device)); });
     log::write(L"Ashita plugins: loaded %hs (%hs %.2f by %hs, interface %.2f, flags 0x%X, priority %d) from %hs",
                p.display.c_str(), p.name.c_str(), p.version, p.author.c_str(), p.interface_version, p.flags, p.priority,
                p.path.c_str());
@@ -503,10 +600,13 @@ void on_device(void* device)
     if (g_thread == 0)
         g_thread = GetCurrentThreadId();
     g_device = device;
-    for (Plugin* plugin : snapshot())
-        if (uses(*plugin, PluginFlags::UseDirect3D))
-            call_plugin(*plugin, "Direct3DInitialize",
-                        [&] { plugin->object->Direct3DInitialize(static_cast<sdk::IDirect3DDevice8*>(device)); });
+    for (Plugin* plugin : snapshot()) {
+        if (!uses(*plugin, PluginFlags::UseDirect3D) || initialize_device(*plugin) || plugin->crashed)
+            continue;
+        plugin->unloading = true;
+        log::write(L"Ashita plugins: %hs unloaded: its Direct3DInitialize failed", plugin->display.c_str());
+        say_error("(Ashita Plugin) Couldn't load " + plugin->display + ": its Direct3DInitialize failed");
+    }
     process_unloads();
 }
 
@@ -514,6 +614,7 @@ void on_present(const RECT* source, const RECT* dest, HWND window, const RGNDATA
 {
     if (g_built)
         gui_frame();
+    const xiuiplus::HoldMask holds; // XIUI+ asks whether a game menu is open here: the hold windows aren't one
     for (Plugin* plugin : snapshot())
         if (uses(*plugin, PluginFlags::UseDirect3D)) {
             plugin_move::drawing_as(plugin->display); // (what it draws moved as Addons > Layout has it)
@@ -558,6 +659,64 @@ void on_scene(void* device, bool begin)
     process_unloads();
 }
 
+bool wants_draws()
+{
+    return g_draw_askers.load(std::memory_order_relaxed) > 0 && g_thread != 0 && GetCurrentThreadId() == g_thread;
+}
+
+namespace {
+
+// Each plugin with UseDirect3D in call order, as Ashita.dll's device does it (PluginManager::Direct3D_DrawPrimitive): the
+// first to answer true has the draw skipped, and the ones after it aren't asked. By index: a plugin loaded in a call goes
+// on the end, and one unloaded stays in the list until process_unloads. Not one whose method (0 to 3, kDrawSlot's order)
+// only answers false (Plugin.draws): that's the answer it would give.
+template <typename Ask>
+bool ask_draw(const char* what, int method, Ask ask)
+{
+    bool blocked = false;
+    for (size_t i = 0; i < g_plugins.size() && !blocked; ++i) {
+        Plugin& plugin = *g_plugins[i];
+        if (plugin.crashed || plugin.unloading || !uses(plugin, PluginFlags::UseDirect3D) || (plugin.draws >> method & 1) == 0)
+            continue;
+        call_plugin(plugin, what, [&] { blocked = ask(*plugin.object); });
+    }
+    process_unloads();
+    return blocked;
+}
+
+} // namespace
+
+bool on_draw_primitive(uint32_t type, uint32_t start_vertex, uint32_t count)
+{
+    return ask_draw("Direct3DDrawPrimitive", 0, [&](PluginObject& plugin) {
+        return plugin.Direct3DDrawPrimitive(static_cast<sdk::D3DPRIMITIVETYPE>(type), start_vertex, count);
+    });
+}
+
+bool on_draw_indexed_primitive(uint32_t type, uint32_t min_index, uint32_t num_vertices, uint32_t start_index, uint32_t count)
+{
+    return ask_draw("Direct3DDrawIndexedPrimitive", 1, [&](PluginObject& plugin) {
+        return plugin.Direct3DDrawIndexedPrimitive(static_cast<sdk::D3DPRIMITIVETYPE>(type), min_index, num_vertices,
+                                                   start_index, count);
+    });
+}
+
+bool on_draw_primitive_up(uint32_t type, uint32_t count, const void* vertices, uint32_t stride)
+{
+    return ask_draw("Direct3DDrawPrimitiveUP", 2, [&](PluginObject& plugin) {
+        return plugin.Direct3DDrawPrimitiveUP(static_cast<sdk::D3DPRIMITIVETYPE>(type), count, vertices, stride);
+    });
+}
+
+bool on_draw_indexed_primitive_up(uint32_t type, uint32_t min_index, uint32_t num_vertices, uint32_t count, const void* indices,
+                                  uint32_t index_format, const void* vertices, uint32_t stride)
+{
+    return ask_draw("Direct3DDrawIndexedPrimitiveUP", 3, [&](PluginObject& plugin) {
+        return plugin.Direct3DDrawIndexedPrimitiveUP(static_cast<sdk::D3DPRIMITIVETYPE>(type), min_index, num_vertices, count,
+                                                     indices, static_cast<sdk::D3DFORMAT>(index_format), vertices, stride);
+    });
+}
+
 void draw(void* device)
 {
     draw_objects(device);
@@ -591,6 +750,24 @@ void each_input(InputDevice device, const char* what, Call call)
     process_unloads();
 }
 
+// The keyboard blocked: a buffered read's presses go before the callbacks see them, as Ashita empties the read; its
+// releases stay (a key held as the block began is let go in the game)
+void drop_presses(DWORD object_size, void* data, DWORD* count)
+{
+    if (data == nullptr || count == nullptr || object_size < 2 * sizeof(DWORD))
+        return;
+    auto* bytes = static_cast<BYTE*>(data);
+    DWORD kept = 0;
+    for (DWORD i = 0; i < *count; ++i) {
+        if ((reinterpret_cast<const DWORD*>(bytes + i * object_size)[1] & 0x80) != 0) // DIDEVICEOBJECTDATA: dwOfs, dwData
+            continue;
+        if (kept != i)
+            std::memmove(bytes + kept * object_size, bytes + i * object_size, object_size);
+        ++kept;
+    }
+    *count = kept;
+}
+
 bool has_input(InputDevice device)
 {
     return std::any_of(g_input.begin(), g_input.end(), [&](const InputCallback& callback) { return callback.device == device; });
@@ -600,6 +777,8 @@ bool has_input(InputDevice device)
 
 void on_keyboard_state(void* device, DWORD size, void* data)
 {
+    if (g_block_keyboard && data != nullptr)
+        std::memset(data, 0, size); // (Ashita empties the read before the callbacks)
     if (!has_input(InputDevice::Keyboard))
         return;
     each_input(InputDevice::Keyboard, "its keyboard callback (GetDeviceState)", [&](const InputCallback& callback) {
@@ -610,12 +789,37 @@ void on_keyboard_state(void* device, DWORD size, void* data)
 
 void on_keyboard_data(void* device, DWORD object_size, void* data, DWORD* count, DWORD capacity, DWORD flags)
 {
+    if (g_block_keyboard)
+        drop_presses(object_size, data, count);
     if (!has_input(InputDevice::Keyboard))
         return;
+    // Ashita's order (its GetDeviceData wrapper, 4.2 and 4.3 alike): the read's dwFlags, then *pdwInOut as the game
+    // passed it, its room (XIUI+ reads the 5th for DIGDD_PEEK; Thirdparty takes the 5th for its room, so in Ashita it adds
+    // no events to a read, only holds keys down in the state reads)
     each_input(InputDevice::Keyboard, "its keyboard callback (GetDeviceData)", [&](const InputCallback& callback) {
         if (callback.device_data != nullptr)
-            callback.device_data(device, object_size, data, count, capacity, flags);
+            callback.device_data(device, object_size, data, count, flags, capacity);
     });
+}
+
+bool keyboard_blocked()
+{
+    return g_block_keyboard;
+}
+
+void block_keyboard(bool block)
+{
+    g_block_keyboard = block;
+}
+
+bool mouse_blocked()
+{
+    return g_block_mouse;
+}
+
+void block_mouse(bool block)
+{
+    g_block_mouse = block;
 }
 
 bool on_key(WPARAM key, LPARAM flags)
@@ -633,10 +837,9 @@ bool on_key(WPARAM key, LPARAM flags)
 bool on_mouse(int type, int x, int y, WPARAM wparam)
 {
     bool blocked = false;
-    // A left press (or double click) reaches the callbacks only with Shift held: plugins' windows
-    // (Minimap) move with Shift + left drag, and a plain click stays the game's. Releases always come.
-    const bool left_press = type == WM_LBUTTONDOWN - WM_MOUSEFIRST || type == WM_LBUTTONDBLCLK - WM_MOUSEFIRST;
-    if (has_input(InputDevice::Mouse) && !(left_press && (GetKeyState(VK_SHIFT) & 0x8000) == 0)) {
+    // Every message reaches the callbacks, a plain left press too, as in Ashita: a plugin with windows
+    // of its own (XIUI+) hit-tests there and returns TRUE for what it takes; the rest stays the game's.
+    if (has_input(InputDevice::Mouse)) {
         const UINT message = WM_MOUSEFIRST + static_cast<UINT>(type);
         each_input(InputDevice::Mouse, "its mouse callback", [&](const InputCallback& callback) {
             int px = x, py = y;
@@ -664,14 +867,13 @@ void on_controller_state(void* device, DWORD size, void* data)
     });
 }
 
-void on_controller_data(void* device, DWORD object_size, void* data, DWORD* count)
+void on_controller_data(void* device, DWORD object_size, void* data, DWORD* count, DWORD capacity, DWORD flags)
 {
     if (!has_input(InputDevice::Controller) || count == nullptr)
         return;
-    const DWORD capacity = *count;
     each_input(InputDevice::Controller, "its controller callback (GetDeviceData)", [&](const InputCallback& callback) {
         if (callback.device_data != nullptr)
-            callback.device_data(device, object_size, data, count, capacity, 0);
+            callback.device_data(device, object_size, data, count, flags, capacity); // (as the keyboard's)
     });
 }
 

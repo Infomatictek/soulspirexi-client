@@ -18,6 +18,7 @@
 #include <utility>
 #include <vector>
 
+#include "addons.hpp"
 #include "client.hpp"
 #include "imports.hpp"
 #include "log.hpp"
@@ -228,7 +229,7 @@ bool find(const wchar_t* path, std::wstring& out, Use use, bool hooked = false)
     if (use == Use::Search && std::wcspbrk(path, L"*?<>\"") != nullptr)
         return false;
     // Absolute, '\' only, runs of them as one, . and .. resolved: the game asks for FFXI//ROM/1/2.DAT.
-    wchar_t full[MAX_PATH * 2];
+    wchar_t full[MAX_PATH * 2]{};
     const DWORD length = GetFullPathNameW(path, static_cast<DWORD>(std::size(full)), full, nullptr);
     if (length <= ffxi->size() || length >= std::size(full))
         return false;
@@ -711,6 +712,9 @@ void install(const wchar_t* ini, const wchar_t* base_dir)
             log::write(L"Pivot: off ([pivot] enabled=0): [pivot.order]'s overlays aren't used");
         return;
     }
+    // Windower's XIPivot hooks the same file functions for overlays of its own: two lists of which file wins
+    addons::notice("xipivot", "VanaCore has file overlays built in (/vana > Mods > Overlays), and they're on. Both change "
+                              "which files the game opens, so use one or the other. You can unload XIPivot.");
     g_log_all.store(GetPrivateProfileIntW(L"pivot", L"log", 0, ini) != 0, std::memory_order_relaxed);
 
     wchar_t value[MAX_PATH] = {};

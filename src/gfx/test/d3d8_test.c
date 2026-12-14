@@ -75,6 +75,7 @@ static int g_fails;
 enum
 {
     D_Release = 2,
+    D_Reset = 14,
     D_Present = 15,
     D_GetBackBuffer = 16,
     D_CreateTexture = 20,
@@ -84,10 +85,16 @@ enum
     D_CopyRects = 28,
     D_SetRenderTarget = 31,
     D_GetRenderTarget = 32,
+    D_GetDepthStencilSurface = 33,
     D_BeginScene = 34,
     D_EndScene = 35,
     D_Clear = 36,
     D_SetTransform = 37,
+    D_SetLight = 44,
+    D_GetLight = 45,
+    D_LightEnable = 46,
+    D_SetClipPlane = 48,
+    D_GetClipPlane = 49,
     D_SetRenderState = 50,
     D_GetRenderState = 51,
     D_BeginStateBlock = 52,
@@ -121,6 +128,7 @@ enum
     T_LockRect = 16,
     T_UnlockRect = 17,
     S_Release = 2,
+    S_GetContainer = 7,
     S_LockRect = 9,
     S_UnlockRect = 10,
     B_Lock = 11,
@@ -813,6 +821,158 @@ static void test_state(void)
     call(g_dev, D_SetRenderState, 2, 47, 0);
 }
 
+/* A surface is asked for its container as an interface: a texture's level is the texture's, the back buffer the device's alone */
+static void test_container(void)
+{
+    static const uint32_t TEXTURE[4] = { 0xE4CDD575u, 0x4F012866u, 0xEC7E2EB1u, 0x5893ECE1u };
+    static const uint32_t CUBE[4] = { 0x3EE5B968u, 0x4C342ACAu, 0x0C7EB58Bu, 0x50B7193Du };
+    static const uint32_t DEVICE[4] = { 0x7385E5DFu, 0x41D58FE8u, 0xB4D7B686u, 0xCFB64785u };
+    uint32_t tid = galloc(16), cid = galloc(16), did = galloc(16);
+    memcpy(GUEST_PTR(tid), TEXTURE, 16), memcpy(GUEST_PTR(cid), CUBE, 16), memcpy(GUEST_PTR(did), DEVICE, 16);
+    call(g_dev, D_CreateTexture, 7, 8, 8, 1, 0, 21, 1, g_out);
+    uint32_t tex = rd32(g_out);
+    call(tex, T_GetSurfaceLevel, 2, 0, g_out);
+    uint32_t level = rd32(g_out);
+    uint32_t hr = call(level, S_GetContainer, 2, tid, g_out);
+    CHECK(hr == 0 && rd32(g_out) == tex, "GetContainer: a texture's level gave %08x, %08x not %08x", hr, rd32(g_out), tex);
+    if (hr == 0)
+        call(rd32(g_out), D_Release, 0);
+    hr = call(level, S_GetContainer, 2, cid, g_out);
+    CHECK(hr == 0x80004002u && !rd32(g_out), "GetContainer: a texture's level as a cube's: %08x, %08x", hr, rd32(g_out));
+    hr = call(g_bb, S_GetContainer, 2, tid, g_out);
+    CHECK(hr == 0x80004002u && !rd32(g_out), "GetContainer: the back buffer as a texture's: %08x, %08x", hr, rd32(g_out));
+    hr = call(g_bb, S_GetContainer, 2, did, g_out);
+    CHECK(hr == 0 && rd32(g_out) == g_dev, "GetContainer: the back buffer's device: %08x, %08x", hr, rd32(g_out));
+    if (hr == 0)
+        call(g_dev, D_Release, 0);
+    call(level, S_Release, 0);
+    call(tex, D_Release, 0);
+}
+
+/* A whole-screen quad in world space, twice as wide as it's seen (the projection halves x), in white */
+static void clip_quad(uint32_t v)
+{
+    clear(0xFF000000u);
+    call(g_dev, D_BeginScene, 0);
+    call(g_dev, D_DrawPrimitiveUP, 4, 5, 2, v, 16);
+    call(g_dev, D_EndScene, 0);
+}
+
+/* All eight planes the caps promise, kept and drawn by: in world space for a fixed-function draw, in clip space for a vertex
+ * shader's, only those CLIPPLANEENABLE has on */
+static void test_clip_planes(void)
+{
+    uint32_t m = galloc(64), p = galloc(16), v = galloc(4 * 16);
+    float id[16] = { 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1 };
+    memcpy(GUEST_PTR(m), id, 64);
+    call(g_dev, D_SetTransform, 2, 256, m);
+    call(g_dev, D_SetTransform, 2, 2, m);
+    id[0] = 0.5f;
+    memcpy(GUEST_PTR(m), id, 64);
+    call(g_dev, D_SetTransform, 2, 3, m);
+    float q[4][4] = { { -2, 1, 0.5f }, { 2, 1, 0.5f }, { -2, -1, 0.5f }, { 2, -1, 0.5f } };
+    const uint32_t white = 0xFFFFFFFFu;
+    for (int i = 0; i < 4; ++i)
+        memcpy(&q[i][3], &white, 4);
+    memcpy(GUEST_PTR(v), q, sizeof q);
+    call(g_dev, D_SetRenderState, 2, 137, 0);
+    call(g_dev, D_SetRenderState, 2, 22, 1);
+    call(g_dev, D_SetTexture, 2, 0, 0);
+    call(g_dev, D_SetTextureStageState, 3, 0, 1, 2);
+    call(g_dev, D_SetTextureStageState, 3, 0, 2, 0);
+    call(g_dev, D_SetVertexShader, 1, 0x42);
+    const float up[4] = { 0, 1, 0, 0 }, right[4] = { 1, 0, 0, -1 };
+    memcpy(GUEST_PTR(p), up, 16);
+    uint32_t hr = call(g_dev, D_SetClipPlane, 2, 0, p);
+    memcpy(GUEST_PTR(p), right, 16);
+    hr |= call(g_dev, D_SetClipPlane, 2, 7, p);
+    memset(GUEST_PTR(p), 0, 16);
+    hr |= call(g_dev, D_GetClipPlane, 2, 7, p);
+    CHECK(hr == 0 && !memcmp(GUEST_PTR(p), right, 16), "clip planes: plane 7 wasn't kept (%08x)", hr);
+
+    clip_quad(v);
+    CHECK(pixel(4, 28) == 0xFFFFFF, "clip planes: cut by planes that aren't on: %06x", pixel(4, 28));
+    call(g_dev, D_SetRenderState, 2, 152, 1u << 7);
+    clip_quad(v);
+    CHECK(pixel(20, 4) == 0 && pixel(28, 4) == 0xFFFFFF && pixel(28, 28) == 0xFFFFFF, "clip planes: plane 7, x from 1 in the world: %06x %06x %06x",
+        pixel(20, 4), pixel(28, 4), pixel(28, 28));
+    call(g_dev, D_SetRenderState, 2, 152, 1u << 7 | 1u);
+    clip_quad(v);
+    CHECK(pixel(20, 4) == 0 && pixel(28, 4) == 0xFFFFFF && pixel(28, 28) == 0, "clip planes: planes 0 and 7: %06x %06x %06x", pixel(20, 4),
+        pixel(28, 4), pixel(28, 28));
+
+    uint32_t decl[] = { 0x20000000u, 0x40000000u | (2u << 16), 0x40000000u | (4u << 16) | 5, 0xFFFFFFFFu };
+    uint32_t code[] = { 0xFFFE0101u, 0x00000001u, 0xC00F0000u, 0x90E40000u, 0x00000001u, 0xD00F0000u, 0x90E40005u, 0x0000FFFFu };
+    uint32_t gd = galloc(sizeof decl), gc = galloc(sizeof code);
+    memcpy(GUEST_PTR(gd), decl, sizeof decl), memcpy(GUEST_PTR(gc), code, sizeof code);
+    hr = call(g_dev, D_CreateVertexShader, 4, gd, gc, g_out, 0);
+    const uint32_t h = rd32(g_out);
+    CHECK(hr == 0, "clip planes: CreateVertexShader %08x", hr);
+    if (hr == 0)
+    {
+        const float half[4] = { 1, 0, 0, -0.5f };
+        memcpy(GUEST_PTR(p), half, 16);
+        call(g_dev, D_SetClipPlane, 2, 7, p);
+        call(g_dev, D_SetVertexShader, 1, h);
+        call(g_dev, D_SetRenderState, 2, 152, 1u << 7);
+        clip_quad(v);
+        CHECK(pixel(20, 4) == 0 && pixel(28, 4) == 0xFFFFFF, "clip planes: a vertex shader's, in clip space: %06x %06x", pixel(20, 4), pixel(28, 4));
+        call(g_dev, D_SetVertexShader, 1, 0x42);
+        call(g_dev, D_DeleteVertexShader, 1, h);
+    }
+    call(g_dev, D_SetRenderState, 2, 152, 0);
+    id[0] = 1.0f;
+    memcpy(GUEST_PTR(m), id, 64);
+    call(g_dev, D_SetTransform, 2, 3, m);
+}
+
+/* A light turned on in a recorded state block: the light itself, set before, is left as it is */
+static void test_recorded_light(void)
+{
+    uint32_t l = galloc(104);
+    wr32(l, 1 /* D3DLIGHT_POINT */);
+    wr32(l + 4, fbits(0.25f));
+    wr32(l + 76, fbits(50.0f));
+    call(g_dev, D_SetLight, 2, 5, l);
+    call(g_dev, D_BeginStateBlock, 0);
+    call(g_dev, D_LightEnable, 2, 5, 1);
+    call(g_dev, D_EndStateBlock, 1, g_out);
+    uint32_t block = rd32(g_out);
+    call(g_dev, D_ApplyStateBlock, 1, block);
+    memset(GUEST_PTR(l), 0, 104);
+    call(g_dev, D_GetLight, 2, 5, l);
+    CHECK(rd32(l) == 1 && rd32(l + 4) == fbits(0.25f), "a recorded LightEnable: the light became type %u, red %08x", rd32(l), rd32(l + 4));
+    call(g_dev, D_LightEnable, 2, 5, 0);
+    call(g_dev, D_DeleteStateBlock, 1, block);
+}
+
+/* Reset takes the automatic depth buffer from its parameters: none, another format, then as it was */
+static void test_reset_depth(uint32_t pp)
+{
+    const uint32_t format = rd32(pp + 36);
+    uint32_t desc = galloc(32);
+    wr32(pp + 32, 0);
+    uint32_t hr = call(g_dev, D_Reset, 1, pp);
+    CHECK(hr == 0, "Reset with no depth buffer: %08x", hr);
+    hr = call(g_dev, D_GetDepthStencilSurface, 1, g_out);
+    CHECK(hr == 0x88760866u && !rd32(g_out), "Reset with no depth buffer: GetDepthStencilSurface %08x, %08x", hr, rd32(g_out));
+    wr32(pp + 32, 1);
+    for (int pass = 0; pass < 2; ++pass)
+    {
+        const uint32_t want = pass ? format : 80 /* D16 */;
+        wr32(pp + 36, want);
+        call(g_dev, D_Reset, 1, pp);
+        hr = call(g_dev, D_GetDepthStencilSurface, 1, g_out);
+        const uint32_t z = rd32(g_out);
+        CHECK(hr == 0 && z && call(z, 8 /* GetDesc */, 1, desc) == 0 && rd32(desc) == want, "Reset to depth format %u: %08x, format %u", want, hr,
+            rd32(desc));
+        if (hr == 0)
+            call(z, S_Release, 0);
+        clear(0xFF204060u);
+        CHECK(pixel(8, 8) == 0x204060, "Reset to depth format %u: a clear gave %06x", want, pixel(8, 8));
+    }
+}
+
 typedef struct
 {
     float x, y, z, rhw;
@@ -1064,6 +1224,105 @@ static void test_device_lost(void)
     call(vb, D_Release, 0);
 }
 
+/* The scene's ambient and fog, voted for by its draws (d3d8_env.h, on a copy of its own here): the pair most drawn with is the
+ * scene's whichever draw comes first, held while it's out of view for a moment, given up once another is clearly ahead */
+#include "d3d8_env.h"
+
+typedef struct EnvPair
+{
+    float ambient[4], fogcolor[4];
+    int fogged;
+} EnvPair;
+
+static void env_cast(GfxScene* sc, const EnvPair* p, int n)
+{
+    for (int i = 0; i < n; ++i)
+        env_vote(sc, p->ambient, p->fogcolor, 10.0f, 100.0f, p->fogged);
+}
+
+static int env_is(const GfxScene* sc, const EnvPair* p)
+{
+    return fabsf(sc->ambient[0] - p->ambient[0]) < 1e-4f && fabsf(sc->fogcolor[0] - p->fogcolor[0]) < 1e-4f &&
+           (sc->fog[2] != 0.0f) == (p->fogged != 0);
+}
+
+static void test_env_vote(void)
+{
+    /* Port Jeuno by day: the square's pair, and the one an object under a roof has; a draw with no fog */
+    const EnvPair out = { { 0.46f, 0.46f, 0.46f, 0.0f }, { 0.37f, 0.36f, 0.39f, 0.0f }, 1 };
+    const EnvPair in = { { 0.24f, 0.24f, 0.24f, 0.0f }, { 0.06f, 0.06f, 0.07f, 0.0f }, 1 };
+    const EnvPair bare = { { 0.9f, 0.9f, 0.9f, 0.0f }, { 0.0f, 0.0f, 0.0f, 0.0f }, 0 };
+    GfxScene sc;
+    memset(&sc, 0, sizeof sc);
+    memset(&g_env, 0, sizeof g_env), g_env.pick = -1;
+    uint32_t frame = 100;
+
+    /* the first scene: the first draw's at once, a fogged one's over it, then the most drawn with */
+    env_cast(&sc, &bare, 1);
+    CHECK(env_is(&sc, &bare), "env: the first draw's pair isn't the scene's at once");
+    env_cast(&sc, &in, 1);
+    CHECK(env_is(&sc, &in), "env: the first fogged draw's pair doesn't go over an unfogged one's");
+    env_cast(&sc, &out, 20);
+    CHECK(env_is(&sc, &in), "env: a later draw changed the scene's pair before the scene ended");
+    env_pick(&sc, frame++);
+    CHECK(env_is(&sc, &out), "env: the scene's pair isn't the one most drawn with");
+    for (int i = 0; i < 100; ++i)
+        env_cast(&sc, &out, 20), env_cast(&sc, &in, 4), env_pick(&sc, frame++);
+
+    /* the camera turns: the roofed object is drawn first for a dozen scenes (what flickered) */
+    int held = 1;
+    for (int i = 0; i < 13; ++i)
+    {
+        env_cast(&sc, &in, 4);
+        held &= env_is(&sc, &out);
+        env_cast(&sc, &out, 20);
+        env_pick(&sc, frame++);
+        held &= env_is(&sc, &out);
+    }
+    CHECK(held, "env: the scene's pair followed the first draw");
+
+    /* the square out of view: held for ENV_GONE scenes short of one, then the other's */
+    for (uint32_t i = 0; i + 1 < ENV_GONE; ++i)
+        env_cast(&sc, &in, 4), env_pick(&sc, frame++), held &= env_is(&sc, &out);
+    CHECK(held, "env: the scene's pair was given up before %u scenes without a draw", ENV_GONE);
+    env_cast(&sc, &in, 4), env_pick(&sc, frame++);
+    CHECK(env_is(&sc, &in), "env: the scene's pair was kept after %u scenes without a draw", ENV_GONE);
+    /* ... and back in view, still well ahead: the scene's again */
+    env_cast(&sc, &in, 4), env_cast(&sc, &out, 20), env_pick(&sc, frame++);
+    CHECK(env_is(&sc, &out), "env: the pair most drawn with didn't come back");
+
+    /* another pair drawn with as much is not ahead; one drawn with five times as much takes over, not in one scene */
+    const EnvPair cave = { { 0.10f, 0.12f, 0.15f, 0.0f }, { 0.70f, 0.20f, 0.20f, 0.0f }, 1 };
+    for (int i = 0; i < 300; ++i)
+        env_cast(&sc, &cave, 20), env_cast(&sc, &out, 20), env_pick(&sc, frame++), held &= env_is(&sc, &out);
+    CHECK(held, "env: a pair drawn with as much took the scene");
+    memset(&g_env, 0, sizeof g_env), g_env.pick = -1;
+    for (int i = 0; i < 100; ++i)
+        env_cast(&sc, &out, 20), env_pick(&sc, frame++);
+    int scenes = 0;
+    while (scenes < 1000 && env_is(&sc, &out))
+        env_cast(&sc, &cave, 20), env_cast(&sc, &out, 4), env_pick(&sc, frame++), scenes++;
+    CHECK(scenes > 10 && scenes < 300, "env: a pair clearly ahead took over after %d scenes", scenes);
+
+    /* the hour moves the colours: the same pair, as it is now */
+    EnvPair dusk = cave;
+    const int was = g_env.pick;
+    for (int i = 0; i < 30; ++i)
+    {
+        dusk.ambient[0] += 0.01f, dusk.fogcolor[0] -= 0.01f;
+        env_cast(&sc, &dusk, 20), env_pick(&sc, frame++);
+    }
+    CHECK(env_is(&sc, &dusk) && g_env.pick == was, "env: the pair's colours weren't followed as they moved");
+
+    /* the world not drawn for a while (a zone change): the new place's at once */
+    frame += ENV_GAP;
+    env_cast(&sc, &in, 4), env_pick(&sc, frame++);
+    CHECK(env_is(&sc, &in), "env: another zone's pair waited on the last one's votes");
+}
+
+/* main.c: h is a monitor's handle in this process */
+int test_is_monitor(uint32_t h);
+
 /* renderer=d3d9's IDirect3D8 (d3d9_test.cpp) */
 void* vanacore_d3d9_test_create(void);
 #endif
@@ -1101,10 +1360,21 @@ static int run_tests(uint32_t d3d, const char* name, int d3d12)
     test_pixel_shader();
     test_copies();
     test_state();
+    test_container();
+    test_clip_planes();
+    test_recorded_light();
+    if (d3d12)
+    {
+        const uint32_t monitor = call(d3d, 14 /* GetAdapterMonitor */, 1, 0);
+        CHECK(test_is_monitor(monitor), "GetAdapterMonitor: %08x is no monitor", monitor);
+        test_reset_depth(pp);
+    }
     if (d3d12)
         test_background_depth();
     if (d3d12)
         test_character_light();
+    if (d3d12)
+        test_env_vote();
     if (d3d12 && !gfx_selected_d3d11())
         test_device_lost();
 #endif

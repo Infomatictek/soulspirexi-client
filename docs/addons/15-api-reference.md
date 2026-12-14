@@ -21,8 +21,8 @@ Every function and field in `vana`, one line each, grouped by table. The page ea
 
 Events: `load`, `unload`, `present`, `command`, `unhandled`, `text_in`, `text_out`, `packet_in`, `packet_out`, `key`,
 `mouse`, `key_state`, `key_data`, `xinput_button`, `dinput_button`, `xinput_state`, `beginscene`, `endscene`, `d3d_dp`,
-`d3d_dip`, `d3d_dpup`, `d3d_dipup`, `plugin_event`, `ipc`, `gameui_button`, `gameui_replaced`, `gameui_trigger`,
-`gameui_window`; game events `login`, `logout`, `zone_out`, `zone_change`, `job_change`, `subjob_change`,
+`d3d_dip`, `d3d_dpup`, `d3d_dipup`, `plugin_event`, `ipc`, `addon_message`, `addon_loaded`, `addon_unloaded`,
+`gameui_button`, `gameui_replaced`, `gameui_trigger`, `gameui_window`; game events `login`, `logout`, `zone_out`, `zone_change`, `job_change`, `subjob_change`,
 `level_change`, `target_change`, `menu_open`, `menu_close`, `main_menu_open`, `main_menu_close`, `action_menu_open`,
 `action_menu_close`, `chat_input_open`, `chat_input_close`.
 
@@ -63,19 +63,21 @@ Events: `load`, `unload`, `present`, `command`, `unhandled`, `text_in`, `text_ou
 | `vana.gamedata.<table>[id] → row` | `spells`, `abilities`, `weapon_skills`, `status_effects`, `zones`, `items`, `key_items`, `titles`, `jobs`, `skills`, `elements`, `merits`, `job_points`, `traits`, `mounts`, `monster_families`, `augments`, `slots`, `skill_caps`, `skill_ranks`; loaded on first use |
 | `vana.gamedata.find(table, name) → id \| nil` | By name, case-insensitive (items by log name too) |
 | `vana.gamedata.all(table) → table` | Every part loaded, for `pairs()` (`items` is in parts) |
-| `vana.gamedata.tables() → { name = { rows, generated, part_size?, parts? } }` | What's shipped; a table kept in parts (`items`) has `part_size` and `parts` (`{ [part] = rows }`) |
+| `vana.gamedata.part(table, n) → table \| nil, why` | One part's rows, read each time and not kept |
+| `vana.gamedata.tables() → { name = { rows, generated, data, part_size?, parts? } }` | What's shipped; `data` is whose, `'retail'` on retail, else `'catseyexi'`; a table kept in parts (`items`) has `part_size` and `parts` (`{ [part] = rows }`) |
 | `vana.gamedata.item_stats(id[, extra] \| slot) → table \| nil, why` | An item's stats as the Equipment window counts them: `id`, `name`, `description`, `source` (`'server'`, `'description'`, `'unread'`), `mods` and `server` (`{ NAME = value }`), `latents`, `sets`, `augments` (given its extdata, or a container's slot), `stats` (each name's `label`, `unit`, `percent`, `highest`, `shown`), `data` (`generated`, `source`) |
 | `vana.game.party() → table` | `members[18]`, `leader`, `party_leaders[3]`, `party_counts[3]`. A member has `hp`, `mp`, `tp`, `hpp`, `mpp` and the maximums the game never says: `hp_max`, `hp_max_low`, `hp_max_high`, `hp_max_source` (`'self'`, `'full'`, `'estimate'`, `'none'`), and the same for `mp` ([Maximum HP and MP](04-game-data.md#maximum-hp-and-mp)) |
 | `vana.game.vitals(id) → table \| nil` | A party or alliance member's health by server id, also while they are in another zone: `id`, `party_slot`, `hp`, `hpp`, `mp`, `mpp`, `tp`, `hp_max`, `hp_max_low`, `hp_max_high`, `hp_max_source`, `mp_max`, `mp_max_low`, `mp_max_high`, `mp_max_source`. nil for anyone not in the party or alliance |
 | `vana.game.request_max_hp(ids, callback) → true \| false, why` | Asks CatsEyeXI's server for the maximum HP of up to 8 entities by server id (a monster's too: the game has none). `callback(answers)` runs once, in a following frame, with `{ id, hp, hp_max, status }` for each id asked (`status`: `'ok'`, `'not_found'`, `'disabled'`, `'too_fast'`, `'hidden'`, `'no_answer'`). An answer's `hp_max` is also kept a minute as the entity's `hp_max` (`hp_max_source = 'server'`). Example, printing the current target's HP and maximum HP: [Asking the server](04-game-data.md#asking-the-server-monsters-too) |
 | `vana.game.entity_by_id(id) → table \| nil` | The same table as `entity` for the entity with that server id (every slot is looked at: ask when it's needed, keep the index) |
+| `vana.game.entity_by_name(name) → table \| nil` | The same table for the entity with that name, any case; the first by index when two share it |
 | `vana.game.entity(index) → table` | `index`, `id`, `name`, `x`, `y`, `z`, `heading`, `distance` (squared), `speed`, `hpp`, `type`, `race`, `status`, `spawn_flags`, `model_size`, `hitbox_size`, `claim`, `target_index`, `pet_index`, `render_flags`, `name_flags`, `valid_target`, `name_x`, `name_top`, `name_bottom` (its name on the screen, nil while it isn't drawn), `models[9]`; also `distance_yalms`, `is_pc`, `is_npc`, `is_monster`, `is_self`, `claim_id`, `claimed`, `anim_speed`, `door_id`, `render[9]`, `status_server`, `status_event`, `costume_id`, `zone_id`, `animations[10]`, `animation_time`, `animation_step`, `animation_play`, `emote_target_index`, `emote_id`, `linkshell_color`, `name_color`, `campaign_name_flag`, `mount_id`, `last_action_id`, `interaction_target_index`, `ballista_flags`, `fellow_index`, `trust_owner_index`, and for a party or alliance member `party_slot`, `hp`, `mp`, `tp`, `mpp`, `hp_max`, `hp_max_low`, `hp_max_high`, `hp_max_source`, `mp_max`, ... (`hp_max_source` is `'none'` for anyone else) |
 | `vana.game.entity_count() → n` | Entity slots (2304) |
 | `vana.game.target() → table` | `index`, `id`, `active`, `sub_index`, `sub_id`, `sub_active`, `is_sub_target`, `locked`, `menu_open`, `raw[2]` |
 | `vana.game.set_target(index) → bool` | Target that entity |
 | `vana.game.world() → table` | `server_time`, `weather`, `chat_open` |
 | `vana.game.zoning() → bool` | Between zones |
-| `vana.game.server() → table` | `name` (the server's own name, from its lobby's world list: `'CatsEyeXI'`; `nil` until it has come), `host` (the address VanaCore was given for it, lower case; `nil` for PlayOnline as installed) |
+| `vana.game.server() → table` | `name` (the server's own name, from its lobby's world list: `'CatsEyeXI'`; `nil` until it has come), `host` (the address VanaCore was given for it, lower case; `nil` for PlayOnline as installed), `retail` (`true` for PlayOnline as installed) |
 | `vana.game.loading() → table?` | A zone (or the login's first zone) loading: `phase` (`server`, `zone`, `people`), `login`, `zone`, `previous`, `elapsed`, `ready`, `zone_files`, `zone_expected`, `people_files`, `people_expected`, `file`, `step` (`leaving`, `connecting`, `waiting`), `wait`, `answer`, `out_type`; nil when none is |
 | `vana.game.player_zone(listed) → zone` | The zone-in's zone until the party list has it |
 | `vana.game.zone_weathers(zone) → ids \| nil` | The weathers (0x057's ids, lowest first) the zone's model DAT has a sky and light for, the DAT the game loads (pivot's overlays too); nil if it can't be read |
@@ -84,6 +86,7 @@ Events: `load`, `unload`, `present`, `command`, `unhandled`, `text_in`, `text_ou
 | `vana.game.key_items() → bits` | 512 bytes; `nil` until sent |
 | `vana.game.recasts() → table` | `abilities[timer_id]`, `spells[spell_id]` in 1/60 s |
 | `vana.game.container(id) → table` | `capacity` (slot 0 included: 81 for an 80-slot bag), `[0..n] = { id, index, count, flags, price, extra }`; slot 0 is reserved (the gil, in the inventory) |
+| `vana.game.item(id) → table \| nil` | The item as this game's own files have it, on any server: `vana.gamedata.items`' fields that are the client's (`name`, `description`, `type`, `flags`, `level`, ...) |
 | `vana.game.equipment() → table` | `[0..15] = { container, index }` |
 
 ## `vana.chat` and text ([Chat and commands](05-chat-and-commands.md))
@@ -91,7 +94,7 @@ Events: `load`, `unload`, `present`, `command`, `unhandled`, `text_in`, `text_ou
 | | |
 |---|---|
 | `vana.chat.write(text[, mode])` | A line in the chat log (mode 1 white, 2 green, 68 red, 104 yellow, 106 cream) |
-| `vana.chat.run(line[, mode])` | Run as typed, next frame |
+| `vana.chat.run(line[, mode[, from_addon]])` | Run as typed, next frame; `from_addon`: a line the addon hands the game on its own account (an alias whose command runs its own trigger doesn't run again for it) |
 | `vana.chat.preview(key, value)` | VanaCore's own: a chat window's place previewed as /vana's slider drags |
 | `vana.encoding.to_shift_jis(utf8) → sjis` | |
 | `vana.encoding.from_shift_jis(sjis) → utf8` | |
@@ -111,7 +114,7 @@ Events: `load`, `unload`, `present`, `command`, `unhandled`, `text_in`, `text_ou
 | `box.<property>`, `box:set(props)` | Read and write properties |
 | `box:show()`, `box:hide()`, `box:destroy()` | |
 | `box.destroyed` | True once destroyed |
-| `vana.ui.screen() → width, height` | VanaCore's interface size (0, 0 before the first frame) |
+| `vana.ui.screen() → width, height, game_width, game_height` | VanaCore's interface size, then the game's own frame's (its back buffer); 0s before the first frame |
 | `vana.ui.icon(name) → glyph, font` | A Material Symbols icon by name; `nil` if none |
 | `vana.ui.add_image([path]) → path` | Copies a .png, .jpg, .bmp or .gif into VanaCore's images folder (over a file of that name) once it's known to decode; its path from VanaCore's folder (`images\<name>`), as `[client] window.image` takes it. With no path, Windows' Open dialog asks for one. `nil, why` if it can't be used; `nil` if the dialog is cancelled |
 | `vana.ui.add_font([path]) → family` | Copies a .ttf, .otf, .ttc, .woff or .woff2 into VanaCore's fonts folder (it loads at every start) and loads it now; with no path, Windows' Open dialog asks for one. `nil, why` if it can't be used; `nil` if the dialog is cancelled |
@@ -179,6 +182,18 @@ numbers out). `vana.imgui.types.<Struct>.new()` makes ImGui structures.
 Elements: `chat_log`, `chat_input`, `party_list`, `alliance_lists`, `target_window`, `target_arrow` (hide, image),
 `status_icons`, `macro_bar`, `network_window`, `nameplates` (hide), `config_menu`, `party_menu.find_member`.
 
+## `vana.sort` ([Sorting the game's lists](19-sorting.md))
+
+| | |
+|---|---|
+| `vana.sort.items(order[, options]) → true \| false, why` | The Inventory's and storages' lists in your order: `{ [item id] = rank }`, the lower first, what has none last; `options.within` `'game'` (the default) or `'az'` for items of the same rank. `nil` lets go. `false, 'held by X'` while another addon's is in force |
+| `vana.sort.magic(order) → true \| false, why` | The Magic lists, Trusts included, in your order: `{ [spell id] = rank }` |
+| `vana.sort.abilities(order) → true \| false, why` | The Abilities lists: a weapon skill by its id, a job ability or pet command by its id + 512, a trait by its id + 1536 |
+| `vana.sort.menu(order[, options]) → true \| false, why` | The main menu as one list, its buttons in the order of `order` (names); `options.hide`: those left out |
+| `vana.sort.menu_items() → names` | The main menu's 24 buttons' names, in the game's order |
+| `vana.sort.now() → boolean` | The bag, Magic or Abilities list that's open put in its order there and then. `true` when one was open |
+| `vana.sort.held(list) → string \| nil` | The addon whose order the list (`'items'`, `'magic'`, `'abilities'` or `'menu'`) is in |
+
 ## `vana.world` ([Widgets](18-widgets.md))
 
 | | |
@@ -192,6 +207,7 @@ Elements: `chat_log`, `chat_input`, `party_list`, `alliance_lists`, `target_wind
 | `vana.world.visible(x, y, z) → bool \| nil` | Whether the zone's collision leaves the camera a clear line to the point |
 | `vana.world.pick(x, y) → x, y, z \| nil` | The point of the zone under a pixel of the interface: where the camera's line through it first meets the zone's collision (the ground, a wall), as `vana.game.entity` has positions; nil when nothing is met within 150 yalms |
 | `vana.world.name_at(index) → x, top, bottom \| nil` | Where the name over target `index` is, in the interface's pixels: the target's place across (its name is centred on it), the letters' top and bottom as drawn lately; nil when the name wasn't drawn in the last moments |
+| `vana.world.lights(list)` | Point lights of this addon's, its whole set: each `{ x, y, z, radius, color, intensity, shadows, source_radius, character_reach, copy, dim, flame }`; `shadows` `true`, `false` or 0 to 1, `copy` takes after the zone's own light nearest it, `flame` scales the flame light nearest it; nil takes them off. Lit as the zone's own lights (Direct3D 12, lamps on) |
 | `vana.world.marks(list)` | Rings of light on the ground, this addon's whole set: each `{ x, y, z, radius, color, strength, shape, height, glyph, glyph_size, glyph_height }`; `shape` `'round'` or `'square'`, `height` a column of light rising from it, `glyph` A-D or 1-4 over its top, `glyph_height` how high it floats (a waymark); nil takes them off. Laid on the ground by the scene effects, hidden by what stands in front |
 
 ## `vana.settings` and `vana.json` ([Settings and files](08-settings-and-files.md))
@@ -286,7 +302,7 @@ frame, on the game's thread.
 | | |
 |---|---|
 | `vana.packets.inject(incoming, id, data)` | Into the next buffer |
-| `vana.packets.last(incoming, id) → data, at \| nil` | The last of that id |
+| `vana.packets.last(incoming, id[, sub]) → data, at \| nil` | The last of that id (`sub` picks 0x044's main or sub job one) |
 | `vana.packets.queue(id, length, align, p1, p2, fill) → bool` | The game's own outgoing queue; `fill(pointer)` |
 
 ## `vana.memory` ([Memory and FFI](11-memory-and-ffi.md))
@@ -330,18 +346,26 @@ frame, on the game's thread.
 | `vana.graphics.hardware() → table` | `gpu`, `gpu_busy`, `gpu_temp`, `gpu_watts`, `gpu_limit_watts`, `vram_used_mb`, `vram_total_mb`, `vram_game_mb`, `vram_budget_mb`, `throttled`, the CPU (`cpu_busy`, `cpu_game`), the memory (`ram_used_mb`, `ram_total_mb`, `ram_game_mb`), power; the card's load from NVML (NVIDIA), this game's memory from DXGI (any card); held 5 s a call |
 | `vana.graphics.reload()`, `.retry()`, `.recompile() → bool` | |
 | `vana.graphics.damage_test(kind) → bool` | `'hit'` (one), `'round'` (three hits of a weapon skill at once) or `'barrage'` (nine hits over two seconds): numbers VanaCore draws itself over the player, placed by `[graphics] damage.spawn`, `damage.offset.*`, with the colours, multi-hit icon and skill name set; what the /vana Damage Numbers test buttons run. False for another kind |
-| `vana.graphics.dlss_indicator([on]) → bool`, `.dlss_crash_test(kind)`, `.grass_assets()`, `.grass_capture([name])`, `.grass_capture_status()`, `.grass_reload()` | VanaCore's own |
+| `vana.graphics.dlss_indicator([on]) → bool`, `.dlss_crash_test(kind)`, `.sun_balls()`, `.grass_assets()`, `.grass_capture([name])`, `.grass_capture_status()`, `.grass_reload()` | VanaCore's own |
 | `vana.camera.preview(key, value)` | VanaCore's own |
 | `vana.camera.free([on]) → on \| false, why` | The `/freecam` camera on or off (the other way with nothing). `why`: the game's camera view wasn't found, or no character is in the world |
 | `vana.camera.float([on]) → on` | `/freecam float`: the floaty free camera, written to `[camera] freecam.float` |
 | `vana.camera.state() → table` | `on`, `have` (on and holding the pose taken from the game's view), `hold`, `float`, `lag`, `speed` |
-| `vana.camera.pose() → x, y, z, yaw, tilt \| nil` | The free camera's pose: the eye, and the way it looks as radians (yaw about the world's up from the world's x toward z; tilt up from level). `nil` unless `have` |
-| `vana.camera.set_pose(x, y, z, yaw, tilt) → bool` | Puts it there; its speed and glide are dropped. `false` unless `have` |
+| `vana.camera.pose() → x, y, z, yaw, tilt, roll \| nil` | The free camera's pose: the eye, and the way it looks as radians (yaw about the world's up from the world's x toward z; tilt up from level; roll its top leaning to its right). `nil` unless `have` |
+| `vana.camera.set_pose(x, y, z, yaw, tilt[, roll]) → bool` | Puts it there (level without a `roll`); its speed and glide are dropped. `false` unless `have` |
 | `vana.camera.hold([on])` | While held, the keys, mouse and wheel move nothing, so a pose set every frame stays. Off with the free camera |
 | `vana.camera.speed([units]) → units` | The free camera's speed a second, set if given |
 | `vana.mcp.info() → { running, failed, port, client, idle, sessions }` | |
 | `vana.plugins.loaded() → list`, `vana.plugins.raise(name, data)` | `{ name, source, memory }` |
 | `vana.addons.loaded() → list` | `{ name, source, version, author, desc, link, file, state, memory }` |
+| `vana.addons.run(name, code[, depth]) → ok, output, error` | Runs `code` in the loaded addon `name`'s own Lua state (an expression first, else statements), as the MCP server's `lua` tool does, and gives back what it printed and returned as text (tables to `depth` levels, default 2; at most 8) or the error. For trying a Windower or Ashita call, which exist only in such an addon's state. Not the calling addon's own state (`ok` false, with the reason). |
+| `vana.addons.send(name, topic[, data]) → true \| false, why` | To another addon of this VanaCore, at the next frame: its `addon_message` (`e.from`, `e.topic`, `e.data`, a copy). `data`: nil, booleans, numbers, strings and tables of them. False when no addon of that name is loaded or `data` can't go. [Between addons](12-system.md#between-addons) |
+| `vana.addons.package_info(path) → info \| nil, why` | A `.vcaddon` package read and checked, nothing written: `{ path, name, title, version, author, description, homepage, from, files, bytes, installed_version, loaded, problem, plugin }`. `problem` is why it can't be installed here (nil when it can); `plugin` is nil for an addon, `'ashita'` or `'windower'` for a plugin. [Packages](../reference.md#addon-and-plugin-packages-vcaddon) |
+| `vana.addons.package_install(path) → true \| nil, why` | Installs it: an addon into `addons\vanacore\<name>\`, a plugin into `plugins\<kind>\`. Refused while what it holds is loaded: unload it first |
+| `vana.addons.load_at_start(name) → bool` | The boot script loads the addon at each start (`/addon load <name> vanacore` added unless a line does) |
+| `vana.addons.plugin_at_start(name, kind) → bool` | The same for a plugin: `/plugin load <name> <kind>`, `kind` `'ashita'` or `'windower'` |
+| `vana.addons.package_update_self(path) → true, version \| nil, why`, `vana.addons.package_update_result() → table \| nil` | An addon replacing its own folder from a package holding it (never a plugin's), and how that went: [an addon updating itself](../reference.md#addon-and-plugin-packages-vcaddon) |
+| `vana.addons.package_pick() → path \| nil`, `package_waiting() → path \| nil`, `package_done(path)`, `package_release(path)` | /vana's install prompt's own: Windows' Open dialog, the next package waiting in `addons\install\`, and that one answered or let go |
 | `vana.ashita.object(name[, interface]) → userdata \| nil` | |
 | `vana.ashita.item(id \| name[, language]) → userdata \| nil` | The resource manager's item (`GetItemById`, `GetItemByName`), for `compat\ashita.lua`'s FFI; without its icon |
 | `vana.ashita.item_icon(id) → text` | The item's icon, read from its DAT; `''` for none |

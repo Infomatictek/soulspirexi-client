@@ -2,16 +2,19 @@
 
 #include <windows.h>
 
+#include <algorithm>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <initializer_list>
 #include <string>
 
 #include "framerate.hpp"
 #include "log.hpp"
 #include "plugins.hpp"
 #include "scan.hpp"
+#include "smoothfps.hpp"
 
 namespace vanacore::framepacing {
 namespace {
@@ -109,9 +112,14 @@ Settings g_settings;
 Settings g_logged;
 bool g_logged_once = false;
 FILETIME g_ini_time{};
+constexpr ULONGLONG kPutAgain = 1000; // ms before patches that couldn't go in are tried again (apply runs every frame)
 ULONGLONG g_next_check = 0;
 bool g_searched = false;
 bool g_holding = false; // FrameFix held off
+// TrueFPS is loaded (plugins::truefps_loaded): it times the game, and VanaCore's patches are out. Looked at again when a
+// plugin loads or unloads (plugins::changes), and at the frame after step_aside.
+bool g_aside = false;
+unsigned g_plugin_changes = ~0u;
 
 TickFn g_tick = nullptr;
 Patch g_motion_frame, g_motion_blend, g_step;
@@ -413,37 +421,51 @@ void hold_framefix(bool on)
         plugins::release("framefix");
 }
 
-void apply()
+// Patches the game needs together, each put in by `put_one`: all of them in, or none (when one can't be, the others come
+// out again, and they're tried again from `again` on). True when they're all as asked.
+template <class Put>
+bool set_group(std::initializer_list<Patch*> group, bool in, ULONGLONG& again, Put put_one)
 {
+    if (in && std::all_of(group.begin(), group.end(), [](const Patch* patch) { return patch->on; }))
+        return true;
+    const ULONGLONG now = GetTickCount64();
+    if (in && now >= again) {
+        if (std::all_of(group.begin(), group.end(), [&](Patch* patch) { return put_one(*patch); }))
+            return true;
+        again = now + kPutAgain;
+    }
+    bool out = true;
+    for (Patch* patch : group)
+        out = take_out(*patch) && out;
+    return out && !in;
+}
+
+void apply(const Settings& settings)
+{
+    static ULONGLONG again[4] = {};
+    static bool failed = false; // said in the log, until it's all as asked
     bool ok = true;
-    if (g_motion_frame.at != 0) {
-        if (g_settings.motion)
-            ok &= put_call(g_motion_frame, reinterpret_cast<const void*>(&motion_tick)) &&
-                  put_call(g_motion_blend, reinterpret_cast<const void*>(&motion_tick)) &&
-                  put_call(g_step, reinterpret_cast<const void*>(&motion_tick));
-        else
-            ok &= take_out(g_motion_frame) && take_out(g_motion_blend) && take_out(g_step);
-    }
-    if (g_ui_update != nullptr) {
-        if (g_settings.ui)
-            ok &= put_call(g_ui_root, reinterpret_cast<const void*>(&ui_update)) &&
-                  put_call(g_chat_root, reinterpret_cast<const void*>(&chat_update));
-        else
-            ok &= take_out(g_ui_root) && take_out(g_chat_root);
-    }
-    if (g_camera_loops[0].at != 0) {
-        const auto one = static_cast<std::uint32_t>(reinterpret_cast<std::uintptr_t>(&g_one));
-        for (Patch& loop : g_camera_loops)
-            ok &= g_settings.camera ? put_call(loop, reinterpret_cast<const void*>(&camera_steps)) : take_out(loop);
-        for (Patch& push : g_camera_sideways)
-            ok &= g_settings.camera ? put(push, &one) : take_out(push);
-    }
-    if (g_ratio_ticks[0].at != 0) {
-        for (Patch& call : g_ratio_ticks)
-            ok &= g_settings.walk ? put_call(call, reinterpret_cast<const void*>(&ratio_tick)) : take_out(call);
-    }
-    if (!ok)
-        log::write(L"Frame pacing: couldn't change some of the game's code; part of it may stay as it was");
+    if (g_motion_frame.at != 0)
+        ok = set_group({&g_motion_frame, &g_motion_blend, &g_step}, settings.motion, again[0],
+                       [](Patch& patch) { return put_call(patch, reinterpret_cast<const void*>(&motion_tick)); });
+    if (g_ui_update != nullptr)
+        ok = set_group({&g_ui_root, &g_chat_root}, settings.ui, again[1], [](Patch& patch) {
+                 return put_call(patch, &patch == &g_ui_root ? reinterpret_cast<const void*>(&ui_update)
+                                                             : reinterpret_cast<const void*>(&chat_update));
+             }) && ok;
+    if (g_camera_loops[0].at != 0)
+        ok = set_group({&g_camera_loops[0], &g_camera_loops[1], &g_camera_loops[2], &g_camera_sideways[0], &g_camera_sideways[1]},
+                       settings.camera, again[2], [](Patch& patch) {
+                           const auto one = static_cast<std::uint32_t>(reinterpret_cast<std::uintptr_t>(&g_one));
+                           const bool push = &patch == &g_camera_sideways[0] || &patch == &g_camera_sideways[1];
+                           return push ? put(patch, &one) : put_call(patch, reinterpret_cast<const void*>(&camera_steps));
+                       }) && ok;
+    if (g_ratio_ticks[0].at != 0)
+        ok = set_group({&g_ratio_ticks[0], &g_ratio_ticks[1]}, settings.walk, again[3],
+                       [](Patch& patch) { return put_call(patch, reinterpret_cast<const void*>(&ratio_tick)); }) && ok;
+    if (!ok && !failed)
+        log::write(L"Frame pacing: couldn't change some of the game's code; that part keeps the game's timing until it can be");
+    failed = !ok;
 }
 
 // The frame just presented: its 60ths, for motion, the interface and the chat through the next
@@ -452,9 +474,9 @@ void time_frame(double ms)
     ++g_frame;
     g_sixty = framerate::divisor() == 1;
     const double sixtieths = ms * 60.0 / 1000.0;
-    g_scalar = static_cast<float>(sixtieths < 1.0 ? 1.0 : sixtieths > kMostExtra ? kMostExtra : sixtieths);
+    g_scalar = static_cast<float>(std::clamp<double>(sixtieths, 1.0, kMostExtra));
     // motion and the step: the last four frames averaged (as the game smooths its own tick), 1 when within 4% of it
-    const auto sample = static_cast<float>(sixtieths < 1.0 ? 1.0 : sixtieths > kMostTick ? kMostTick : sixtieths);
+    const auto sample = static_cast<float>(std::clamp<double>(sixtieths, 1.0, kMostTick));
     if (!g_history_primed) {
         for (float& s : g_history)
             s = sample;
@@ -485,7 +507,42 @@ void time_frame(double ms)
     g_extra = extra < kMostExtra ? extra : kMostExtra;
 }
 
+// Every patch out: the game's own code, for TrueFPS
+const Settings kNone{false, false, false, false};
+
+// Whether TrueFPS is loaded, said in the log as it changes
+void check_aside()
+{
+    if (plugins::changes() == g_plugin_changes)
+        return;
+    g_plugin_changes = plugins::changes();
+    const bool aside = plugins::truefps_loaded();
+    if (aside == g_aside)
+        return;
+    g_aside = aside;
+    log::write(aside ? L"Frame pacing: TrueFPS is loaded and times the game: VanaCore's frame pacing is out until it's unloaded"
+                     : L"Frame pacing: TrueFPS isn't loaded: VanaCore's frame pacing as the settings say");
+}
+
 } // namespace
+
+bool clean()
+{
+    for (const Patch* patch : {&g_motion_frame, &g_motion_blend, &g_step, &g_ui_root, &g_chat_root, &g_camera_loops[0],
+                               &g_camera_loops[1], &g_camera_loops[2], &g_camera_sideways[0], &g_camera_sideways[1],
+                               &g_ratio_ticks[0], &g_ratio_ticks[1]})
+        if (patch->on)
+            return false;
+    return true;
+}
+
+void step_aside()
+{
+    g_aside = true;
+    g_plugin_changes = ~0u; // looked at again next frame, whether it loaded or not
+    if (g_searched)
+        apply(kNone);
+}
 
 void install(const wchar_t* ini)
 {
@@ -519,6 +576,21 @@ void on_frame()
             read_settings();
         }
     }
+    // Not searched for while TrueFPS has the game's code: its own patches would hide what VanaCore looks for
+    check_aside();
+    if (g_aside) {
+        if (g_searched)
+            apply(kNone);
+        return;
+    }
+    // Smooth timing (fps.max above 60) answers the same calls: ours out, FrameFix held, and not searched for till every one
+    // of its patches is out again (the game's code is what find() knows)
+    if (framerate::smooth_wanted() || smoothfps::in_use()) {
+        hold_framefix(true);
+        if (g_searched)
+            apply(kNone);
+        return;
+    }
     if (!g_searched)
         find();
     if (!g_searched)
@@ -526,7 +598,7 @@ void on_frame()
     // FrameFix out before ours goes in; ours out before it may load again
     if (any())
         hold_framefix(true);
-    apply();
+    apply(g_settings);
     if (!any())
         hold_framefix(false);
 }

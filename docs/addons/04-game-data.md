@@ -24,6 +24,7 @@ local name, id = vana.game.character()   -- 'Vekien', 12345678; nil before login
 local s = vana.game.server()
 s.name   -- 'CatsEyeXI': the server's own name, as its lobby gives it (the world the character list shows)
 s.host   -- 'server.catseyexi.com': the address VanaCore was given for it, in lower case
+s.retail -- true for PlayOnline as installed, else false
 ```
 
 `name` is `nil` until the lobby has sent its world list, which it does before the character list shows, so it is there
@@ -302,7 +303,8 @@ local n = vana.game.entity_count()   -- how many slots there are (2304)
 | `hp_max`, `hp_max_low`, `hp_max_high`, `hp_max_source`, `mp_max`, ... | The maximums: [below](#maximum-hp-and-mp). `hp_max_source` is `'none'` and there are no numbers for an entity outside the party and alliance, until the server is [asked](#asking-the-server-monsters-too) (`'server'`) |
 
 `vana.game.entity_by_id(id)` is the same table for the entity with that server id (nil when there is none). It looks at every
-slot, so ask when you need it and keep the index.
+slot, so ask when you need it and keep the index. `vana.game.entity_by_name(name)` is the one with that name, any case (the
+first by index when two share it); it looks at every slot's name alone, a few microseconds.
 
 ### Maximum HP and MP
 
@@ -580,6 +582,23 @@ names, descriptions, costs and the rest live in the game's DAT files and in the 
 tables, generated from both (`tools/gen_gamedata.py` in CatsEyeXI's [CatsAndBoats/dats](https://github.com/CatsAndBoats/dats) repository, from the DATs through
 xi-tools and CatsEyeXI's server SQL), under `addons\vanacore\libs\gamedata\`. Nothing is read from the game for these.
 
+**Whose data it is.** On retail (`vana.game.server().retail`) the tables are retail's: its names, levels and descriptions,
+its own items, and none of CatsEyeXI's. Everywhere else they're CatsEyeXI's. `vana.gamedata.tables().items.data` says
+which, `'retail'` or `'catseyexi'`. Retail's server can't be read, so what only a server knows (`ah`, `mods`, enmity and
+the like) is CatsEyeXI's server's before its own changes (LandSandBoat's, near enough), and missing for an item that
+doesn't have. Another private server's client can have other names: for an item as the player's own game has it, whatever
+the server, ask `vana.game.item`:
+
+```lua
+local item = vana.game.item(18800)      -- from this game's own files; nil for an id they have nothing for
+if item then print(item.name, item.level, item.item_level) end
+```
+
+It has the fields of `vana.gamedata.items` that come from the client: `id`, `name`, `log_name`, `log_plural`,
+`description`, `type`, `flags`, `stack`, `targets`, `resource_id`; for what's worn also `level`, `item_level`,
+`superior_level`, `slots`, `races`, `jobs` and `shield_size`; for a weapon also `damage`, `delay`, `dps` and `skill`. Each
+call makes a new table, and an id's first reads its record from the disk: ask for the items you need, not for every id.
+
 ```lua
 local id = vana.gamedata.find('spells', 'Cure IV')    -- 4 (case-insensitive; items by their log name too)
 local spell = vana.gamedata.spells[id]
@@ -610,7 +629,8 @@ local zone = vana.gamedata.zones[245]              -- { name = 'Lower Jeuno', ..
 `vana.gamedata.tables()` lists them with their row counts and the date they were generated. A table loads the first
 time an addon touches it (`spells` in a few milliseconds; `items` is in parts of 4,096 ids, and the part an id is in
 loads when it's first asked for, so an addon reading armour doesn't parse the 25,000 items). `pairs()` on `items` only
-sees the parts loaded so far: `vana.gamedata.all('items')` loads every part first (about a second). Each addon's Lua
+sees the parts loaded so far: `vana.gamedata.all('items')` loads every part first (about a second).
+`vana.gamedata.part('items', n)` gives one part's rows without keeping them, for an addon that wants little of each item. Each addon's Lua
 state has its own copy.
 
 Text is UTF-8 as the client shows it, with `{Fire}` and the other element icons as those words; a description's line
@@ -620,7 +640,7 @@ an item's `cast_time` and delays are the client's numbers). Where the server's e
 the number and the names (`targets` / `target_names`, `flags` / `flag_names`); unlisted bits are just bits.
 
 To regenerate after a DAT or server change, from the dats repository with xi-tools' Python (its `.env` naming the game
-install):
+install, and retail's as `FFXI_RETAIL_DIR`):
 
 ```
 <xi-tools>\.venv\Scripts\python.exe tools\gen_gamedata.py --out <VanaCore>\addons\vanacore\libs\gamedata [--only spells,items]

@@ -3,6 +3,7 @@
 #include <intrin.h>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdint>
 #include <cwctype>
@@ -11,6 +12,7 @@
 
 #include "../gfx/vanacore_gfx.h"
 #include "chatfont.hpp"
+#include "chattext.hpp"
 #include "gametext.hpp"
 #include "imports.hpp"
 #include "log.hpp"
@@ -47,6 +49,14 @@ Display g_box = nullptr;
 constexpr char kText[] = "8B 44 24 10 8B 4C 24 0C 8B 54 24 08 68 00 00 80 3F 68 00 00 80 3F 6A 44 50";
 using Text = int(__cdecl*)(int x, int y, const char* text, std::uint32_t colour);
 Text g_text = nullptr;
+// The comment box's draw (0x101DC410, __thiscall, no arguments: the bazaar comment's and the search comment's, three rows 16
+// apart): while it's typed into it has a text box (+0x378), drawn by the line draw above on the row the caret is on; the other
+// rows go through the window's own text draw (0x101C89B0), so they were in the window's font (the help's) and only the caret's
+// row in the input line's: each row changed font as Enter left it (reported 2026-12-13). Read live 2026-12-13. sub esp,214h;
+// push ebx; push ebp; push esi; mov esi,ecx; push edi; lea eax,[esp+14h]; mov ecx,[esi+8]; xor edi,edi; push eax
+constexpr char kComment[] = "81 EC 14 02 00 00 53 55 56 8B F1 57 8D 44 24 14 8B 4E 08 33 FF 50";
+using Comment = int(__fastcall*)(void* self, void* edx);
+Comment g_comment = nullptr;
 std::uintptr_t g_caret_return = 0, g_box_return = 0; // where the text draw of the text before the caret returns to, in each
 std::uintptr_t g_caret_now = 0;                      // ... in the line being drawn
 
@@ -63,6 +73,7 @@ std::vector<Piece> g_pieces;
 struct Made {
     std::wstring text;
     text::Style letters, stroked;
+    std::array<float, 5> shadow{}; // its soft shadow's (shadow_now), all 0 none
     text::Sprite fill, outline, measure, bar;
     std::vector<std::uint32_t> pixels;
     VanaLinePicture pic{};
@@ -108,6 +119,16 @@ void blit(std::vector<std::uint32_t>& pixels, int width, const text::Sprite& spr
         }
 }
 
+// A picture's ink (straight alpha, `w` x `h`), premultiplied white, into `pixels` (`width` across) from row `top`
+void blit(std::vector<std::uint32_t>& pixels, int width, const std::vector<std::uint32_t>& from, int w, int h, int top)
+{
+    for (int y = 0; y < h; ++y)
+        for (int x = 0; x < w; ++x) {
+            const std::uint32_t a = from[static_cast<std::size_t>(y) * w + x] >> 24;
+            pixels[static_cast<std::size_t>(top + y) * width + x] = a << 24 | a << 16 | a << 8 | a;
+        }
+}
+
 // The caret's top and bottom from the baseline: as tall as the font's own "|" is drawn, not the whole line's height (the
 // letters' box, `fh` tall, less its padding of 1 each end: it reached the chat line's top and bottom edges, 2026-11-07),
 // which it's left at when the font draws no "|"
@@ -128,21 +149,38 @@ void caret_rows(const text::Style& letters, int fh)
         p.caret_top = static_cast<float>(top - g.bar.baseline()), p.caret_bottom = static_cast<float>(bottom + 1 - g.bar.baseline());
 }
 
+// The chat input font's soft shadow as built ([client] input.font.shadow), all of it in one: a picture made with another is
+// made again
+std::array<float, 5> shadow_now()
+{
+    chatfont::Shadow sh;
+    if (!chatfont::area_shadow(VANA_FONT_INPUT, sh))
+        return {};
+    return {sh.blur, sh.thick, static_cast<float>(sh.x), static_cast<float>(sh.y), sh.opacity};
+}
+
 // The picture of `shown`: its letters, their outline under them (the stroked style's, when it has a stroke) and a white 3 x 3
-// in the top-right corner, the caret's ink; as wide as the next 128 up, so typing seldom makes the texture again
+// in the top-right corner, the caret's ink; as wide as the next 128 up, so typing seldom makes the texture again. With the font's
+// soft shadow (input.font.shadow) the outline's part is the shadow with the outline's stroke over it, as the letters laid one by
+// one have it (chatfont_wide.h add_glyph), drawn at the outline's pass's full strength (the font's outline then 1: publish)
 void paint(const std::wstring& shown, const text::Style& letters, const text::Style& stroked)
 {
-    g.text = shown, g.letters = letters, g.stroked = stroked;
+    g.text = shown, g.letters = letters, g.stroked = stroked, g.shadow = shadow_now();
     g.fill.set(shown, letters);
     const bool outlined = stroked.stroke > 0;
     if (outlined)
         g.outline.set(shown, stroked);
+    std::vector<std::uint32_t> shade;
+    int sw = 0, sh = 0, sx = 0, sy = 0;
+    const bool shaded = chatfont::shadow_picture(VANA_FONT_INPUT, shown, shade, sw, sh, sx, sy, outlined ? &g.outline : nullptr);
     const int fw = g.fill.width(), fh = g.fill.height();
-    const int ow = outlined ? g.outline.width() : 0, oh = outlined ? g.outline.height() : 0;
+    const int ow = shaded ? sw : outlined ? g.outline.width() : 0, oh = shaded ? sh : outlined ? g.outline.height() : 0;
     const int width = ((std::max)(fw, ow) + 4 + 127) / 128 * 128, height = (std::max)(fh + oh, 3);
     g.pixels.assign(static_cast<std::size_t>(width) * height, 0);
     blit(g.pixels, width, g.fill, 0);
-    if (outlined)
+    if (shaded)
+        blit(g.pixels, width, shade, sw, sh, fh);
+    else if (outlined)
         blit(g.pixels, width, g.outline, fh);
     for (int y = 0; y < 3; ++y)
         for (int x = width - 3; x < width; ++x)
@@ -152,8 +190,8 @@ void paint(const std::wstring& shown, const text::Style& letters, const text::St
     p.fill_w = static_cast<std::uint32_t>(fw), p.fill_h = static_cast<std::uint32_t>(fh);
     p.out_y = static_cast<std::uint32_t>(fh), p.out_w = static_cast<std::uint32_t>(ow), p.out_h = static_cast<std::uint32_t>(oh);
     p.pen_x = static_cast<float>(g.fill.pen_left()), p.base_y = static_cast<float>(g.fill.baseline());
-    p.out_pen_x = outlined ? static_cast<float>(g.outline.pen_left()) : 0.0f;
-    p.out_base_y = outlined ? static_cast<float>(g.outline.baseline()) : 0.0f;
+    p.out_pen_x = shaded ? static_cast<float>(-sx) : outlined ? static_cast<float>(g.outline.pen_left()) : 0.0f;
+    p.out_base_y = shaded ? static_cast<float>(-sy) : outlined ? static_cast<float>(g.outline.baseline()) : 0.0f;
     caret_rows(letters, fh);
     p.caret_w = static_cast<float>((std::max)(1L, std::lround(static_cast<float>(letters.size) / 18.0f)));
     p.caret_pad = outlined ? (stroked.exact_stroke > 0.0f ? stroked.exact_stroke : static_cast<float>(stroked.stroke)) : 0.0f;
@@ -210,7 +248,7 @@ void show(const text::Style& letters, const text::Style& stroked, bool upper)
     if (upper)
         for (wchar_t& c : shown)
             c = static_cast<wchar_t>(std::towupper(c));
-    if (g.serial == 0 || shown != g.text || !(letters == g.letters) || !(stroked == g.stroked))
+    if (g.serial == 0 || shown != g.text || !(letters == g.letters) || !(stroked == g.stroked) || g.shadow != shadow_now())
         paint(shown, letters, stroked);
     VanaLinePicture pic = g.pic;
     pic.pixels = g.pixels.data();
@@ -246,6 +284,7 @@ int game_draw(Display draw, const Line& l, int caret) { return draw(l.self, l.ed
 // are by its window: a macro line kept its font with a phrase in it, its caret's gap closed (d3d8_chatfont_words.h cf_caret)
 int drawn(Display draw, std::uintptr_t caret_return, const Line& l, int caret, bool box)
 {
+    const chattext::Typed none(false); // (its letters are this line's own, in a comment box too)
     text::Style letters, stroked;
     bool upper = false;
     if (l.text == nullptr || l.length < 0 || !chatfont::input_style(letters, stroked, upper))
@@ -280,6 +319,27 @@ int __fastcall box_hook(void* self, void* edx, const char* text, int length, int
     return drawn(g_box, g_box_return, {self, edx, text, length, x, y, room, caret}, caret, true);
 }
 
+// The comment box: every row in the input line's font, typed into or only read (a checked player's, a search result's), so its
+// text looks the same either way (asked for 2026-12-13); the rows the caret isn't on are each drawn whole (chattext.cpp)
+int __fastcall comment_hook(void* self, void* edx)
+{
+    if (!chatfont::area_on(VANA_FONT_INPUT))
+        return g_comment(self, edx);
+    const chattext::Typed rows(true);
+    const int was = vanacore_gfx_text_area(VANA_FONT_INPUT);
+    const int result = g_comment(self, edx);
+    vanacore_gfx_text_area(was);
+    return result;
+}
+
+void install_comment(HMODULE game)
+{
+    const std::uintptr_t comment = scan::find(game, kComment);
+    if (comment == 0 || !imports::detour(reinterpret_cast<Comment>(comment), 6, &comment_hook, g_comment)) // (sub esp,214h: 6 bytes)
+        log::write(L"True Font: the comment box's draw wasn't found in FFXiMain.dll: its rows are in the help's font, the one typed "
+                   L"into in the chat input line's");
+}
+
 // The line draw at `at` whose text draw of the text before the caret is the call at `call`, calling `draw`
 bool calls(std::uintptr_t at, std::ptrdiff_t call, std::uintptr_t draw)
 {
@@ -302,8 +362,10 @@ void install(HMODULE game)
     }
     if (calls(box, kBoxCaretCall, draw)) {
         g_box_return = box + kBoxCaretCall + 5;
-        if (imports::detour(reinterpret_cast<Display>(box), 6, &box_hook, g_box)) // (sub esp,0C5Ch: 6 bytes)
+        if (imports::detour(reinterpret_cast<Display>(box), 6, &box_hook, g_box)) { // (sub esp,0C5Ch: 6 bytes)
+            install_comment(game);
             return;
+        }
     }
     log::write(L"True Font: the text boxes' line draw wasn't found in FFXiMain.dll: the macro editor's line is laid as its "
                L"window's letters");

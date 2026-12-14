@@ -53,7 +53,11 @@
     <ClCompile Include="settings_test.cpp" />
     <ClCompile Include="..\ini.cpp" />
     <ClCompile Include="..\settings.cpp" />
+    <ClCompile Include="..\..\launcher\account.cpp" />
     <ClCompile Include="..\..\launcher\login.cpp" />
+    <ClCompile Include="..\..\launcher\prompt.cpp" />
+    <ClCompile Include="..\..\launcher\report.cpp" />
+    <ClCompile Include="..\..\launcher\trust.cpp" />
     <ClCompile Include="..\soulspire\state.cpp">
       <ObjectFileName>$(IntDir)soulspire_%(Filename).obj</ObjectFileName>
     </ClCompile>
@@ -67,16 +71,25 @@
   <ItemGroup>
     <ClInclude Include="..\ini.hpp" />
     <ClInclude Include="..\loader_startup.hpp" />
+    <ClInclude Include="..\loader_trust.hpp" />
     <ClInclude Include="..\registry_policy.hpp" />
     <ClInclude Include="..\settings.hpp" />
     <ClInclude Include="..\log.hpp" />
+    <ClInclude Include="..\..\launcher\account.hpp" />
     <ClInclude Include="..\..\launcher\login.hpp" />
+    <ClInclude Include="..\..\launcher\trust.hpp" />
     <ClInclude Include="..\..\shared\vanacore\boot_info.hpp" />
-    <ClInclude Include="..\..\shared\vanacore\tls_client.hpp" />
+    <ClInclude Include="..\..\shared\vanacore\tls.hpp" />
+    <ClInclude Include="..\..\launcher\text.hpp" />
     <ClInclude Include="..\soulspire\echoes_rebrand.hpp" />
     <ClInclude Include="..\soulspire\state.hpp" />
     <ClInclude Include="..\soulspire\packets.hpp" />
     <ClInclude Include="..\soulspire\input_ownership.hpp" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\..\tls\VanaCore.Tls.vcxproj">
+      <Project>{E1C0AC59-2EA2-4632-90BF-CA1261141991}</Project>
+    </ProjectReference>
   </ItemGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
 </Project>
