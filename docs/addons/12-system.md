@@ -159,6 +159,48 @@ local function loaded(name)
 end
 ```
 
+### Between addons
+
+Each addon has its own Lua state: a global set in one isn't seen by another. Two addons that work together, when both are
+loaded, send each other messages:
+
+```lua
+vana.addons.send(name, topic, data) -- true, or false and why (no addon of that name is loaded; data that can't go)
+
+vana.on('addon_message', function (e)  -- e.from (the sender), e.topic, e.data
+end)
+vana.on('addon_loaded', function (e)   -- another addon was loaded: e.name, e.source, e.version
+end)
+vana.on('addon_unloaded', function (e) -- another was unloaded (a reload: unloaded, then loaded)
+end)
+```
+
+A message comes at the next frame, before the game events and `present`. `data` is copied: what the receiver gets is its
+own table, built in its own state, with nil, booleans, numbers, strings and tables of them (keys strings, numbers or
+booleans). Functions, userdata and cdata can't be sent, and a table that holds itself stops at 32 levels. The topic is
+yours to name; check `e.from` before trusting a message. A send fails when the messages waiting for the next frame hold
+64 MB already. `addon_loaded` comes at the next frame for each addon loaded since the last one, so addons loaded together
+(boot.txt's) each hear of all the others, even those loaded before them; for one loaded in an earlier frame, at your `load`,
+`vana.addons.loaded()` says which are there already.
+
+```lua
+-- a monster card that shows spawns on a map addon, when there is one
+local map = false
+vana.on('load', function ()
+    for _, a in ipairs(vana.addons.loaded()) do map = map or a.name == 'vanamaps' end
+end)
+vana.on('addon_loaded', function (e) if e.name == 'vanamaps' then map = true end end)
+vana.on('addon_unloaded', function (e) if e.name == 'vanamaps' then map = false end end)
+
+local function show_on_map(zone, points)
+    if map then vana.addons.send('vanamaps', 'show_points', { zone = zone, points = points }) end
+end
+
+vana.on('addon_message', function (e)
+    if e.from == 'vanamaps' and e.topic == 'mob_clicked' then open_card(e.data.id) end
+end)
+```
+
 `plugin_event` is how plugins and addons signal each other: `vana.plugins.raise('myaddon.refresh', payload)` reaches
 every addon's `plugin_event` handler (`e.name`, `e.data`, `e.data_raw`, `e.size`) next frame, and every Ashita plugin's
 `HandleEvent`.
@@ -215,7 +257,9 @@ end
 
 Yaw and tilt are radians, yaw about the world's up from the world's x axis toward its z, tilt up from level (limited to 89
 degrees). `hold` is dropped when the free camera goes off, by itself on a zone. The `freecam` addon (opened by `/freecam`) is a window and a
-keyframe sequencer over these calls, and a worked example.
+keyframe sequencer over these calls, and a worked example. VanaCam (CatsAndBoats/cexi-addons, `addons\vanacore\vanacam`)
+is the same over a larger window, and takes the freecam addon's place where an install has it: `/freecam` and `/photo`
+open it.
 
 Its **Weather** (`/freecam weather <name|0-19|off>`) shows any weather on this screen only, for photos, with `vana.packets`
 alone (`addons\vanacore\freecam\weather.lua`). It hands the game the server's weather packet, incoming 0x057, as if received:

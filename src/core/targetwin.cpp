@@ -19,12 +19,15 @@
 #include "gametext.hpp"
 #include "gameui.hpp"
 #include "gmicons.hpp"
+#include "hudwin.hpp"
 #include "soulspire/echo_icons.hpp"
 #include "image.hpp"
 #include "log.hpp"
 #include "outline.hpp"
 #include "scan.hpp"
 #include "text.hpp"
+#include "textcache.hpp"
+#include "textshade.hpp"
 #include "uispace.hpp"
 
 namespace vanacore::targetwin {
@@ -549,8 +552,8 @@ int name_width(const char* text, int room)
 int __cdecl name_hook(int width, int x, int y, const char* text, std::uint32_t colour, int drop, int wrap)
 {
     width = static_cast<short>(width) - 2 * g_pad_x, x = static_cast<short>(x) + g_pad_x, y = static_cast<short>(y) + name_down();
-    // its True Font: the whole name VanaCore's text, on one line (6 lower with `drop`, as the game's one-line draw puts one)
-    if (name_whole(x, y + g_name_y + (drop != 0 ? kLineDrop : 0), width, text, colour))
+    // its True Font: the whole name VanaCore's text, wrapped as the game's when it doesn't fit (targetwin_name.h)
+    if (name_whole(x, y + g_name_y, width, drop != 0, text, colour))
         return x;
     int at_x = x;
     if (g_name_align != 0 && text != nullptr && g_text_fit != nullptr) {
@@ -575,17 +578,38 @@ int __cdecl name_hook(int width, int x, int y, const char* text, std::uint32_t c
     return g_name_game(width, at_x + g_name_x, y + g_name_y, text, colour, drop, wrap);
 }
 
+// The arrow over the target and the sub-target's cursor are drawn by the window's owner, but over the target in the world, not
+// in the window's layout: with the window drawn at a scale of its own ([client] target.scale) they are put back at their own
+// place (reported 2026-12-01: raising the Target Window's Scale grew the arrow and moved it off the target).
+struct Unscaled {
+    Unscaled() { vanacore_gfx_window_scale_plain(1); }
+    ~Unscaled() { vanacore_gfx_window_scale_plain(0); }
+    Unscaled(const Unscaled&) = delete;
+    Unscaled& operator=(const Unscaled&) = delete;
+};
+
+std::uint8_t g_cursor = 0; // cursor_stub set it: this draw is the sub-target's cursor, not the arrow
+
 // The arrow over the target: left out ([client] target.arrow=0, an addon's vana.gameui.hide('target_arrow')), or kept
 // for a picture in its place (an addon's vana.gameui.image('target_arrow', ...), else the player's target.arrow.image),
-// which draw() puts at its point in VanaCore's interface pass. Otherwise the game's own.
+// which draw() puts at its point in VanaCore's interface pass. Otherwise the game's own. The sub-target's cursor comes here
+// too (cursor_stub), only to be drawn as the game does at its own place: target.arrow and target.arrow.image are the arrow's.
 void __fastcall arrow_hook(void* shape, void*, int x, int y, float sx, float sy, std::uint32_t colour, int centred, int blend,
                            int skip)
 {
+    const bool cursor = g_cursor != 0;
+    g_cursor = 0;
+    if (cursor) {
+        const Unscaled plain;
+        g_arrow_game(shape, x, y, sx, sy, colour, centred, blend, skip);
+        return;
+    }
     if (!g_arrow || gameui::hidden("target_arrow"))
         return;
     gameui::Picture picture;
     if (!gameui::pictured("target_arrow", picture)) {
         if (g_arrow_image.empty()) {
+            const Unscaled plain;
             g_arrow_game(shape, x, y, sx, sy, colour, centred, blend, skip);
             return;
         }
@@ -638,6 +662,39 @@ bool arrow_wanted()
     return !g_arrow || !g_arrow_image.empty() || gameui::hidden("target_arrow") || gameui::pictured("target_arrow", picture);
 }
 
+// In place of the sub-target cursor's call: the arrow's hook told which draw this is, then the hook as the game called it
+// (its ret 20h returns to the game)
+__declspec(naked) void cursor_stub()
+{
+    __asm {
+        mov g_cursor, 1
+        jmp arrow_hook
+    }
+}
+
+// The draws of the arrow's shape draw after the arrow's own call (the sub-target's cursor): each call of that function within
+// `kCursorSearch` of it whose two 1.0 scales are pushed before it as the arrow's are, the two before them a register each
+// (the arrow's push edx; push eax, the cursor's its own colour's). The count patched; 0 leaves the cursor as the game draws
+// it, which target.scale moves.
+constexpr std::ptrdiff_t kCursorSearch = 0x80;
+int patch_cursor(std::uintptr_t arrow)
+{
+    constexpr size_t kScales = 10; // (the two push 1.0s, the rest of kArrowBefore being the two registers)
+    int done = 0;
+    for (std::ptrdiff_t at = 5; at < kCursorSearch; ++at) {
+        const std::uintptr_t call = arrow + at;
+        if (!is_call(call) || call_target(call) != reinterpret_cast<std::uintptr_t>(g_arrow_game))
+            continue;
+        const std::uint8_t* before = reinterpret_cast<const std::uint8_t*>(call - sizeof kArrowBefore);
+        const auto pushes = [](std::uint8_t byte) { return byte >= 0x50 && byte <= 0x57; }; // push r32
+        if (std::memcmp(before, kArrowBefore, kScales) != 0 || !pushes(before[kScales]) || !pushes(before[kScales + 1]))
+            continue;
+        if (write_offset(call, reinterpret_cast<std::uintptr_t>(&cursor_stub)))
+            ++done;
+    }
+    return done;
+}
+
 void install_hooks()
 {
     g_hooked = true;
@@ -647,6 +704,9 @@ void install_hooks()
     if (is_call(arrow) && std::memcmp(reinterpret_cast<const void*>(arrow - sizeof kArrowBefore), kArrowBefore, sizeof kArrowBefore) == 0) {
         g_arrow_game = reinterpret_cast<ShapeDraw>(call_target(arrow));
         write_offset(arrow, reinterpret_cast<std::uintptr_t>(&arrow_hook));
+        if (patch_cursor(arrow) == 0)
+            log::write(L"Target window: the sub-target's cursor isn't drawn as expected: with target.scale it is drawn at the "
+                       L"window's scale");
     } else {
         log::write(L"Target window: the arrow's drawing isn't as expected: target.arrow and target.arrow.image do nothing");
     }
@@ -693,7 +753,8 @@ bool hooks_wanted()
 {
     return g_bar_x != 0 || g_bar_y != 0 || !g_mask || g_width > 0 || g_lock != Lock::Game || arrow_wanted() || g_name_align != 0 ||
            g_name_x != 0 || g_name_y != 0 || g_lock_label_x != 0 || g_lock_label_y != 0 || vanacore_gfx_window_corners(nullptr) != 0 ||
-           !g_lock_text || g_pad_x != 0 || g_pad_y != 0 || g_spacing != 0 || g_title_own || g_one_line || name_font_on();
+           !g_lock_text || g_pad_x != 0 || g_pad_y != 0 || g_spacing != 0 || g_title_own || g_one_line || name_font_on() ||
+           hudwin::scale("target") != 1.0; // (the arrow and the cursor left at their own place, not the window's scale)
 }
 
 // The Target window in the manager's list, or null
@@ -1286,6 +1347,12 @@ bool outline(double* moved_x, double* moved_y)
         box.right = box.left + wide;
         box.bottom = box.top + g_seen_h;
     }
+    // target.scale (hudwin_scale.h): as big as the window is drawn, about its middle top
+    const double scale = hudwin::scale("target");
+    const int laid_w = box.right - box.left, shown_w = static_cast<int>(std::lround(laid_w * scale));
+    box.left += (laid_w - shown_w) / 2;
+    box.right = box.left + shown_w;
+    box.bottom = box.top + static_cast<int>(std::lround((box.bottom - box.top) * scale));
     outline::Drag drag;
     if (!outline::draw("target", box, 0, drag))
         return false;

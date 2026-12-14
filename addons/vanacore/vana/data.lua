@@ -95,6 +95,8 @@ end
 local function dropdown(label, section, key, default, options, restart) local row = choice(label, section, key, default, options, restart); row.dropdown = true; return row end
 -- A choice row drawn as a dropdown however few its options (the aspect ratios: no < and > either side, 12 November)
 local function as_dropdown(row) row.dropdown = true; return row end
+-- A choice row of five options drawn as buttons, when they fit beside its label (four is where a dropdown starts otherwise)
+local function as_buttons(row) row.segments = true; return row end
 -- The aspect-ratio dropdowns' options: `first` (the non-shape ones), then the shapes, narrowest first, under the kind of
 -- screen each is
 local function aspects(first)
@@ -112,12 +114,18 @@ local function header(text) return { kind = 'header', text = text } end
 -- A slider that takes any number typed into its value box, beyond the slider's ends (the slider then shows its end); `low` and
 -- `high`, when given, are as far as the setting itself goes (what VanaCore reads from vanacore.ini)
 local function free(row, low, high) row.free = true; row.low = low; row.high = high; return row end
+-- A slider with more of its track for its low values (draw.lua M.slider's curve: the power its value goes up by along it), and
+-- that track longer than the rest, `wide` across with its value
+function M.curved(row, curve, wide) row.curve = curve; row.wide = wide; return row end
+-- A slider's value as its digits need, no zeros after the point (6.25, 5, 10)
+local function trimmed(row) row.format = function (v) return (string.format('%.2f', v):gsub('0+$', ''):gsub('%.$', '')) end; return row end
 -- A slider shown in other units than vanacore.ini keeps it in: shown = kept * a + b (Mass Grass's Range in tens of yalms, its
 -- Height as a percent). Its default, ends, step and typed limits are the shown ones; the key keeps its own units, for VanaCore
 -- and the presets. A follower's nil (put_back) takes the key out
 local function shown_as(row, a, b)
     b = b or 0
     local kept = { kind = 'slider', section = row.section, key = row.key, step = 0.0001 } -- (what M.write formats and writes)
+    row.to_kept = function (value) return (value - b) / a end -- (a shown value in the key's units: reset_rows' strength_kept)
     row.get = function ()
         local value = tonumber(vana.config.get(row.section, row.key) or '')
         if value == nil then
@@ -285,6 +293,11 @@ end
 -- status.font, which follows the menus' in turn), as VanaCore reads it (chatfont.cpp key_for). An area that follows
 -- another that follows a third (the Target window's title the titles', those the buttons'): FOLLOWS, the second's
 local FOLLOWS = { ['titles.font'] = 'buttons.font' }
+-- The areas that follow the menus' switch (menu.font) while their own is unset (chatfont.cpp read_want): the menus' switch
+-- (Menus > Menu Font Style) sets those still unset to what they are first, so they stay as they were (area_switch)
+local MENU_FOLLOWERS = { 'items.font', 'tips.font', 'help.font', 'buttons.font', 'status.font', 'clock.font', 'input.font',
+                         'phrases.font', 'trade.font', 'gil.font', 'profile.font', 'equip.font', 'equip.stats.font', 'buffs.font',
+                         'lists.font', 'macrobar.name.font' }
 local function area_sharp(prefix, follows)
     local value = vana.config.get('client', prefix) or ''
     if value == '' and type(follows) == 'string' then
@@ -297,8 +310,8 @@ local function area_sharp(prefix, follows)
 end
 -- An area's True Font switch, at the end of its font line (row.switch: vana.lua draw_font_row; each was a Letters row of
 -- Game's and True Font above it till the switch was asked for, 2026-11-08): on, `prefix` sharp, off game, read as
--- area_sharp has it; `pinned`: a key following this one while unset (the titles the buttons'), set to what it is first so it
--- stays as it was (as True Font's page's switches do). `section`: a [graphics] key's own (the damage numbers', the
+-- area_sharp has it; `pinned`: a key following this one while unset (the titles the buttons'), or a list of them (the
+-- menus': MENU_FOLLOWERS), set to what it is first so it stays as it was (as True Font's page's switches do). `section`: a [graphics] key's own (the damage numbers', the
 -- nameplates': no following), the renderer's settings read again. A line's reset leaves it as it is, as a sub-panel's switch;
 -- Vanilla UI takes it out (its `section` and `key`: vana.lua vanilla_ui).
 local function area_switch(prefix, follows, pinned, section)
@@ -312,8 +325,11 @@ local function area_switch(prefix, follows, pinned, section)
             return area_sharp(prefix, follows)
         end,
         set = function (on)
-            if pinned ~= nil and (vana.config.get('client', pinned) or '') == '' then
-                vana.config.set('client', pinned, area_sharp(prefix, follows) and 'sharp' or 'game')
+            local now = area_sharp(prefix, follows) and 'sharp' or 'game'
+            for _, key in ipairs(type(pinned) == 'table' and pinned or { pinned }) do
+                if (vana.config.get('client', key) or '') == '' then
+                    vana.config.set('client', key, now)
+                end
             end
             vana.config.set(section or 'client', prefix, on and 'sharp' or 'game')
             if section == 'graphics' then
@@ -354,7 +370,7 @@ end
 local function outline_row(prefix, from)
     local key = prefix .. '.outline'
     local row = free(slider('Outline', 'client', key, 0, 0, 3, 0.5, '%.2f px'), 0, 4)
-    row.tip = 'A black outline round these letters, this many pixels wide. 0 is none. Until it\'s moved, the Default Font\'s Outline (True Font page).'
+    row.tip = 'Outline'
     row.get = function ()
         local value = tonumber(vana.config.get('client', key) or '')
         if value == nil and from ~= nil then
@@ -364,6 +380,68 @@ local function outline_row(prefix, from)
         return within(row, value or tonumber(vana.config.get('client', 'truefont.outline') or '') or 0)
     end
     row.follows = true
+    return row
+end
+
+local function pair(label, tip, sliders)
+    local row = { kind = 'layout', label = label, tip = tip, sliders = sliders, title_w = 84, slots = #sliders, label_gap = 7, parts = sliders }
+    row.reset = function ()
+        for _, sub in ipairs(sliders) do
+            vana.config.set(sub.section, sub.key, nil)
+        end
+    end
+    return row
+end
+
+-- An area's Text Shadow on one line, drawn in a box under its font line (vana.lua with_shadows: row.shadow): its switch at the
+-- end, Opacity a bar, Blur and Thickness drop-downs; chatfont.cpp read_outline's <prefix>.shadow, .shadow.opacity, .blur and
+-- .thickness. Each shows what VanaCore draws unset: its own key, else the area it follows (`follows`, and that one's follows)
+local function shadow_row(prefix, follows)
+    local function from(suffix)
+        local keys = { prefix }
+        if type(follows) == 'string' then
+            keys[#keys + 1] = follows
+            if FOLLOWS[follows] then
+                keys[#keys + 1] = FOLLOWS[follows]
+            end
+        end
+        for _, k in ipairs(keys) do
+            local value = vana.config.get('client', k .. suffix)
+            if value ~= nil and value ~= '' then
+                return value
+            end
+        end
+    end
+    local function part(label, suffix, default, max, step, fmt)
+        local sub = slider(label, 'client', prefix .. suffix, default, 0, max, step, fmt)
+        sub.get = function () return tonumber(from(suffix) or '') or default end
+        sub.follows = true
+        return sub
+    end
+    local opacity, blur, thick = part('Opacity', '.shadow.opacity', 70, 100, 5, '%d%%'), part('Blur', '.shadow.blur', 2, 10, 1, '%d px'),
+        part('Thickness', '.shadow.thickness', 0, 5, 1, '%d px')
+    local row = pair('Shadow', nil, { opacity, blur, thick })
+    opacity.bar, opacity.no_reset = true, true
+    blur.short = 'Blur'
+    thick.short, thick.icon = 'Thickness', 'thickness'
+    row.drops, row.no_reset = true, true
+    row.toggle = {
+        get = function ()
+            -- the switch is each area's own, but the buttons' chain (titles, main menu, Action Menu) shares it
+            local value = vana.config.get('client', prefix .. '.shadow')
+            if (value == nil or value == '') and (follows == 'buttons.font' or prefix == 'titles.font') then
+                value = from('.shadow')
+            end
+            return value == '1'
+        end,
+        set = function (on) vana.config.set('client', prefix .. '.shadow', on and '1' or '0') end,
+    }
+    local sliders_reset = row.reset
+    row.reset = function ()
+        sliders_reset()
+        vana.config.set('client', prefix .. '.shadow', nil)
+    end
+    row.lock_if = function () return not area_sharp(prefix, follows) end
     return row
 end
 
@@ -392,6 +470,7 @@ local function area_font(prefix, size, follows, pinned)
     end
     local row = font_line(parts[1], parts[2], parts[3], parts[4], parts[5], outline_row(prefix, type(follows) == 'string' and follows or nil))
     row.switch = area_switch(prefix, follows, pinned)
+    row.shadow, row.no_reset = shadow_row(prefix, type(follows) == 'string' and follows or nil), true -- (a box with it: vana.lua with_shadows)
     return row
 end
 -- A list's numbers' own True Font size (<list>.font.numbers.size: chatfont.cpp read_numbers), under its font line: unset,
@@ -577,6 +656,74 @@ function FSR.quality()
     return row
 end
 
+-- Shadows' Time of day (under Custom sun position): freecam's Time on /vana, an hour of the Vana'diel day held on this screen
+-- alone (freecam\daytime.lua, loaded here for its own: the game's timer off and its clock set, as a cutscene does). A switch
+-- and a slider in hours (hh:mm); dragging the slider holds the time too. Not a setting: nothing in vanacore.ini, no reset,
+-- no preset; the switch off or a zone change gives the zone's own hour back. One table
+-- (M.daytime): the main chunk is near Lua's 200 locals.
+M.daytime = { at = 12 }
+function M.daytime.lib()
+    if M.daytime.mod == nil then
+        M.daytime.mod = false
+        local chunk, err = loadfile(vana.paths.addons .. '\\vanacore\\freecam\\daytime.lua')
+        local ok, got = false, err
+        if chunk ~= nil then
+            ok, got = pcall(chunk)
+        end
+        if ok and type(got) == 'table' then
+            M.daytime.mod = got
+        else
+            print('vana: freecam\\daytime.lua: ' .. tostring(got))
+        end
+    end
+    return M.daytime.mod or nil
+end
+function M.daytime.locked()
+    local lib = M.daytime.lib()
+    return lib == nil or (lib.held() == nil and not lib.ready())
+end
+function M.daytime.switch()
+    local switch = kept(toggle('Time of day', 'vana', 'daytime', false))
+    switch.get = function ()
+        local lib = M.daytime.lib()
+        return lib ~= nil and lib.held() ~= nil
+    end
+    switch.set = function (on)
+        local lib = M.daytime.lib()
+        if lib == nil then
+            return
+        elseif on then
+            lib.set(math.floor(M.daytime.at * 60 + 0.5) % 1440)
+        else
+            lib.off()
+        end
+    end
+    switch.lock_if = M.daytime.locked
+    return switch
+end
+function M.daytime.hour()
+    local hour = kept(slider('Time', 'vana', 'daytime.at', 12, 0, 24, 0.25))
+    hour.format = function (value)
+        local lib = M.daytime.lib()
+        local minute = math.floor(value * 60 + 0.5) % 1440
+        return lib ~= nil and lib.name(minute) or string.format('%02d:%02d', math.floor(minute / 60), minute % 60)
+    end
+    hour.get = function ()
+        local lib = M.daytime.lib()
+        local held = lib ~= nil and lib.held() or nil
+        return held ~= nil and held / 60 or M.daytime.at
+    end
+    hour.set = function (value)
+        M.daytime.at = math.max(0, math.min(24, tonumber(value) or 12))
+        local lib = M.daytime.lib()
+        if lib ~= nil then
+            lib.set(math.floor(M.daytime.at * 60 + 0.5) % 1440)
+        end
+    end
+    hour.lock_if = M.daytime.locked
+    return hour
+end
+
 -- A sub-panel inside a panel: its heading, a line across the panel with its title (and a tag after it) on it, and an
 -- on/off switch (switch = { get, set }) that greys the rows after it to the next sub-panel or the panel's end
 local function subheader(text, tag, switch, section, key)
@@ -601,6 +748,13 @@ local function advanced_group(tip)
     sub.tip = tip
     return sub
 end
+-- the banner at the top of each Advanced Settings box (2026-11-27: "i dont wanna be messaged about stuff people mess
+-- about with"); callout is defined further down, so the row is made here as callout makes it
+local function advanced_warning()
+    return { kind = 'callout', title = 'At your own discretion', tone = 'warning', show_if = advanced_on,
+             text = 'You change these at your own risk. If something looks wrong, reset them '
+                    .. 'first (Client > VanaCore > Reset ALL Advanced Settings).' }
+end
 -- a sub-panel switched as an effect panel's heading is (effect): off writes <key>.enabled=0 and keeps the strength; on takes
 -- that out and sets the strength to `on` where it's 0. Marked an effect, so a reset keeps an effect that's on, on
 -- A strength slider that was an effect's switch and heading's (effect_sub) with no switch now: above 0 is on, 0 is off.
@@ -611,6 +765,19 @@ function M.unswitched(row, key)
         vana.config.set(FX, key .. '.enabled', nil)
     end
     row.changed = function () vana.config.set(FX, key .. '.enabled', nil) end
+    return row
+end
+
+-- A row of Adjust Indoor & Dungeon Lighting: moving it turns the switch on
+function M.indoor(row)
+    row.changed = function ()
+        local on = (tonumber(vana.config.get(FX, 'indoor_lighting') or '') or 0) > 0 and tonumber(vana.config.get(FX, 'indoor_lighting.enabled') or '') ~= 0
+        if not on then
+            vana.config.set(FX, 'indoor_lighting.enabled', nil)
+            vana.config.set(FX, 'indoor_lighting', '1')
+            vana.graphics.reload()
+        end
+    end
     return row
 end
 
@@ -648,9 +815,10 @@ local function status_text(row)
     return row.label .. ': ' .. (ok and tostring(value) or '?')
 end
 -- DLSS 5 (neural rendering), in the DLSS panel: [graphics] dlss5 its switch. Where it can't run (vana.graphics.info().dlss5:
--- an NVIDIA RTX 40 or 50, NVIDIA's DLL, NGX's say) it's greyed and locked while it's off, dlss5_why() says why under it,
--- and its own rows, each dlss5_why(row), are left out (VanaCore doesn't ship nvngx_dlssnr.dll: a player adds it). It's
--- locked off while DLSS is off too (it runs on DLSS), and switching DLSS (or FSR) on or off sets it off.
+-- an NVIDIA RTX 40 or 50, NVIDIA's DLL, NGX's say) the whole section is locked, its switch shown off, and dlss5_why()'s
+-- callout under the heading says why (VanaCore doesn't ship nvngx_dlssnr.dll: a player adds it); its own rows, each
+-- dlss5_why(row), stay in place, locked. It's locked off while DLSS is off too (it runs on DLSS), and switching DLSS (or
+-- FSR) on or off sets it off.
 local function dlss5_on() return (tonumber(vana.config.get('graphics', 'dlss5') or '') or 0) ~= 0 end
 -- The rows are built from what vana.graphics.info() says then: the page is built again when that changes (vana.lua's
 -- tick). A DLSS helper just started (DLSS switched on, from FSR) reads as able to till NGX answers, seconds later.
@@ -659,7 +827,7 @@ function M.dlss5_seen()
     return tostring(info.dlss5) .. '|' .. tostring(info.dlss5_why)
 end
 -- The Client page's Resolution: in a windowed mode, the window's inside while it's maximized (not kept: restored, it's
--- its size again), else the size its edges were dragged to ([window] lastsize, with Resizable edges on: window.cpp's
+-- its size again), else the size its edges were dragged to ([window] lastsize, with Resizable window on: window.cpp's
 -- resized_client); else [ffxi] resolution.game. Then 'maximized' or 'resized' when it's one of those, else nil. The page
 -- is built again when it changes (vana.lua's tick).
 function M.resolution_shown()
@@ -673,7 +841,7 @@ function M.resolution_shown()
     if place and place.maximized and not place.minimized and (place.client_width or 0) > 0 and (place.client_height or 0) > 0 then
         return place.client_width .. 'x' .. place.client_height, 'maximized'
     end
-    if kept ~= '' and windowed and (tonumber(vana.config.get('window', 'resizable') or '') or 0) ~= 0 then
+    if kept ~= '' and windowed and (tonumber(vana.config.get('window', 'resizable') or '') or 1) ~= 0 then
         return kept, 'resized'
     end
     -- unset is the screen's resolution (auto)
@@ -690,9 +858,11 @@ function M.monitor_seen()
 end
 local function dlss5_header()
     M.dlss5_built = M.dlss5_seen()
+    local can = vana.graphics.info().dlss5 ~= false -- (nil: a VanaCore before it said)
     -- drawn as the DLSS panel's own heading is (headline: vana.lua draw_headline): the title, a Reset button and the switch
+    -- (shown off where it can't run: the key is left as it is, and takes effect once it can)
     local row = subheader('DLSS 5', nil, {
-        get = dlss5_on,
+        get = function () return can and dlss5_on() end,
         set = function (on) vana.config.set('graphics', 'dlss5', on and '1' or '0') end,
     }, 'graphics', 'dlss5')
     row.headline = true
@@ -706,20 +876,24 @@ local function dlss5_header()
         end
         M.reset_rows(list)
     end
-    local can = vana.graphics.info().dlss5 ~= false -- (nil: a VanaCore before it said)
-    -- (on, it's never locked: that's how a DLSS 5 left on is turned off)
-    row.lock_if = function () return not dlss5_on() and (not can or not M.dlss_enabled()) end
+    -- locked where it can't run; else while DLSS is off, unless it's on (that's how a DLSS 5 left on is turned off)
+    row.lock_if = function () return not can or (not dlss5_on() and not M.dlss_enabled()) end
     return row
 end
 local function dlss5_why(row)
     local info = vana.graphics.info()
-    if row then -- one of DLSS 5's own rows: shown where it can run, or while it's on (to turn it off)
-        return (info.dlss5 ~= false or dlss5_on()) and row or { kind = 'none' }
+    if row then -- one of DLSS 5's own rows: locked where it can't run (the callout under the heading says why)
+        if info.dlss5 == false then
+            row.lock_if = function () return true end
+        end
+        return row
     end
-    if info.dlss5 ~= false then
+    -- (without DirectX 12 the DLSS panel's own red bar says so)
+    if info.dlss5 ~= false or info.running ~= 'd3d12' then
         return { kind = 'none' }
     end
-    return note('Not available here: ' .. (info.dlss5_why ~= '' and info.dlss5_why or 'unknown') .. '.', 'block')
+    local why = info.dlss5_why ~= '' and info.dlss5_why or 'not available here'
+    return callout('DLSS 5 not available', why:sub(1, 1):upper() .. why:sub(2) .. '.', 'warning')
 end
 -- marks: names over the slider after it, each at its value (min..max, the slider's)
 local function marks(min, max, list) return { kind = 'marks', min = min, max = max, marks = list } end
@@ -728,7 +902,7 @@ local function marks(min, max, list) return { kind = 'marks', min = min, max = m
 local SCREEN_SIZES = { '1280x720', '1280x800', '1366x768', '1440x900', '1600x900', '1680x1050', '1920x1080', '1920x1200',
                        '2400x1350', '2560x1080', '2560x1440', '2560x1600', '3440x1440', '3840x2160' }
 
--- An option that needs DirectX 11 or 12: greyed and locked until the game draws with one, a "DX11+" pill after its name
+-- An option that needs DirectX 11 or 12: greyed (still settable, so it can be turned off) until the game draws with one, a "DX11+" pill after its name
 -- (vana.lua's dx_pill) saying why
 local function needs_dx(row)
     row.needs_dx = true
@@ -736,7 +910,7 @@ local function needs_dx(row)
 end
 
 -- DLSS is Direct3D 12's alone (DirectX 11 has the effects above, not this): drawing with any other renderer, the rows of
--- its panel (needs_dx12) are drawn half there and do nothing, and a red bar (dx12_alert) at the top of the panel says so; a
+-- its panel (needs_dx12) are drawn half there and do nothing (still settable), and a red bar (dx12_alert) at the top of the panel says so; a
 -- row that shows nothing under DirectX 12.
 local FADED = 0.5
 -- vana.graphics.info() builds a table; the renderer doesn't change while the window is up, so it's asked once a second
@@ -1361,6 +1535,22 @@ local function moved(row, switch)
     return row
 end
 
+-- A game window's Scale ([client] <id>.scale, hudwin_scale.h): drawn at it as it's dragged, written when it's let go.
+-- `with`: what it goes with while its Position is off (the main menu, Menu Content), its scale then that one's: locked
+local function scaled(id, with)
+    local row = slider('Scale', 'client', id .. '.scale', 100, 50, 200, 1, '%d%%')
+    if with ~= nil then
+        row.lock_if = function () return (tonumber(vana.config.get('client', id .. '.move') or '') or 0) == 0 end
+        row.tip = 'How big it is. While its Position is off, it goes with the ' .. with .. ' at its size.'
+    else
+        row.tip = function () return M.TIPS.rows['client.' .. id .. '.scale'] or 'How big it is, 100% its usual size.' end
+    end
+    if vana.chat ~= nil and vana.chat.preview ~= nil then
+        row.preview = function (value) vana.chat.preview(row.key, value) end
+    end
+    return row
+end
+
 -- A chat window's place on one row, drawn as the Layout page's windows are (vana.lua, kind 'layout'): its name, its edges'
 -- sliders along the row, then its Move switch ([client] `key`), which locks the sliders while it's off. The panel's reset
 -- puts the edges back and the switch off, so a reset pins the window back where the game puts it (row.reset, not
@@ -1393,15 +1583,6 @@ local function mover(label, key, tip, sliders, outline)
 end
 
 -- Sliders on one row (a nudge's X and Y), drawn as a mover is but with no switch; each keeps its own reset
-local function pair(label, tip, sliders)
-    local row = { kind = 'layout', label = label, tip = tip, sliders = sliders, title_w = 84, slots = #sliders, label_gap = 7, parts = sliders }
-    row.reset = function ()
-        for _, sub in ipairs(sliders) do
-            vana.config.set(sub.section, sub.key, nil)
-        end
-    end
-    return row
-end
 
 -- Game Options > Buttons: tabs across it (vana.lua's kind 'tabs'), each the menus' buttons' rows of one set of [client] keys
 -- (buttons.cpp): Global, buttons.*; Main Menu, mainmenu.buttons.* (the main menu and the menus it opens in its place);
@@ -1445,9 +1626,19 @@ local function button_tabs()
         local function button(row) return mirror(row, prefix, 'buttons') end
         -- locked while off (Global's in use), and by its own lock as well
         local function lock(row)
-            local before = row.lock_if
             if own then
-                row.lock_if = function () return not enabled() or (before ~= nil and before()) end
+                -- (the row's own lock, and each of its sliders' that has one: a slider's own lock_if stood in for the row's, so
+                -- the flat style's sliders stayed bright while the tab was off)
+                local function wrap(item)
+                    local before = item.lock_if
+                    item.lock_if = function () return not enabled() or (before ~= nil and (before == true or (before ~= false and before()))) end
+                end
+                wrap(row)
+                for _, sub in ipairs(row.sliders or {}) do
+                    if sub.lock_if ~= nil then
+                        wrap(sub)
+                    end
+                end
             end
             return row
         end
@@ -1483,17 +1674,51 @@ local function button_tabs()
                 end
                 vana.config.set('client', prefix, on and '1' or '0')
             end
-            enable.rebuild = true -- the rows below lock and unlock by it
-            enable.colour = M.P.green -- (light green, name and switch: plain to see, asked for 2026-11-07)
-            group[#group + 1] = enable
+            -- Enable is the banner's own switch (vana.lua's banner: row.switch): orange while off, green on (row.state)
+            local banner = callout('Enable', '', 'warning')
+            banner.switch = { get = enable.get, set = enable.set }
+            banner.state = function ()
+                if enabled() then
+                    return 'success', "On: these settings apply instead of Global's."
+                end
+                return 'warning', "Off: Global's settings apply. Turn on to set these."
+            end
+            banner.tip = "On: this tab's settings are used alone, whatever Global's are. Off: they look as Global says."
+            group[#group + 1] = banner
         end
         local style = lock(button(choice('Style', 'client', key('style'), 'game', { { 'game', 'Game' }, { 'flat', 'Flat' } })))
         style.rebuild = true -- the flat style's rows lock and unlock by it
         group[#group + 1] = style
+        -- the area's font line with its Text Shadow rows (chatfont.cpp read_outline) in one box: Global's, and an own tab's
+        local function shadow_box(line)
+            line.shadow = nil -- (this box's own below)
+            -- the font line and its Text Shadow (chatfont.cpp read_outline) in one box (vana.lua draw_section: box_span): the
+            -- shadow one row, its switch at the end (a layout row's toggle: its sliders grey with it off), offset 0 (.shadow.x, .y)
+            local function shade(row) return mirror(row, font, 'buttons.font') end
+            local shadow = pair('Shadow', nil, { shade(slider('Opacity', 'client', font .. '.shadow.opacity', 70, 0, 100, 5, '%d%%')),
+                                                       shade(slider('Blur', 'client', font .. '.shadow.blur', 2, 0, 10, 1, '%d px')),
+                                                       shade(slider('Thickness', 'client', font .. '.shadow.thickness', 0, 0, 5, 1, '%d px')) })
+            shadow.sliders[1].bar, shadow.sliders[1].no_reset = true, true -- (Opacity a bar before the drop-downs)
+            shadow.drops, shadow.no_reset, line.no_reset = true, true, true -- (drop-downs, and no reset icon: no room)
+            shadow.sliders[2].short = 'Blur'
+            shadow.sliders[3].short, shadow.sliders[3].icon = 'Thickness', 'thickness' -- (an icon in place of its name, draw.lua DRAWN)
+            shadow.toggle = {
+                get = function () return (vana.config.get('client', (enabled() and font or 'buttons.font') .. '.shadow') or '') == '1' end,
+                set = function (on) vana.config.set('client', font .. '.shadow', on and '1' or '0') end,
+            }
+            local sliders_reset = shadow.reset
+            shadow.reset = function ()
+                sliders_reset()
+                vana.config.set('client', font .. '.shadow', nil)
+            end
+            line.box_span = 2
+            group[#group + 1] = line
+            group[#group + 1] = lock(shadow)
+        end
         -- its labels' letters and True Font: Global's buttons.font (the titles pinned to it); an own tab's area its own keys
         -- while on, buttons.font's shown while off
         if not own then
-            group[#group + 1] = area_font(font, 11, true, 'titles.font')
+            shadow_box(area_font(font, 11, true, 'titles.font'))
         else
             local function area() return enabled() and font or 'buttons.font' end
             local line = area_font(font, 11, 'buttons.font')
@@ -1513,7 +1738,7 @@ local function button_tabs()
                 return within(outline, value or tonumber(vana.config.get('client', 'truefont.outline') or '') or 0)
             end
             outline.follows = nil
-            group[#group + 1] = line
+            shadow_box(line)
         end
         for _, row in ipairs({
             lock(pair('Colour', nil, { button(colour_pick('Buttons', 'client', key('color'), '#4B65A0')),
@@ -1545,6 +1770,47 @@ local function button_tabs()
         end
     end
     return rows
+end
+-- Game Options > Chat: tabs across its top (Chat, Tabs, Input, Auto Translate), each tab's rows (row.tab_of; vana.lua's kind
+-- 'tabs', as Buttons'). `list` is the page's rows; those from header('Chat') to header('Menus') are sorted into the tabs by the
+-- sub-heading they are under; "Typing and logs" is split: the typing rows go to Input, the logs' to Chat
+local function chat_tabs(list)
+    local names = { 'Chat', 'Tabs', 'Input', 'Auto Translate' }
+    local heads = { 'Chat', 'Chat Tabs', 'Chat Input', 'Auto Translate' }
+    local of = {}
+    for index, name in ipairs(names) do
+        of[index] = { id = 'chat', index = index, head = subheader(heads[index]) }
+    end
+    local by = { ['Text'] = 1, ['Game font'] = 1, ['Chat windows'] = 1, ['Prefixes'] = 1, ['Timestamps'] = 1, ['Chat tabs'] = 2,
+                 ['Chat input'] = 3, ['Auto-translate list'] = 4, ['Typing and logs'] = 3 }
+    local out, active, tab = {}, false, 1
+    for _, row in ipairs(list) do
+        if row.kind == 'header' and row.text == 'Chat' then
+            active = true
+            out[#out + 1] = row
+            out[#out + 1] = { kind = 'tabs', id = 'chat', source = 'tabs', labels = names }
+        elseif row.kind == 'header' then
+            active = false
+            out[#out + 1] = row
+        elseif not active then
+            out[#out + 1] = row
+        else
+            if row.kind == 'subheader' and by[row.text] ~= nil then
+                tab = by[row.text]
+                if row.text == 'Typing and logs' then
+                    row.text = 'Typing'
+                end
+            elseif row.key == 'chat.scrollback' then
+                tab = 1
+                local logs = subheader('Logs')
+                logs.tab_of = of[1]
+                out[#out + 1] = logs
+            end
+            row.tab_of = of[tab]
+            out[#out + 1] = row
+        end
+    end
+    return out
 end
 -- Game Options > Sliders: the Config windows' sliders ([client] sliders.*, sliders.cpp); the flat style's rows locked with the game's
 local function slider_rows()
@@ -1639,10 +1905,11 @@ end
 
 -- A Developer > Logging row for what writes to VanaCore's log: greyed and locked while Enable logs is off ([logging]
 -- enabled, on unless it says 0). `costs`: it costs the game something even with logs off (hooks, Windows' DRED), so it
--- stays free to switch off; `d3d12`: it only does anything with renderer=d3d12, and is locked off without it
+-- stays free to switch off; `d3d12`: it only does anything with renderer=d3d12, and is locked off without it (on, it
+-- stays free to switch off: any setting can be turned off from any renderer)
 local function logged(row, costs, d3d12)
     row.lock_if = function ()
-        if costs and ini_on(row.section, row.key, false) then
+        if (costs or d3d12) and ini_on(row.section, row.key, false) then
             return false
         end
         return not ini_on('logging', 'enabled', true)
@@ -1654,6 +1921,34 @@ end
 -- What each setting does, in a line or two, shown when the mouse rests on its name: 'section.key' -> text. A row that
 -- sets its own `tip` keeps it. Panel titles (TIPS.panels) are keyed by their text. (One table: M.rebuild() is at LuaJIT's upvalue limit.)
 local TIPS = {}
+
+-- A slider with two pins (vana.lua's kind 'range', draw.lua M.range_slider), a least and a most: the settings <key>.min and
+-- <key>.max, each flock (Mass Birds) its own between them. Its parts are plain sliders, read, written and reset as one is; its
+-- tip is <key>'s. (M.pinned, not a local: M.rebuild is at LuaJIT's upvalue limit)
+function M.pinned(label, section, key, lo, hi, min, max, step, fmt)
+    local function part(which, default)
+        return { kind = 'slider', label = label, section = section, key = key .. '.' .. which, default = default, min = min,
+                 max = max, step = step, fmt = fmt }
+    end
+    local row = { kind = 'range', label = label, min = min, max = max, step = step, fmt = fmt,
+                  parts = { part('min', lo), part('max', hi) } }
+    row.source = row.parts[1].key -- (its id: draw_row's, by its first part)
+    row.tip = function () return TIPS.rows[section .. '.' .. key] end
+    row.reset = function ()
+        for _, p in ipairs(row.parts) do
+            vana.config.set(p.section, p.key, nil)
+        end
+    end
+    return row
+end
+
+-- A choice of numbers as buttons (Mass Birds' Swarm chance: a share kept 0 to 1): a value between them, typed in vanacore.ini,
+-- lights the nearest (read's row.nearest)
+function M.nearest(row)
+    row.nearest = true
+    return row
+end
+
 TIPS.rows = {
     -- Client: Party Lists, Macro Bar
     ['client.alliance.macrobar'] = 'The alliance menus no longer hide while the macro bar is visible.',
@@ -1738,7 +2033,7 @@ TIPS.rows = {
         .. 'Fill the window: stretched to the window\'s shape.\n'
         .. '5:4 to 48:9: always that shape, centred.\n'
         .. 'Works with UI resolution on Fit the game window (or a size of that shape).',
-    ['window.resizable'] = 'Lets you drag the window edges to resize it.',
+    ['window.resizable'] = 'Lets you drag the window edges to resize it, and maximize it.',
     ['window.position'] = 'Where the game window sits on your screen.\nDefault: where the game puts it.\nRemembered: where you last left it.\nCentered: the middle of the screen.',
     ['window.monitor'] = 'Moves the game window to another monitor.\nScreen-sized resolutions change to fit it.',
     ['ffxi.gamepad.guid'] = 'Which controller the game uses.\n'
@@ -1755,13 +2050,16 @@ TIPS.rows = {
     ['input.fishing.dpad'] = 'With a fish on the line, the D-pad\'s left and right fight it as the stick does.\n'
         .. 'Off: only the movement controls do, as in the game.',
     ['client.fps.max'] = 'The most frames per second the game will draw.\n'
-        .. 'Unlocked: no limit (V-Sync holds it to your screen). Above 60 FPS the game\'s animations and effects run fast.\n'
+        .. 'Above 60, and Unlocked (no limit: V-Sync holds it to your screen), keep the game at its normal speed while Smooth above 60 FPS is on (Game Options > Settings).\n'
         .. 'It counts the frames before frame generation: 60 FPS with 2x shows 120.',
     ['client.fps.cutscene'] = 'The most frames per second during a cutscene, in place of Max FPS (back to it when the cutscene ends).\n'
         .. 'Unlocked: no limit, so cutscenes play faster. Also applies while you talk to an NPC. /vana fps cutscene sets any rate.',
     ['client.fps.background'] = 'The frame rate while another window is in front.\n'
         .. 'Reduced FPS: 30 frames a second, so the game takes less of your PC while you do something else.',
     ['client.framepacing'] = 'At 60 FPS, keeps characters\' motion and weapon skills, spells and effects at real speed when the frame rate drops, instead of slowing down.',
+    ['client.framepacing.smooth'] = 'Above 60 FPS (Max FPS 120, 144 and so on, or Unlocked), keeps the game at its normal speed: animations, effects, the camera and the interface. TrueFPS\'s timing, by SQLCommit.\n'
+        .. 'Off: above 60 is 60, and Unlocked runs the game fast.',
+    ['client.autorun.walk'] = 'Keeps auto-run in walk mode (walk, then the auto-run key) playing the walk motion below 60 FPS, instead of a slow run.',
     ['client.packetflow'] = 'Sends to the server as soon as it has answered, instead of waiting out the game\'s own delay. Zoning is much faster. What the PacketFlow plugin did.',
     ['client.simplelog.fix'] = 'Stops SimpleLog throwing away spells, weapon skills and abilities it wrongly takes for repeats, which left them with no animation and no chat line. Packets the server really sends twice are still caught.',
     ['client.packets.keepactions'] = 'When an addon blocks a spell, weapon skill or ability from the server, the game still gets it, so its animation always plays. Its chat line stays hidden, as the addon wanted.',
@@ -1802,6 +2100,10 @@ TIPS.rows = {
         .. 'Off elsewhere: on a Steam Deck it stopped PlayOnline from starting at all. Auto: on only when the game runs\n'
         .. 'under Wine on macOS.',
     ['input.keyboard.silentbinds'] = 'No "Bound <key> to ..." line in the chat log for each /bind and /unbind.',
+    ['input.keyboard.windowskeyenabled'] = 'The Windows keys work as they do anywhere else.\n'
+        .. 'Off keeps them from Windows while the game is in front, in full screen, a window or borderless alike:\n'
+        .. 'the Start menu stays shut and every Windows key combination can be bound (/bind lwin, /bind @d).\n'
+        .. 'On, a bind with the Windows key works only where Windows does not use the combination itself.',
     ['input.keyboard.hookthread'] = 'Which thread the game\'s low-level keyboard hook runs on. Needs a restart.\n'
         .. 'Own thread: typing in other programs does not wait on the game\'s frames.\n'
         .. 'Game\'s thread: as the game sets it.\n'
@@ -1813,6 +2115,8 @@ TIPS.rows = {
     ['addons.plugins.silent'] = 'No "Loaded:" line in the chat log as a plugin loads or unloads. Errors still show.',
     ['discord.enabled'] = 'Shows your character, jobs and zone on your Discord profile. Needs the Discord app running.',
     ['discord.name'] = 'Puts your character\'s name in the Discord status. Off: the jobs and the zone only.',
+    ['discord.app'] = 'The game your Discord profile shows you playing, with its logo. Custom: your own Discord application.',
+    ['discord.app.id'] = 'Your Discord application\'s ID (General Information in the Discord Developer Portal). Its art named "logo" is shown.',
     -- Client: Developer
     ['logging.enabled'] = 'Writes VanaCore\'s log file. Useful when reporting a bug.',
     ['logging.crashdumps'] = 'What a crash leaves behind for debugging.\n'
@@ -1860,7 +2164,6 @@ TIPS.rows = {
         .. 'J: a newer model.\n'
         .. 'F: an old model. Softer, but the fastest.\n'
         .. 'E: an old model. Softer.',
-    ['graphics.effects.dlss_compare'] = 'Shows the picture without DLSS (or FSR) at the same size, to compare.',
     ['graphics.effects.dlss5_style'] = 'The look DLSS 5 gives the picture.\n'
         .. 'Natural: a subtle, true-to-life look.\n'
         .. 'Cinematic: a stronger, film-like look.\n'
@@ -1920,8 +2223,14 @@ TIPS.rows = {
         .. 'glow, never on its own. Darkening isn\'t limited. Off: no limit.',
     -- Draw distance
     ['graphics.drawdistance.enabled'] = 'On: the distances below apply. Off: the game\'s own.',
+    ['graphics.trees.extend'] = 'The giant trees the game cuts off where its fog used to hide them grow on up into the sky, branches and all. The Sanctuary of Zi\'Tah so far.',
     ['graphics.drawdistance'] = 'How far away scenery (buildings, trees, ground) is drawn. 1x is the game\'s.',
+    ['graphics.drawdistance.objects'] = 'How far away trees, rocks and other objects are drawn, as many times their own distance. '
+        .. 'Never farther than Scenery.\n'
+        .. 'Game: the game\'s own, about 3x at 10x Scenery. Higher costs frames.',
     ['graphics.drawdistance.mobs'] = 'How far away players, NPCs and monsters are drawn. 1x is the game\'s.',
+    ['graphics.crowd'] = 'The most characters shown at once. The game shows the nearest and leaves the rest of a crowd out. 50 is the game\'s.',
+    ['graphics.crowd.fps'] = 'Shows fewer characters, the farthest first, while the game runs under this frame rate.',
     ['graphics.drawdistance.ship'] = 'How far away scenery is drawn on the ferries and the open sea routes, in place of Scenery. 1x is the game\'s.',
     ['graphics.drawdistance.target'] = 'How far away you can target them. As far as drawn reaches NPCs and doors behind walls.',
     ['graphics.drawdistance.full'] = 'Draws every piece of the zone in view out to the Scenery distance, instead of the game\'s '
@@ -1946,6 +2255,8 @@ TIPS.rows = {
         .. 'Someone who asks you to trade shows up.',
     ['graphics.hide.pets'] = 'Pets of players outside your party and alliance are never loaded or drawn.',
     ['graphics.hide.trusts'] = 'Trusts of players outside your party are never loaded or drawn.',
+    ['graphics.hide.owntrusts'] = 'Your trusts and your party\'s are never loaded or drawn. They still fight.\n'
+        .. 'They can\'t be targeted while hidden.',
     ['graphics.fog'] = 'Where the distance fog starts.\n'
         .. 'Match distance: moves farther out as you raise the draw distance.\n'
         .. 'Vanilla: stays where the game puts it, even when you see farther.\n'
@@ -1970,9 +2281,11 @@ TIPS.rows = {
     ['graphics.effects.sun_plants_still'] = 'A plant\'s shadow keeps the pose it was first seen in, so swaying trees don\'t make it flicker.\n'
         .. 'Off: the shadow sways with the plant.',
     ['graphics.effects.sun_distance'] = 'How far from you shadows are drawn.',
-    ['graphics.effects.sun_near'] = 'How far from you shadows stay extra sharp.',
+    ['graphics.effects.sun_near'] = 'How far from you shadows stay extra sharp: Low is 10, Medium 15, High 20 and Max 30 units. '
+        .. 'Farther spreads them thinner, so they\'re a little softer up close.',
     ['graphics.effects.sun_handoff'] = 'How gradually the sharp shadows near you blend into the softer ones farther out. Higher is smoother as you walk.',
-    ['graphics.effects.sun_mid'] = 'Sharper shadows a little way off, out this far from you. 0 is off. Costs about as much as the far shadows.',
+    ['graphics.effects.sun_mid'] = 'Sharper shadows a little way off, past the extra sharp ones: Low is 40, Medium 50, High 60 and Max 80 '
+        .. 'units. Costs about as much as the far shadows; Off saves that.',
     ['graphics.effects.sun_detail'] = 'How sharp nearby shadows are: Low is 512, Medium 1024, High 2048 and Max 4096 pixels across.\n'
         .. 'Higher is sharper and uses more video memory. For sharper still, set sun_detail=8192 in vanacore.ini (256 MB).',
     ['graphics.effects.sun_far_hold'] = 'Distant shadows of things that don\'t walk are redrawn every this many frames. Faster.\n'
@@ -1983,8 +2296,11 @@ TIPS.rows = {
     ['graphics.effects.sun_rings'] = 'Takes fewer samples for shadows farther from the camera, where they cover less of the screen. Saves frames.\n'
         .. 'Past each ring fewer are kept (all 16, then 12, 8, 6). Off takes them all everywhere.',
     ['graphics.effects.sun_ring_spacing'] = 'How far apart the shadow rings are, out from the camera. Wider is smoother in the distance and slower.',
-    ['graphics.effects.sun_soft'] = 'Softer shadow edges the farther a shadow falls. Sharp (0) is hard-edged; Low is 0.05, Medium 0.1 and High 0.2.\n'
+    ['graphics.effects.sun_soft'] = 'Softer edges the farther a shadow falls, on the shadows of rock, ground, buildings and trees. '
+        .. 'Sharp (0) is hard-edged; Low is 0.025, Medium 0.08 and High 0.16.\n'
         .. 'For a value in between, set sun_soft in vanacore.ini.',
+    ['graphics.effects.sun_soft_movers'] = 'The same for the shadows characters cast, and anything else that moves: doors, lifts, effects.\n'
+        .. 'For a value in between, set sun_soft_movers in vanacore.ini.',
     ['graphics.effects.sun_soft_zone'] = 'Blurs the shadows on rock, ground and characters, this far across them, so the hard edges of low-polygon shapes come out smooth. 0 leaves them as sharp as the map draws them.',
     ['graphics.effects.sun_min'] = 'Ignores things this close to a surface, which stops rocks shading themselves.',
     ['graphics.effects.sun_face'] = 'Shades the sides of things that face away from the sun: the underside of a roof or a ledge, the far side of a rock or a wall. 1 shades them fully, 0 leaves them lit.',
@@ -1999,31 +2315,40 @@ TIPS.rows = {
     ['graphics.effects.sun_free'] = 'Puts the shadows\' light where the two sliders below say, whatever the game\'s sun, the hour or the cloud do. Shadows show at night too. For testing.',
     ['graphics.effects.sun_free_az'] = 'Which way round the horizon the light comes from, in degrees.',
     ['graphics.effects.sun_free_el'] = 'How high over the horizon the light is, in degrees. 90 is straight down.',
+    ['vana.daytime'] = 'Holds the Vana\'diel day at the hour below, on your screen only: the sky, the sun and the light follow. Nothing goes to the server. Off, or a zone change, brings the zone\'s own hour back.',
+    ['vana.daytime.at'] = 'The hour of the day to hold. Dragging it turns Time of day on.',
     -- Ambient occlusion
-    ['graphics.effects.ao'] = 'How dark corners and creases get. Adds depth.',
-    ['graphics.effects.radius'] = 'How far round each point it looks for things to shade it.',
-    ['graphics.effects.ao_chars'] = 'How much of that shading characters take, against the world. 1 is the same, 0 none, 2 twice as much.',
-    ['graphics.effects.ao_soft_chars'] = 'Smooths that shading across a character\'s own body, so its polygons don\'t show as flat patches. 0 is off.',
+    ['graphics.effects.ao'] = 'How dark corners and creases get, 1 to 10. Adds depth.',
+    ['graphics.effects.radius'] = 'How thick the shading is: how far round each point it looks for things to shade it.',
+    ['graphics.effects.ao_chars'] = 'How much of that shading characters take, 1 to 10. 5 is the same as the world, 10 twice as much.',
+    ['graphics.effects.ao_soft_chars'] = 'Smooths that shading across a character\'s own body, so its polygons don\'t show as flat patches. Off, Low or High.',
     ['graphics.effects.ao_quality'] = 'How clean the shading in corners and creases is.\n'
         .. 'Each step up is cleaner and slower. Max is the cleanest here; set ao_quality=4 in vanacore.ini for one step more (32 taps).',
-    ['graphics.effects.ao_rings'] = 'Takes fewer samples for that shading farther from the camera, where it covers less of the screen. Saves frames.\n'
-        .. 'Past each ring fewer are kept (all, then 75%, 50%, 30%). Off takes them all everywhere.',
-    ['graphics.effects.ao_ring_spacing'] = 'How far apart the rings are, out from the camera. Wider is cleaner in the distance and slower.',
     ['graphics.effects.temporal'] = 'How much of the last frame the shading in corners and the sun\'s and small shadows keep.\n'
         .. 'Higher is smoother and steadier but trails behind things that move.\n'
         .. 'Lower is crisper and grainier. 0 shades each frame on its own.',
     -- Reflections
-    ['graphics.effects.refl'] = 'How strong reflections are on floors and flat ground.',
-    ['graphics.effects.refl_wet'] = 'How wet and shiny the ground looks.',
-    ['graphics.effects.refl_rough'] = 'How blurry the reflections are.',
-    ['graphics.effects.refl_dist'] = 'How far away reflections are drawn.',
-    ['graphics.effects.refl_sun'] = 'The bright sparkle of the sun on the ground.',
+    ['graphics.effects.refl'] = 'How strong and how wet reflections look, 1 to 10. Low is a soft sheen seen at low angles. High is a dark, sharp mirror.',
+    ['graphics.effects.refl_rough'] = 'How blurry the reflections are, 0 to 10.',
+    ['graphics.effects.refl_dist'] = 'How far away reflections are drawn, in world units.',
+    ['graphics.effects.refl_rt'] = 'How reflections are found.\n'
+        .. 'Screen Space: from what is on screen, so they change as the camera moves and fade at its edges.\n'
+        .. 'Ray Tracing: the zone\'s own buildings, sky and ground are traced, so the floor shows them wherever the camera looks. Players and monsters still come from the screen. Costs more.',
+    ['graphics.effects.refl_rt_res'] = 'How sharp the ray traced reflections are: the share of the screen\'s size they are worked out at, 25, 50, 75 or 100%. Higher is sharper and costs more. Only with Ray Tracing.',
+    ['graphics.effects.refl_rt_blur'] = 'Softens the ray traced reflections with a Gaussian blur, 0 to 24. It stops at edges, so a building keeps its outline. Only with Ray Tracing.',
+    ['graphics.effects.refl_rt_fx'] = 'Shows spells, glows and lamps\' flares in the ray traced reflections, on every floor whatever its height. Only with Ray Tracing.',
+    ['graphics.effects.refl_sun'] = 'The bright sparkle of the sun on the ground: Off, Low or High.',
+    ['graphics.effects.pom_refl'] = 'How far down into the stones the ground reflects: 1 is down to the bottom of the grooves, lower leaves the grooves dry, 0 is only the very tops.',
     ['graphics.effects.refl_bump'] = 'How much the stone\'s own texture bends the reflections: grooves and tile edges give them depth.',
-    ['graphics.effects.refl_lift'] = 'Tilts the reflections up where the camera is low, so the floor shows more than the bottom of the walls. 0 is a true mirror.',
+    ['graphics.effects.refl_bump_near'] = 'Fades Surface Depth in with distance from you: a clean mirror at your feet, the full effect this many yalms away. 0 is full everywhere.',
+    ['graphics.effects.refl_lift'] = 'Tilts the reflections up where the camera is low, so the floor shows more than the bottom of the walls. 1 is a true mirror, 10 tilts them the most.',
     ['graphics.effects.refl_floors'] = 'Which ground reflects, by the zone\'s collision (the ground the footsteps know).\n'
         .. 'Stone and metal: not dirt, grass, sand or snow.\n'
         .. 'Anything built: wood and props too.\n'
         .. 'Any: everywhere not green.',
+    ['graphics.effects.refl_no_rain'] = 'Keeps falling rain and snow out of the ray traced reflections: drops rising up through the floor look odd, true as they are.',
+    ['graphics.effects.refl_walkable'] = 'Only floors you can walk on reflect: not the tops of walls, roofs or ledges you can\'t reach.\n'
+        .. 'The floors joined to where you stand count, and any you go on to stand on.',
     ['graphics.effects.refl_quality'] = 'How clean the reflections are.\n'
         .. 'Low to Max: each step is smoother and slower. For one step more, set refl_quality=4 in vanacore.ini.',
     -- Glow effects (the light fire, glows and spells give what's near them)
@@ -2031,18 +2356,22 @@ TIPS.rows = {
     ['graphics.effects.elight_radius'] = 'How far their light reaches.',
     ['graphics.effects.elight_lantern'] = 'How much light lantern flames give, as a share of the rest.',
     ['graphics.effects.elight_actor'] = 'How brightly spells and abilities light what is near them. Strength above doesn\'t change it.',
+    ['graphics.effects.elight_spell'] = 'A spell lights the world from where it is cast, so its light falls behind the caster and on the ground under them. 0 is off.',
+    ['graphics.effects.elight_spell_radius'] = 'How far a spell\'s own light reaches, in yalms.',
+    ['graphics.effects.elight_spell_block'] = 'How much a wall between takes off a spell\'s light. 0 lets it through walls.',
     -- Bounce light
     ['graphics.effects.gi'] = 'How much light bounces off surfaces onto their neighbours.',
     ['graphics.effects.gi_radius'] = 'How far the bounced light reaches.',
-    ['graphics.effects.gi_quality'] = 'Less grain costs more.',
+    ['graphics.effects.gi_quality'] = 'Soft: smooth and even, and cheaper. Sharp: finer detail, but grainier, and costs more.',
+    ['graphics.effects.gi_night'] = 'Fades bounce light out from 17:00 to 18:00 and back in from 05:30 to 06:30, Vana\'diel time. Outdoors only.',
     -- Height fog
     ['graphics.effects.fog'] = 'How thick the fog is.',
     ['graphics.effects.fog_falloff'] = 'How quickly the fog thins as you go higher.',
     ['graphics.effects.fog_height'] = 'How far below the camera the fog is thickest.',
     ['graphics.effects.fog_floor'] = 'How far below the camera the fog keeps thickening; lower down it stays that thick, so a harbour seen from above is not drowned.',
     ['graphics.effects.fog_max'] = 'The most fog that can ever cover something.',
-    ['graphics.effects.fog_sun'] = 'How much the sun lights up the fog.',
-    ['graphics.effects.fog_g'] = 'How bright the fog glows when you look toward the sun.',
+    ['graphics.effects.fog_sunlight'] = 'How much the sun lights up the fog.',
+    ['graphics.effects.fog_glow'] = 'How bright the fog glows when you look toward the sun.',
     ['graphics.effects.fog_color'] = 'The height fog\'s colour.\n'
         .. 'Zone\'s own: follows the zone\'s weather and time of day.\n'
         .. 'Match the sky: the colour of the sky you can see. DirectX 12.\n'
@@ -2057,15 +2386,20 @@ TIPS.rows = {
     -- Lighting (was Day & Night)
     ['graphics.effects.ambient_force'] = 'The least light anything gets, day and night, indoors and out, so nothing is too dark to see. 0 is off. '
         .. 'Higher lifts the darkest places; 1 lights everything fully, with no shading. As Windower\'s game_forceambientlight.',
-    ['graphics.effects.night'] = 'How dark the night gets outdoors. 1 is the darkest.',
+    ['graphics.effects.night'] = 'How dark the night gets outdoors. 2 is the darkest: little but the lamps and your own light left.',
     ['graphics.effects.night_moon'] = 'How far the night picture turns a cool moonlit blue. Lamps, fires and spells keep their colour.',
     ['graphics.effects.night_bright'] = 'How strongly the moon lights what faces it, as the sun does by day. Its shadows come with it.',
     ['graphics.effects.night_bright_ambient'] = 'Raises the night\'s light everywhere, in the shade too. Too much washes the picture out.',
     ['graphics.effects.day_bright'] = 'How much stronger the sun is, outdoors by day: what faces it is lit brighter and the shade stays as it is. 0 is off. '
         .. '1 doubles it; higher blows the sunlit places out to full brightness. Lower Bloom\'s threshold as well for a blown-out look.',
-    ['graphics.effects.indoor_bright'] = 'How much brighter indoor zones are: Mog Houses, caves, dungeons and other zones with no sun in the sky. '
-        .. 'Outdoor zones are left as they are. 0 is off. Only works in zones the game counts as indoors.',
-    ['graphics.effects.player_light'] = 'How bright the light round you is at night. Needs Dark night on.',
+    ['graphics.effects.indoor_light'] = 'How bright indoor zones are: Mog Houses, caves, dungeons and other zones with no sun in the sky. '
+        .. '0 is the game\'s. Below 0 is darker, so lamps light the place; above 0 is brighter. Outdoor zones are left as they are.',
+    ['graphics.effects.elight_lamp'] = 'Torches, lanterns, braziers and crystals light the world round them, from where they stand, street lamps at night too. 0 is off. '
+        .. 'With Indoor Light below 0 they are what lights a dungeon.',
+    ['graphics.effects.elight_lamp_radius'] = 'How far the light of a lamp reaches, in yalms.',
+    ['graphics.effects.elight_lamp_soft'] = 'How soft the edges of shadows in the light of a lamp or a spell are. 0 is sharp.',
+    ['graphics.effects.elight_lamp_shadow'] = 'How dark the shadows are that characters and walls cast in the light of a lamp. 0 is none.',
+    ['graphics.effects.player_light'] ='How bright the light round you is: at night, and indoors (DirectX 12), where it casts shadows.',
     ['graphics.effects.player_light_radius'] = 'How wide the pool of light round you is.',
     ['graphics.effects.player_light_warm'] = 'The light\'s colour: 0 is white, 1 a torch\'s orange.',
     ['graphics.effects.player_light_day'] = 'By day, how much darker the world round the pool is, so the light still shows. 0 is no pool by day.',
@@ -2073,9 +2407,19 @@ TIPS.rows = {
         .. 'The higher, the stronger the tint. It works through the Colour grade, so that must be on too.',
     ['graphics.effects.moon_size'] = 'How big the moon is in the sky.',
     ['graphics.effects.moon_brightness'] = 'How bright the moon is in the sky.',
+    ['graphics.effects.sun_disc'] = 'How bright the sun\'s disc is. Above 1 its middle burns out to white.',
+    ['graphics.effects.sun_disc_size'] = 'How big the sun\'s disc is. 1 is 4 degrees across the sky, 8 times the real sun.',
+    ['graphics.effects.sun_disc_fade'] = 'How much of the disc its edge fades over. 0 is a sharp edge, 1 fades from the middle out.',
+    ['graphics.effects.sun_glow'] = 'How much of the game\'s own soft sun glow is left round the disc. 0 leaves the disc alone on the sky, with a clean edge.',
+    ['graphics.effects.sun_haze'] = 'A soft haze of light round the sun, drifting slowly. Stronger and wider along the horizon as the sun sets or rises. 0 turns it off.',
+    ['graphics.effects.sun_haze_size'] = 'How far the haze reaches, as many times the radius of the sun disc.',
+    ['graphics.effects.sun_haze_line'] = 'A band of light along the horizon through the sun, there only as it sets or rises. 0 turns it off.',
+    ['graphics.effects.sun_haze_speed'] = 'How fast the haze and the horizon line drift. 0 holds them still.',
+    ['graphics.effects.sun_shimmer'] = 'Stripes of sky through the lower half of the sun and a sway at its edge, like heat over the ground, as it sets or rises. They move with Haze motion. 0 turns it off.',
     -- Texture filtering
     ['graphics.effects.filter'] = 'Smooths textures in the distance so they shimmer less.',
-    ['graphics.effects.aniso'] = 'Keeps textures sharp at a slant, such as the ground far ahead.',
+    ['graphics.effects.aniso'] = 'How the world\'s textures are filtered, over what the game asks for. Anisotropic keeps them sharp at a slant, such as the ground far ahead.',
+    ['graphics.effects.tex_sharp'] = 'Sharper textures far off: finer detail is used further away. Higher can shimmer a little as you move.',
     -- Water
     ['graphics.water.tint'] = 'Your own water colour. Game\'s means none picked.',
     ['graphics.water.detect'] = 'What counts as water: flat tiles, the game\'s water models, or all of it, with the water in the zone\'s own meshes told by where your footsteps splash.',
@@ -2106,10 +2450,55 @@ TIPS.rows = {
     ['graphics.rain.lens'] = 'Droplets on the lens while the rain reaches the camera: each lands as a hit and sits as a bead showing the scene upside down in it; the big ones slide off down a rivulet, the small ones dry. How many there are: 0 is none, 1 a wet windscreen.',
     ['graphics.rain.game'] = "Keep the game's own faint rain drawn under VanaCore's. Off, VanaCore's rain is the only rain.",
     ['graphics.rain.thunder'] = 'Rain during thunder weather too, in zones that have rain, as a look: the weather itself stays thunder.',
-    ['graphics.rain.wet'] = 'Players, NPCs and monsters reflect like the wet ground while it rains, less in their creases. Needs Reflections on.',
-    ['graphics.rain.sheen'] = 'How strong the reflection on them is. 0 is none.',
+    ['graphics.rain.wet'] = 'Players, NPCs and monsters go glossy while it rains, the sky and the sun catching on them, less in their creases. Needs Reflections on.',
+    ['graphics.rain.sheen'] = 'How glossy they get. 0 is none.',
     ['graphics.rain.dry'] = 'How many seconds they take to dry once the rain stops.',
     ['graphics.rain.force'] = 'Shows the rain and the wet look whatever the weather.',
+    ['graphics.weather'] = "VanaCore's own particles in the weathers other than rain, where the zone has that weather. None under roofs.",
+    ['graphics.weather.preview'] = "Shows a weather on your screen alone: the zone's own sky, fog and light for it, and VanaCore's rain or particles. Nothing goes to the server. For this session only.",
+    ['graphics.weather.sky'] = "A weather this zone has no sky for takes its sky, fog and light from a zone that has it: Xarcabard's snow, the Altepa deserts' sand storms. DirectX 12 for the sky.",
+    ['graphics.weather.wind.fixed'] = 'Every weather blows the way Direction says. Off, each weather picks its own way as it comes, and again in each zone.',
+    ['graphics.weather.wind.direction'] = 'Which way the snow, dust, leaves and ash blow with Fixed direction on, in degrees.',
+    ['graphics.weather.wind.drift'] = 'Lets the wind wander a little either side of its direction over a few minutes. Off holds it still.',
+    ['graphics.weather.wind.strength'] = 'How hard the wind blows them. 0 is still air; blizzards and sand storms blow harder.',
+    ['graphics.weather.random'] = "Each time you zone in outdoors, sometimes shows a random weather on your screen alone, with its own amount, wind and direction; otherwise the zone's own. Nothing goes to the server.",
+    ['graphics.weather.random.chance'] = 'How often a zone-in gets a random weather.',
+    ['graphics.weather.fire'] = 'Embers in hot spells and heat waves. 0 is none.',
+    ['graphics.weather.dust'] = 'Grit and dust clouds in dust and sand storms. 0 is none.',
+    ['graphics.weather.wind'] = 'Leaves and streaks of wind in wind and gales. 0 is none.',
+    ['graphics.weather.snow'] = 'Snowflakes in snow and blizzards. 0 is none.',
+    ['graphics.birds.every'] = 'How long from one flock to the next. Each wait is picked between the two pins.',
+    ['graphics.birds.swarm'] = 'How often a flock is a swarm of many small dark birds. The rest are gulls, geese or birds of prey.',
+    ['graphics.birds.amount'] = 'How many birds to a flock. Each flock picks its own between the two pins.',
+    ['graphics.birds.size'] = 'How big the birds are. Each flock picks its own between the two pins.',
+    ['graphics.birds.height'] = 'How high the birds fly. Each flock picks its own between the two pins.',
+    ['graphics.birds.speed'] = 'How fast the birds fly. Each flock picks its own between the two pins.',
+    ['graphics.birds.range'] = 'How far from you, in yalms, the birds are fully seen. They fade in from farther out and fade out as they leave.',
+    ['graphics.birds.circling'] = 'Birds of prey come too, circling high over you for a while.',
+    ['graphics.birds.night'] = 'Birds fly at night too. Off, they keep to the day.',
+    ['graphics.weather.snow.settle'] = 'The snow that falls settles: a coat builds up on rocks, roofs and ledges and on players, NPCs and monsters out in the open, and thaws once it stops. None under roofs. DirectX 12.',
+    ['graphics.weather.snow.zones'] = 'The snow lies only in zones that have snow or blizzards of their own, whatever the weather.',
+    ['graphics.weather.snow.in.snow'] = 'The snow settles while it snows.',
+    ['graphics.weather.snow.in.clear'] = 'Snow falls and settles in clear weather too.',
+    ['graphics.weather.snow.in.sun'] = 'Snow falls and settles in sunshine too.',
+    ['graphics.weather.snow.in.clouds'] = 'Snow falls and settles in cloudy weather too.',
+    ['graphics.weather.snow.in.fog'] = 'Snow falls and settles in fog too.',
+    ['graphics.weather.snow.in.wind'] = 'Snow falls and settles in wind and gales too.',
+    ['graphics.weather.snow.in.light'] = 'Snow falls and settles in auroras and stellar glare too.',
+    ['graphics.weather.snow.in.dark'] = 'Snow falls and settles in gloom and darkness too.',
+    ['graphics.weather.snow.cover'] = 'How far the snow builds on the world. 0 is none.',
+    ['graphics.weather.snow.chars'] = 'How far the snow builds on players, NPCs and monsters while they stand still. They shed it as they move. 0 is none.',
+    ['graphics.weather.snow.build'] = 'How many seconds of snowfall cover the world. Blizzards are quicker, and characters three times as quick.',
+    ['graphics.weather.snow.melt'] = 'How many seconds the snow on the world takes to thaw once it stops.',
+    ['graphics.weather.snow.brightness'] = 'How bright the settled snow is. 1 is as made.',
+    ['graphics.weather.snow.relief'] = 'On Stone Relief paving the snow lies on the stones and thins out in the joints between them, deeper in some stretches than others. 0 is an even blanket.',
+    ['graphics.weather.snow.relief.scale'] = 'How big the stretches of Stone Relief depth are: higher makes larger patches of bare joints and drifts, lower makes smaller ones. 1 is as made.',
+    ['graphics.weather.snow.prints'] = 'Players, NPCs and monsters leave footprints in the settled snow as they walk. How deep they look. 0 is none.',
+    ['graphics.weather.snow.prints.fill'] = 'How many seconds the snow takes to fill a footprint in again.',
+    ['graphics.weather.snow.paths'] = 'Where many players walk the same way the snow wears thin and the ground shows through. How far toward bare a well-used path goes. 0 is none.',
+    ['graphics.weather.snow.paths.fill'] = 'How many seconds after the last step a worn path takes to lie whole again.',
+    ['graphics.weather.light'] = 'Motes of light in auroras and stellar glare. 0 is none.',
+    ['graphics.weather.dark'] = 'Ash and dark wisps in gloom and darkness. 0 is none.',
     ['graphics.water.ripples'] = 'How strong the fine ripples over the waves are.',
     ['graphics.water.ripple.size'] = 'How large the fine ripples are.',
     ['graphics.water.colour'] = 'Slide the water from blue to green.',
@@ -2202,7 +2591,7 @@ TIPS.rows = {
     ['graphics.effects.dof_focus'] = 'A fixed focus distance. 0 focuses on you.',
     ['graphics.effects.dof_sky'] = 'No blur on the sky, its clouds, the sun and the moon.',
     ['graphics.effects.normalmap_strength'] = 'How strongly the texture pack\'s bump detail shows in the light.',
-    ['graphics.effects.normalmap_view'] = 'How the texture pack\'s bump detail is shown.\n'
+    ['graphics.effects.normalmap_view'] = 'How the texture pack\'s bump detail is shown (the Debug window\'s own, never saved).\n'
         .. 'Lit: normal play.\n'
         .. 'Normals as colour: the bump maps as colours, for checking them.\n'
         .. 'Lit, Y flipped: try this if bumps look pushed in instead of out.',
@@ -2211,9 +2600,7 @@ TIPS.rows = {
     -- Options: Camera
     ['camera.zoom'] = 'Zoom moves the camera in and out, instead of narrowing the view.',
     ['camera.fov'] = 'How wide the view is. Higher shows more.',
-    ['camera.distance.max'] = 'The farthest the camera can pull back.',
-    ['camera.distance'] = 'How far back the camera starts each game.',
-    ['camera.distance.remember'] = 'Each game starts at the zoom the last one ended on.',
+    ['camera.distance.max'] = 'The farthest the camera can pull back. Each game starts 8 out.',
     ['camera.zoom.speed'] = 'How fast the mouse wheel and zoom keys zoom.',
     ['camera.mouse.edgeturn'] = 'The mouse at the edge of the window turns the camera, as in the game.',
     ['camera.behind'] = 'The camera swings round behind your character as you move.',
@@ -2221,8 +2608,12 @@ TIPS.rows = {
     ['camera.behind.delay'] = 'How long after you start moving or turn the camera before it swings behind you.',
     ['camera.turn'] = 'How fast the camera turns left and right.',
     ['camera.turn.vertical'] = 'How fast the camera turns up and down.',
+    ['camera.stick.ramp'] = 'How long a controller camera stick takes to reach full turning speed. 0 is full speed at once.',
+    ['camera.stick.stop'] = 'How long the camera takes to slow to a stop after you let go of a controller camera stick. 0 stops it at once.',
     ['camera.battle.distance'] = 'How far back the camera sits when locked on.',
     ['camera.battle.range'] = 'How far round the target can get before the locked-on camera turns.',
+    ['input.mouse.noleftwalk'] = 'Holding the left mouse button and dragging no longer walks your character.\n'
+        .. "The game's Config > Misc. 2 option (also changed by the keyboard size) moves the walk to the middle button; that still works.",
     ['camera.mouse.noleftdrag'] = 'Dragging with the left mouse button no longer turns the camera; the right button still does.',
     ['camera.mouse.hidecursor'] = 'Hides the mouse cursor while you hold the right button to turn the camera.',
     ['camera.home.reset'] = 'Home turns the camera round behind your character, as in the game.',
@@ -2340,17 +2731,19 @@ TIPS.rows = {
     ['client.action.buttons.selected.nudge'] = 'The Action Menu\'s selected button sits a pixel up and left, and presses in when picked.',
     ['client.action.buttons.selected.flash'] = 'The Action Menu\'s buttons flash when picked.',
     ['client.titles.hide'] = 'Hides the title on top of the menus, like Commands over the main menu.',
+    ['client.window.effects.speed'] = "Plays the game's Window Effects faster: windows grow open and shrink closed this many times as fast. Turn Window Effects on in the game's Config for it to show. 1 is the game's speed.",
     -- Chat
-    ['input.keyboard.blockbindsduringinput'] = 'Stops key binds firing while the chat line is open. Addons and plugins get no key presses either until you close it.',
+    ['input.keyboard.blockbindsduringinput'] = 'Stops key binds firing while the chat line is open. Ashita addons and plugins get no key presses either until you close it.',
     ['client.chat.prefix'] = 'Adds the kind of message in front of each chat line, like [Party] or [Tell].',
     ['client.chat.prefix.short'] = 'Short names: [LS 2], [P], [T].',
     ['client.chat.noindent'] = 'Wrapped chat lines start at the left edge instead of being pushed in.',
     ['client.chat.lineheight'] = 'The height of each chat line. Higher spaces them out.',
+    ['client.chat.hold'] = 'How long a line stays held at the top of the chat log, for the channels set to Hold in Config > Chat Filters. The game\'s is 3 seconds.',
     ['client.chat.scrollback'] = 'How many lines the chat window scrolls back through, since the game started. The game kept 1,000 a window; VanaCore keeps up to 12,500.',
     ['client.chat.history'] = 'How many lines you have sent that Up and Down bring back in the chat line. The game keeps 9.',
     ['client.chat.shadow'] = 'A dark shadow or outline behind the game font\'s chat text, so it reads over bright scenery. True Font has its own Outline.',
     ['client.chat.shadow.opacity'] = 'How dark the chat text shadow is.',
-    ['client.truefont.disable'] = 'Every True Font area of the interface off at once: the game\'s own letters in the menus, buttons, lists, windows and chat, wherever each area\'s switch is (Buttons and Equipment are on Game Options). The nameplates and damage numbers keep their own switches. Each area\'s settings are kept for when this is turned off.',
+    ['client.truefont.disable'] = 'Every True Font area of the interface off at once: the game\'s own letters in the menus, buttons, lists, windows and chat, wherever each area\'s switch is (Menus, Buttons and Equipment are on Game Options). The nameplates and damage numbers keep their own switches. Each area\'s settings are kept for when this is turned off.',
     ['client.truefont.family'] = 'The font every True Font area uses unless it has its own. Custom Fonts adds any .ttf or .otf to the lists.',
     ['client.truefont.japanese'] = 'The font for kana, kanji and other full-width letters in every True Font area. Each area\'s font uses Windows\' Japanese font where it has none.',
     ['client.truefont.outline'] = 'A black outline round True Font\'s letters, this many pixels wide. 0 is none. Each area\'s own Outline (under its font) once that is moved.',
@@ -2361,7 +2754,7 @@ TIPS.rows = {
     ['client.chat.font.spacing'] = 'More room between the chat\'s letters, or less below 0.',
     ['client.menu.font'] = 'What draws the letters in menus and lists: the game\'s own font, or True Font. Each letter keeps the game\'s spacing, so no window\'s layout moves. The chat input has its own (Game Options > Chat).',
     ['client.items.font'] = 'What draws the item lists\' letters (Items, storage, Equipment, trades, shops, the auction house).',
-    ['client.lists.font'] = 'What draws the Merit Points menu\'s lists. Each setting follows General until it\'s set here.',
+    ['client.lists.font'] = 'What draws the Merit Points menu\'s lists. Each setting follows Menus > Menu Font Style until it\'s set here.',
     ['client.tips.font'] = 'What draws an item\'s details: the box that comes up for the item the cursor is on.',
     ['client.tips.font.lineheight'] = 'How far apart the details\' lines are. The game\'s are 16; the box grows to hold them. True Font only.',
     ['client.tips.font.padding.top'] = 'Moves the details\' text down from the top of the box. The box grows to hold it. True Font only.',
@@ -2402,10 +2795,10 @@ TIPS.rows = {
     ['client.tips.rarity.gradient.strength'] = 'How strong the colour is at the very top.',
     ['client.tips.rarity.gradient.height'] = 'How far down the colour fades out, in pixels at the interface\'s size.',
     ['client.help.font'] = 'What draws the help bar, spell details and comments.',
-    ['client.input.font'] = 'What draws the chat input line and its Say / Shout / Linkshell tab. Follows General until it\'s set here.',
+    ['client.input.font'] = 'What draws the chat input line and its Say / Shout / Linkshell tab. Follows Menus > Menu Font Style until it\'s set here.',
     ['client.input.font.family'] = 'This area\'s own font, or the default font.',
     ['client.input.font.size'] = 'The font\'s size, in pixels at the interface\'s size. Each word starts where the game\'s does.',
-    ['client.phrases.font'] = 'What draws the auto-translate list (Tab while typing). Follows General until it\'s set here.',
+    ['client.phrases.font'] = 'What draws the auto-translate list (Tab while typing). Follows Menus > Menu Font Style until it\'s set here.',
     ['client.phrases.font.family'] = 'This area\'s own font, or the default font.',
     ['client.phrases.font.size'] = 'The font\'s size, in pixels at the interface\'s size. Each word starts where the game\'s does.',
     ['client.party.font'] = 'What draws the party list\'s names and numbers. Each setting follows Labels & Stats until it\'s set here.',
@@ -2462,7 +2855,7 @@ TIPS.rows = {
     ['client.equip.stats.font.family'] = 'This area\'s own font, or the default font.',
     ['client.equip.stats.font.size'] = 'The font\'s size, in pixels at the interface\'s size.',
     ['client.macrobar.font'] = 'What draws the macro bar\'s key labels: Ctrl or Alt and the number under each macro. The macros\' names have their own, Name Font. Only the settings here change it.',
-    ['client.macrobar.name.font'] = 'What draws the macros\' names under the keys. True Font writes each whole name in its key, in the font below. Each setting follows General until it\'s set here.',
+    ['client.macrobar.name.font'] = 'What draws the macros\' names under the keys. True Font writes each whole name in its key, in the font below. Each setting follows Menus > Menu Font Style until it\'s set here.',
     ['client.macrobar.name.font.family'] = 'This area\'s own font, or the default font.',
     ['client.macrobar.name.font.size'] = 'The font\'s size, in pixels at the interface\'s size.',
     ['client.macrobar.font.family'] = 'This area\'s own font, or the default font.',
@@ -2636,10 +3029,12 @@ TIPS.rows = {
     ['client.buffs.y'] = 'Where the bottom of the first row of status icons is, as a percent of the screen. More rows go below it.',
     ['client.buffs.scale'] = 'How big the status icons and their timers are, as a percent of the game\'s. The icons grow from the box\'s top left, with the square that picks one, and a click lands on the icon it is on.',
     ['client.buffs.columns'] = 'How many status icons go in a row before the next row starts. The game\'s is 9; 32 puts every status on one line.',
-    ['client.buffs.font'] = 'What draws the status icons\' timers. Follows General until it\'s set here.',
+    ['client.buffs.font'] = 'What draws the status icons\' timers. Follows Menus > Menu Font Style until it\'s set here.',
     ['client.buffs.font.family'] = 'This area\'s own font, or the default font.',
     ['client.buffs.font.size'] = 'The font\'s size, in pixels at the interface\'s size. Each timer stays centred under its icon.',
     ['client.map.fullscreen'] = 'The map (Main menu > Map) over the whole screen, as the game has it. Off, it\'s a square box you place.',
+    ['client.mainmenu.scale'] = 'How big the main menu is, with the menus it opens in its place. It grows from its top right corner.',
+    ['client.party.scale'] = 'How big the party list is. It grows from its bottom right corner.',
     ['client.map.scale'] = 'The box\'s size, as a percent of the screen\'s height.',
     ['client.map.opacity'] = 'How see-through the map\'s picture is. Its markers stay solid.',
     ['client.map.border'] = 'A 2 px black border with rounded corners and a drop shadow round the box.',
@@ -2739,9 +3134,8 @@ TIPS.rows = {
     ['graphics.nameplates.size'] = 'How big names over heads are.',
     ['graphics.nameplates.distance'] = 'How much names shrink with distance. 0% keeps them all one size.',
     ['graphics.nameplates.order'] = 'Draws nearer names over farther ones.',
-    ['client.target.name.oneline'] = 'Keeps the Target window\'s name on one line with the game\'s letters: a door\'s "Door:Chamber of\n'
-        .. 'Commerce", which the game splits at the colon, and a name too long for the window, which runs past its edge.\n'
-        .. 'With the name\'s True Font on, it\'s always one line, every letter in that font.',
+    ['client.target.name.oneline'] = 'Keeps the Target window\'s name on one line, even when it\'s too long for the window: it runs past\n'
+        .. 'the edge. Off, a name too long for the window goes onto two lines, as the game has it.',
     ['graphics.nameplates.blink'] ='The name of what you target fades in and out, as the game has it. Off keeps it steady.',
     ['graphics.nameplates.framegen'] = 'With frame generation on, draws names in the frames it makes where they are at that moment,\n'
         .. 'so they keep up with the camera. Off: names step at the game\'s own frame rate.',
@@ -2836,9 +3230,11 @@ TIPS.rows = {
     ['graphics.damage.label'] = 'Writes the name of the weapon skill, spell or ability above the number it did.',
     ['graphics.damage.label.size'] = 'How big the skill name is next to the number.',
     -- Other
-    ['addons.delay.login'] = 'Waits until a character is in the world before loading addons. Plugins always load at start.',
+    ['addons.boot.follow'] = 'Adds or removes the line in scripts\\boot.txt when you /addon load, /addon unload or /plugin unload, or flip a switch on the Addons page. Off: boot.txt only changes when you edit it.',
+    ['addons.delay.login'] ='Waits until a character is in the world before loading addons. Plugins always load at start.',
     ['client.autologin'] = 'Accepts the terms, picks Select Character, then the character below and Yes. Once per game start. Hold Shift at the title screen to stop it.',
     ['client.autologin.character'] = 'Which character in the list Auto Login plays: 1 is the first.',
+    ['client.title.snow'] = 'Snow falling over the title screen and the character select, behind the menus, and lying on the ground (DirectX 12).',
     ['vana.scale'] = 'How big this window is. /vana scale 2 in the chat does it too.',
     ['vana.hud.grid'] = 'While this page (not its Presets) or the HUD Manager is open, a grid over the whole game screen to line the windows up by, laid out from the screen\'s centre, which two 3-pixel lines mark.',
     ['vana.hud.grid.size'] = 'How far apart the grid lines are, in screen pixels.',
@@ -2913,7 +3309,7 @@ end
 
 -- The panel titles the same way: header or sub-panel text -> text.
 TIPS.panels = {
-    ['Game'] = 'The game window: its mode, size and place.',
+    -- (none for Graphics > Display: Nameplates' Display sub-panel would take it too)
     ['Toggles'] = 'Every effect as one switch: green is on, red is off. Turn them on one at a time to show what each adds.',
     ['DLSS / FSR'] = 'DLSS (NVIDIA, an RTX card) or FSR (AMD, any DirectX 12 card): draws smaller, then scales up for more FPS. One or the other.',
     ['DLSS'] = 'NVIDIA\'s upscaler: draws smaller, then scales up for more FPS. Needs an RTX card and DirectX 12.',
@@ -2928,7 +3324,7 @@ TIPS.panels = {
     ['Logging'] = 'What VanaCore writes to its log file.',
     ['Draw distance'] = 'How far away the game draws things.',
     ['Shadows'] = 'Shadows cast by the sun. Turns the game\'s own shadows off.',
-    ['Ambient occlusion'] = 'Darkens corners and creases to add depth.',
+    ['Ambient Occlusion'] = 'Darkens corners and creases to add depth.',
     ['Reflections'] = 'Reflections on floors and flat ground.',
     ['True Font'] = 'Fonts from your PC, drawn sharp at the screen\'s own size. Chat, Damage Numbers, Item Tooltips, Windows, Inventory and Nameplates have their own.',
     ['Inventory'] = 'The item lists\' letters and rows, the bag count, the item squares and the rarity box.',
@@ -2938,10 +3334,10 @@ TIPS.panels = {
     ['Equipment Squares'] = 'The squares behind the Equipment window\'s items.',
     ['Extended Stats'] = 'Your accuracy, attack, defense, evasion and what your gear adds, under the Equipment window.',
     ['Glow Effects'] = 'Fire, glows and spells light up what is near them.',
-    ['Bounce light'] = 'Light bouncing off surfaces onto the ones next to them.',
-    ['Height fog'] = 'Fog that is thicker near the ground.',
+    ['Bounce Lighting'] = 'Light bouncing off surfaces onto the ones next to them.',
+    ['Height Fog'] = 'Fog that is thicker near the ground.',
     ['Bloom'] = 'A soft glow round bright lights.',
-    ['God rays'] = 'Beams of light streaming from the sun.',
+    ['God Rays'] = 'Beams of light streaming from the sun.',
     ['Lighting'] = 'How the world is lit through the Vana\'diel day and night, and indoors.',
     ['Force ambient light'] = 'Everything gets at least this much light, day and night, indoors and out, so nothing is too dark to see. '
         .. 'As Windower\'s game_forceambientlight.',
@@ -2952,19 +3348,24 @@ TIPS.panels = {
     ['Sun strength'] = 'A stronger sun outdoors by day: what faces it is lit brighter and the shade stays as it is. '
         .. 'Lower Bloom\'s threshold as well for a blown-out look.',
     ['Indoor brightness'] = 'Brightens Mog Houses, caves, dungeons and other zones with no sun in the sky. Outdoor zones are left as they are.',
-    ['Player light'] = 'A light over your character. At night it lights the ground round you, with Dark night on only. '
+    ['Player light'] = 'A light over your character. At night it lights the ground round you, whatever Night is set to. '
         .. 'By day the world round you darkens a little instead, so the pool still shows.',
+    ['Sun disc'] = 'Draws the sun as a disc in the sky. The game\'s own sun is only a soft glow. '
+        .. 'Clouds pass in front of it, and it sets with the sun.',
     ['Temperature'] = 'Tints the picture warmer by day and cooler at night, outdoors. It works through the Colour grade, so that must be on too.',
     ['Moon'] = 'The moon in the sky.',
-    ['Texture filtering'] = 'How sharp textures stay in the distance and at a slant.',
-    ['Water Shader (Experimental)'] = 'VanaCore\'s own moving water, with the bed showing through where it is shallow.',
+    ['Texture Filtering'] = 'How sharp textures stay in the distance and at a slant.',
+    ['Water Shader'] = 'VanaCore\'s own moving water, with the bed showing through where it is shallow.',
     ['Mass Grass'] = 'Adds lots of grass and flowers on the ground. West Ronfaure so far.',
-    ['Snow Trails (Experimental)'] = 'Footprints in the snow where characters walk. Shading only: the ground is not dug.',
+    ['Snow Trails'] = 'Footprints in the snow where characters walk. Shading only: the ground is not dug.',
+    ['Mass Birds'] = 'Flocks of birds cross the sky from time to time: gulls, geese, birds of prey and now and then a swarm. None indoors.',
+    ['True Sky'] = 'Moving clouds in place of the game\'s, as many and as dark as the weather makes them. DirectX 12.',
+    ['Stone Relief (WIP)'] = 'Real depth in paved streets, kerbs where paving changes, and no seams between floor pieces. Its textures are a download from VanaStore; they show after a restart.',
     ['Colour grade'] = 'Changes the picture\'s colours and light, like a photo filter. On DirectX 12 it is applied last, over every other effect and after DLSS or FSR.',
-    ['Ink lines'] = 'Cartoon-style outlines round things.',
-    ['Brightness bands'] = 'Flattens the light into steps, for a cartoon look.',
-    ['Depth of field'] = 'Blurs things that are not in focus.',
-    ['Normal maps (Experimental)'] = 'Bump detail from a texture pack. Needs maps made with xi-tools.',
+    ['Ink Lines'] = 'Cartoon-style outlines round things.',
+    ['Brightness Bands'] = 'Flattens the light into steps, for a cartoon look.',
+    ['Depth of Field'] = 'Blurs things that are not in focus.',
+    ['Normals (WIP)'] = 'Bump detail from a texture pack. Needs maps made with xi-tools.',
     ['Characters'] = 'Light on players, NPCs and monsters.',
     ['NPC effects'] = 'Glows and arrival effects on Trusts and avatars.',
     ['Zones'] = "Markers where you walk into the next zone, and the zone's name when you get there.",
@@ -3026,9 +3427,9 @@ local COMMANDS = {
     { 'cancel', 'Take an effect off you', '/cancel <status name or id> takes a status effect off you: /cancel invisible, /cancel 69.' },
     { 'freecam', 'Fly the camera', '/freecam [on|off]: the camera leaves your character and flies with W A S D and the mouse.\n'
                                    .. '/freecam float makes it glide; /freecam weather rain and /freecam time dusk show a weather '
-                                   .. 'or an hour on your screen only.' },
+                                   .. 'or an hour on your screen only. /photo is the same.' },
     { 'freelook', 'Turn the camera freely', '/freelook [on|off]: the camera turns without turning your character.' },
-    { 'fillmode', 'Wireframe or point world', '/fillmode solid, wireframe or point: how the world is drawn (DirectX 11 and 12). The interface stays solid.' },
+    { 'fillmode', 'Wireframe or point world', '/fillmode switches between wireframe and solid; /fillmode solid, wireframe or point sets one (DirectX 11 and 12). The interface stays solid.' },
     { 'exit', 'Close the game', "Closes the game as /shutdown does (Ashita's /exit)." },
     { 'terminate', 'End the game at once', "Ends the game on the spot, without /shutdown (Ashita's /terminate)." },
     { 'execstr', 'Run a line as a script', "/execstr <commands> [args]: runs the line as a script, its commands split at ; (Ashita's /execstr)." },
@@ -3037,6 +3438,11 @@ local COMMANDS = {
     { 'abtest', "Compare two settings' FPS", '/abtest <setting>=<a>,<b>: flips a graphics setting back and forth and compares the frame rate of each.\n'
                                             .. '/vana abtest does the same and stays on.' },
     { 'camtrace', 'Camera trace to the log', "Writes the camera's recent walls and lock to vanacore.log, for camera bug reports." },
+    { 'console', 'The console window', '/console opens or closes the console: what addons and plugins print and their errors, '
+                                       .. 'colour coded, with a line to type commands in.\n/console <addon> shows only its lines; '
+                                       .. '/console clear empties it.' },
+    { 'lua', "Windower's //lua", "//lua load, unload, reload or list (l, u, r) runs /addon's, as Windower's console command does.\n"
+                                  .."lua invoke and lua command stay the Windower addons' own." },
     { sub = 'The /vana window' },
     { 'hud', 'Open the HUD Manager', "/hud [element] opens or closes the HUD Manager, at that window's settings.\n"
                                      .. "/vana hud manager stays, and the game's Config > HUD runs it." },
@@ -3084,6 +3490,331 @@ local function commands_rows()
             end
             rows[#rows + 1] = row
         end
+    end
+    return rows
+end
+
+-- Graphics > Display (Client > Game's Display till 2026-12-06): the renderer, the window's mode, the resolutions, the frame
+-- rate, the window's place or monitor, and the FPS counter. None of it a Graphics preset's (row.no_preset): the
+-- renderer and the window are this PC's, and Characters' Copy Graphics Settings sends the frame rate and picture rows by
+-- name (vana.lua's COPY_EXTRA)
+function M.display_rows()
+    -- A resolution key's choices: unset (`default` names what that is), the screen's resolution
+    -- as Windows has it (auto) and shares of it (auto-75: three quarters each way), then sizes.
+    -- The UI's has shares of the game window first (window-75): of the game's resolution, the
+    -- window's inside in a window, fitted to the UI aspect ratio, shown at the size they come to now
+    local graphics_info = vana.graphics.info()
+    local mw, mh = graphics_info.monitor_width, graphics_info.monitor_height
+    local fw, fh = graphics_info.ui_fit_width, graphics_info.ui_fit_height
+    local screen = mw and mh and mw > 0 and mh > 0
+    local function resolutions(key, default)
+        -- the game's has no unset choice: unset is Screen (auto)
+        local sizes = default and { { '', default } } or {}
+        if key == 'resolution.ui' then
+            for _, share in ipairs({ 100, 75, 50 }) do
+                local label = share == 100 and 'Fit the game window' or share .. '% of the game window'
+                if fw and fh and fw > 0 and fh > 0 then
+                    -- as VanaCore works it out: the height, then the width from it
+                    local h = math.max(64, math.floor(fh * share / 100 + 0.5))
+                    label = label .. string.format(' - %d x %d', math.max(64, math.floor(h * fw / fh + 0.5)), h)
+                end
+                sizes[#sizes + 1] = { share == 100 and 'window' or 'window-' .. share, label }
+            end
+        end
+        for _, share in ipairs({ 100, 75, 50 }) do
+            local label = share == 100 and 'Screen (auto)' or share .. '% of the screen'
+            if screen then
+                label = label .. string.format(' - %d x %d', math.floor(mw * share / 100 + 0.5), math.floor(mh * share / 100 + 0.5))
+            end
+            sizes[#sizes + 1] = { share == 100 and 'auto' or 'auto-' .. share, label }
+            -- the screen less the taskbar (its work area), after Screen (auto): the game's only
+            if share == 100 and key == 'resolution.game' then
+                local ww, wh = graphics_info.work_width, graphics_info.work_height
+                sizes[#sizes + 1] = { 'auto-taskbar', 'Screen without the taskbar'
+                    .. ((ww or 0) > 0 and (wh or 0) > 0 and string.format(' - %d x %d', ww, wh) or '') }
+            end
+        end
+        -- a line between the screen's own choices and the sizes
+        sizes[#sizes + 1] = { sep = true }
+        local first_size = #sizes + 1
+        for _, size in ipairs(SCREEN_SIZES) do
+            sizes[#sizes + 1] = { size, (size:gsub('x', ' x ')) }
+        end
+        -- the screen's own size (the monitor's): marked, and added when the list doesn't have it
+        if screen then
+            local own, found = mw .. 'x' .. mh, false
+            for _, size in ipairs(sizes) do
+                if size[1] == own then
+                    size[2], found = size[2] .. ' (screen)', true
+                end
+            end
+            if not found then
+                sizes[#sizes + 1] = { own, mw .. ' x ' .. mh .. ' (screen)' }
+            end
+        end
+        -- a size vanacore.ini already has that isn't in the list shows too. The game's Resolution shows the size
+        -- the window's edges were dragged to, or its inside while maximized (M.resolution_shown), built again
+        -- when that changes (vana.lua)
+        local current, resized = (vana.config.get('ffxi', key) or ''):lower():gsub('%s', ''), nil
+        if key == 'resolution.game' then
+            current, resized = M.resolution_shown()
+            M.resolution_built = current
+        end
+        local listed = false
+        for _, size in ipairs(sizes) do
+            if size[1] == current then
+                listed = true
+                if resized then
+                    size[2] = size[2] .. ' (' .. resized .. ')'
+                end
+            end
+        end
+        if not listed then
+            local w, h = current:match('^(%d+)x(%d+)$')
+            sizes[#sizes + 1] = { current, resized and w and (w .. ' x ' .. h .. ' (' .. resized .. ')') or current }
+        end
+        -- the sizes under the line biggest first (wider, then taller); anything that isn't a size last
+        local fixed = {}
+        for i = first_size, #sizes do
+            fixed[#fixed + 1] = sizes[i]
+            sizes[i] = nil
+        end
+        local function side(size)
+            local w, h = tostring(size[1]):match('^(%d+)x(%d+)$')
+            return tonumber(w) or -1, tonumber(h) or -1
+        end
+        table.sort(fixed, function (a, b)
+            local aw, ah = side(a)
+            local bw, bh = side(b)
+            if aw ~= bw then
+                return aw > bw
+            end
+            if ah ~= bh then
+                return ah > bh
+            end
+            return tostring(a[1]) < tostring(b[1])
+        end)
+        for _, size in ipairs(fixed) do
+            sizes[#sizes + 1] = size
+        end
+        return sizes
+    end
+    -- The background resolution's choices ([graphics] background, DirectX 11 and 12 only; with DirectX 8 or 9
+    -- the launcher's [ffxi] resolution.background is used and this row is locked): the screen sizes, a line,
+    -- then the squares, 8192 down to 1024 in steps of 1024 and 512; each part highest first. No launcher
+    -- option: on DirectX 11 and 12 the launcher's resolution doesn't come into it. A size vanacore.ini has that
+    -- isn't listed shows too.
+    local function background_options()
+        local options = {}
+        for _, size in ipairs(SCREEN_SIZES) do
+            options[#options + 1] = { size, (size:gsub('x', ' x ')) }
+        end
+        -- the screen's own size (the monitor's): marked, and added when the list doesn't have it
+        if screen then
+            local own, found = mw .. 'x' .. mh, false
+            for _, option in ipairs(options) do
+                if option[1] == own then
+                    option[2], found = option[2] .. ' (screen)', true
+                end
+            end
+            if not found then
+                options[#options + 1] = { own, mw .. ' x ' .. mh .. ' (screen)' }
+            end
+        end
+        -- widest first, then tallest (as the Resolution list)
+        table.sort(options, function (a, b)
+            local aw, ah = a[1]:match('^(%d+)x(%d+)$')
+            local bw, bh = b[1]:match('^(%d+)x(%d+)$')
+            aw, ah, bw, bh = tonumber(aw) or -1, tonumber(ah) or -1, tonumber(bw) or -1, tonumber(bh) or -1
+            if aw ~= bw then
+                return aw > bw
+            end
+            return ah > bh
+        end)
+        options[#options + 1] = { sep = true }
+        for side = 8192, 1024, -1024 do
+            options[#options + 1] = { side .. 'x' .. side, side .. ' x ' .. side }
+        end
+        options[#options + 1] = { '512x512', '512 x 512' }
+        local current = (vana.config.get('graphics', 'background') or ''):lower():gsub('%s', '')
+        local listed = current == '' or current == 'launcher'
+        for _, option in ipairs(options) do
+            listed = listed or option[1] == current
+        end
+        if not listed then
+            local side = current:match('^(%d+)$') -- one number is a square
+            options[#options + 1] = { current, side and side .. ' x ' .. side or (current:gsub('x', ' x ')) }
+        end
+        return options
+    end
+    -- full screen (the mode, else the game's own setting, 0034): the window is the screen, so its
+    -- edges can't be dragged (the frame is drawn at the screen's size, or the game's)
+    -- unset, the game's setting as VanaCore hands it over (Borderless Fullscreen unless
+    -- [ffxi.registry] 0034 says otherwise), which the Mode list shows
+    local mode = (vana.config.get('ffxi', 'mode') or ''):lower():gsub('[%s_-]', '')
+    local unset_mode = ({ ['0'] = 'fullscreen', ['1'] = 'windowed', ['2'] = 'borderless' })[vana.config.game('0034') or '']
+                       or 'borderlessfullscreen'
+    if mode == '' then
+        mode = unset_mode
+    end
+    local full = mode == 'fullscreen' or mode == 'borderlessfullscreen' or mode == '0' or mode == '3'
+    -- the old exclusive Full Screen isn't offered (Borderless Fullscreen is it, done right); an
+    -- ini that still has it shows it
+    local modes = { { 'windowed', 'Windowed' }, { 'borderless', 'Borderless windowed' },
+                    { 'borderlessfullscreen', 'Borderless fullscreen' } }
+    if mode == 'fullscreen' or mode == '0' then
+        table.insert(modes, 1, { vana.config.get('ffxi', 'mode') or 'fullscreen', 'Full screen' })
+    end
+    -- the game's resolution: a window's size at once, the game's own at the next start; the background
+    -- resolution under it: DirectX 11 and 12's, locked while DLSS sizes the scene, with a line under it and its
+    -- tooltip saying so; the interface's resolution after the aspect ratio, at once (uiscale.cpp makes the
+    -- game's menus again at its size)
+    -- the renderer first: the game starts with it, so an ini naming another gets an alert under it
+    local function dlss_sized() return vana.graphics.info().dlss_sized == true end
+    local display = header('Display')
+    display.nav_icon = 'display' -- (a monitor in Graphics' sub-tab list, as Game Options' Settings has its cog)
+    local rows = { display,
+                   subheader('Screen'),
+                   kept(dropdown('Renderer', 'graphics', 'renderer', 'd3d8', { { 'd3d8', "DirectX 8 (game's)" }, { 'd3d9', 'DirectX 9' }, { 'd3d11', 'DirectX 11' }, { 'd3d12', 'DirectX 12' } }, true)),
+                   renderer_alert(),
+                   dropdown('Mode', 'ffxi', 'mode', unset_mode, modes),
+                   subheader('Resolution'),
+                   -- shows the dragged window's size ([window] lastsize); a pick takes that out, so the window is
+                   -- the size picked (window.cpp)
+                   (function (row)
+                       row.get = function () return (M.resolution_shown()) end
+                       row.set = function (value)
+                           -- maximized, a pick (the size it was set to as well) takes it out of that
+                           local place = vana.window and vana.window.info and vana.window.info()
+                           if place and place.maximized then
+                               vana.chat.run('/vana window restore')
+                           end
+                           vana.config.set('window', 'lastsize', nil)
+                           vana.config.set('ffxi', 'resolution.game', value ~= '' and value or nil)
+                       end
+                       return row
+                   end)(dropdown('Resolution', 'ffxi', 'resolution.game', 'auto', resolutions('resolution.game'))),
+                   -- the 3D world's size right under the game's (below UI aspect ratio till asked for here, 2026-11-10)
+                   needs_dx((function (row)
+                       row.lock_if = dlss_sized
+                       row.tip = function ()
+                           return dlss_sized() and TIPS.rows['graphics.background'] .. '\nLocked: DLSS or FSR sets it while on.' or nil
+                       end
+                       return row end)(
+                       dropdown('Background resolution', 'graphics', 'background', '3072x3072', background_options()))),
+                   (function (row) row.show_if = dlss_sized return row end)(note('Set by DLSS or FSR while on.', 'lock')),
+                   -- the picture's shape and smoothing (under Picture till asked for here, 2026-11-10)
+                   as_dropdown(choice('Aspect ratio', 'graphics', 'aspect', 'auto', aspects({ { 'off', "Game's" }, { 'auto', 'Fit the window' } }))),
+                   dropdown('UI resolution', 'ffxi', 'resolution.ui', '', resolutions('resolution.ui', 'Same as Resolution')),
+                   needs_dx(as_dropdown(choice('UI aspect ratio', 'ui', 'aspect', 'game', aspects({ { 'game', "Game's" }, { 'off', 'Fill the window' } })))),
+                   needs_dx(choice('Anti-aliasing', 'graphics', 'antialias', 'off', { { 'off', 'Off' }, { 'fxaa', 'FXAA' } })),
+                   -- drag the edges / maximize, in a window (on by default, 2026-11-29; the Resolution sub-panel's last, under Anti-aliasing, 2026-12-06)
+                   (function (row) row.show_if = function () return not full end return row end)(
+                       toggle('Resizable window', 'window', 'resizable', true)),
+                   -- above the window's place (moved up from before Behaviour, 2026-11-27)
+                   subheader('Frame rate'),
+                   hinted(as_dropdown(choice('Max FPS', 'client', 'fps.max', '60', { { '30', '30 FPS' }, { '45', '45 FPS' }, { '60', '60 FPS' }, { '120', '120 FPS' }, { '144', '144 FPS' }, { '165', '165 FPS' }, { '240', '240 FPS' }, { '0', 'Unlocked' } })), 'before frame gen'),
+                   choice('Cutscene FPS', 'client', 'fps.cutscene', '', { { '', 'Same' }, { '30', '30 FPS' }, { '60', '60 FPS' }, { '0', 'Unlocked', tip = 'Cutscenes play faster. Use at your own risk - Game was designed for 30/60 FPS' } }),
+                   dropdown('Background FPS', 'client', 'fps.background', '30', { { '0', 'Same as Max FPS' }, { '30', 'Reduced FPS' } }),
+                   toggle('V-Sync', 'graphics', 'vsync', false),
+                   needs_dx(choice('Cutscene V-Sync', 'graphics', 'vsync.cutscene', '', { { '', 'Same' }, { '0', 'Off' } })),
+                   subheader(full and 'Monitor' or 'Window') }
+    -- where the window is ([window] position): it moves there at once, and the game starts it there. A window:
+    -- Default (VanaCore leaves it where the game puts it), Remembered (last: where it was left) or Centered.
+    -- Full screen covers a monitor: which one, by its top-left (the list is made again each time it opens).
+    if full then
+        local place = vana.window and vana.window.info and vana.window.info()
+        local position = (vana.config.get('window', 'position') or ''):lower():gsub('%s', '')
+        local places = { { '', 'Default' }, { 'last', 'Remembered' } }
+        for i, m in ipairs(place and place.monitors or {}) do
+            places[#places + 1] = { m.x .. ',' .. m.y, string.format('Monitor %d%s - %d x %d', i, m.main and ' (main)' or '', m.width, m.height) }
+        end
+        local listed = false
+        for _, p in ipairs(places) do
+            listed = listed or p[1] == position
+        end
+        if not listed then
+            local x, y = position:match('^(-?%d+),(-?%d+)$')
+            places[#places + 1] = { position, x and string.format('Saved - %s, %s', x, y) or position }
+        end
+        rows[#rows + 1] = dropdown('Monitor', 'window', 'position', '', places)
+    else
+        rows[#rows + 1] = choice('Position', 'window', 'position', '', { { '', 'Default' }, { 'last', 'Remembered' }, { 'center', 'Centered' } })
+        -- a window: the monitor it's on now, a pick moving it to the middle of another (vana.window.monitor; the
+        -- resolutions go with it). Kept with Position on Remembered. Not a setting: no reset, no preset.
+        local place = vana.window and vana.window.info and vana.window.info()
+        if place ~= nil and #place.monitors > 1 and vana.window.monitor ~= nil then
+            local options = {}
+            for i, m in ipairs(place.monitors) do
+                options[#options + 1] = { tostring(i), string.format('Monitor %d%s - %d x %d', i, m.main and ' (main)' or '', m.width, m.height) }
+            end
+            local row = kept(dropdown('Monitor', 'window', 'monitor', tostring(place.monitor), options))
+            row.get = function ()
+                local now = vana.window.info()
+                return tostring(now and now.monitor or place.monitor)
+            end
+            row.set = function (value)
+                local number = tonumber(value)
+                if number ~= nil then
+                    vana.window.monitor(number)
+                end
+            end
+            rows[#rows + 1] = row
+        end
+    end
+    M.monitor_built = M.monitor_seen()
+    for _, row in ipairs({
+        -- the FPS counter ([client] fps.*, overlay.cpp); its font is the VanaCore label's too ([client] font.*). A
+        -- sub-panel with its rows in a box (a group, to the next heading), as Shadows' Advanced Settings is; Display's
+        -- last (Client > Game's last from 2026-11-10)
+        (function ()
+            local sub = inner_sub('FPS Counter Options', nil, 'group')
+            sub.tip = 'The FPS counter in the corner of the screen: whether it shows, where, and its font.'
+            return sub
+        end)(),
+        toggle('Show the FPS counter', 'client', 'fps.display', true),
+        choice('Corner', 'client', 'fps.position', '1', { { '0', 'Top left' }, { '1', 'Top right' }, { '2', 'Bottom right' }, { '3', 'Bottom left' } }),
+        free(slider('Padding', 'client', 'fps.padding', 0, 0, 32, 1, '%d px'), 0, 64),
+        font_line(dropdown('Font', 'client', 'font.family', 'Consolas', font_list('client', 'font.family')),
+                  free(slider('Font size', 'client', 'font.size', 20, 6, 40, 1, '%d px'), 6, 128),
+                  toggle('Italic', 'client', 'font.italic', false),
+                  toggle('Bold', 'client', 'font.bold', true)),
+        toggle('Text outline', 'client', 'font.outline', true),
+    }) do
+        rows[#rows + 1] = row
+    end
+    for _, row in ipairs(rows) do
+        row.no_preset = true
+    end
+    return rows
+end
+
+-- Game Options > Settings, its first sub-tab under the HUD Manager, with a cog (Client > Game's Behaviour till
+-- 2026-12-06): how the game window and the client behave. Not a HUD preset's, nor sent by Copy Game Options
+-- (row.no_preset): they were neither before
+function M.settings_rows()
+    local settings = header('Settings')
+    settings.nav_icon = 'gear'
+    local rows = { settings,
+        toggle('Keep FFXI always on top', 'window', 'topmost', false),
+        toggle('Keep-Awake (Disable Screen Saver)', 'window', 'keepawake', true),
+        toggle('Trigger /shutdown on window close button', 'window', 'close.shutdown', true),
+        toggle('Follow audio output changes', 'client', 'sound.follow', true, true),
+        toggle('Mouse scaled to the game', 'window', 'mouse.scale', true),
+        toggle('Disable left click character movement', 'input', 'mouse.noleftwalk', false),
+        toggle('Enable Scaled Display (DPI) Support', 'window', 'dpiaware', true, true),
+        toggle('Load addons after character login', 'addons', 'delay.login', true, true),
+        toggle('Fix Auto Run/Walk', 'client', 'autorun.walk', false),
+        toggle('Frame pacing', 'client', 'framepacing', true),
+        toggle('Smooth above 60 FPS', 'client', 'framepacing.smooth', true),
+        toggle('Packet flow', 'client', 'packetflow', true),
+        toggle('Simple Log Fix', 'client', 'simplelog.fix', true),
+        toggle('Prevent Addon Packet Block', 'client', 'packets.keepactions', true),
+        toggle('Packet watch', 'client', 'packets.watch', false),
+        toggle('Enable the Windows keys', 'input', 'keyboard.windowskeyenabled', true),
+    }
+    for _, row in ipairs(rows) do
+        row.no_preset = true
     end
     return rows
 end
@@ -3143,7 +3874,7 @@ local TABS = {
                     return string.format('%d %s %s%s', tonumber(d), month or m, y, ago)
                 end),
                 info('Frame rate', function () return string.format('%d FPS', M.fps or 0) end),
-                -- the screen, and in brackets the size the 3D world is drawn at (Client > Game > Background resolution, or
+                -- the screen, and in brackets the size the 3D world is drawn at (Graphics > Display > Background resolution, or
                 -- DLSS's; the launcher's with DirectX 8 or 9)
                 info('Screen', function ()
                     local w, h = vana.ui.screen()
@@ -3167,318 +3898,31 @@ local TABS = {
     },
     {
         name = 'Client',
-        aliases = { 'window', 'input', 'game', 'display', 'developer', 'mcp', 'gamepad', 'gamepads', 'commands', 'boot' },
+        aliases = { 'developer', 'mcp', 'gamepad', 'gamepads', 'commands', 'boot' }, -- (window, input, game, display: Graphics' and Game Options' since 2026-12-06)
         buttons = { { 'Frame stats', function () vana.chat.run('/vana stats') end, 'account_tree', 'Frame stats: where a frame goes (/vana stats)' },
                     { 'Performance graph', function () vana.chat.run('/vana graph') end, 'show_chart', 'Performance graph: FPS and more, 1 minute (/vana graph)' } },
         rows = function ()
-            -- A resolution key's choices: unset (`default` names what that is), the screen's resolution
-            -- as Windows has it (auto) and shares of it (auto-75: three quarters each way), then sizes.
-            -- The UI's has shares of the game window first (window-75): of the game's resolution, the
-            -- window's inside in a window, fitted to the UI aspect ratio, shown at the size they come to now
-            local graphics_info = vana.graphics.info()
-            local mw, mh = graphics_info.monitor_width, graphics_info.monitor_height
-            local fw, fh = graphics_info.ui_fit_width, graphics_info.ui_fit_height
-            local screen = mw and mh and mw > 0 and mh > 0
-            local function resolutions(key, default)
-                -- the game's has no unset choice: unset is Screen (auto)
-                local sizes = default and { { '', default } } or {}
-                if key == 'resolution.ui' then
-                    for _, share in ipairs({ 100, 75, 50 }) do
-                        local label = share == 100 and 'Fit the game window' or share .. '% of the game window'
-                        if fw and fh and fw > 0 and fh > 0 then
-                            -- as VanaCore works it out: the height, then the width from it
-                            local h = math.max(64, math.floor(fh * share / 100 + 0.5))
-                            label = label .. string.format(' - %d x %d', math.max(64, math.floor(h * fw / fh + 0.5)), h)
-                        end
-                        sizes[#sizes + 1] = { share == 100 and 'window' or 'window-' .. share, label }
-                    end
-                end
-                for _, share in ipairs({ 100, 75, 50 }) do
-                    local label = share == 100 and 'Screen (auto)' or share .. '% of the screen'
-                    if screen then
-                        label = label .. string.format(' - %d x %d', math.floor(mw * share / 100 + 0.5), math.floor(mh * share / 100 + 0.5))
-                    end
-                    sizes[#sizes + 1] = { share == 100 and 'auto' or 'auto-' .. share, label }
-                    -- the screen less the taskbar (its work area), after Screen (auto): the game's only
-                    if share == 100 and key == 'resolution.game' then
-                        local ww, wh = graphics_info.work_width, graphics_info.work_height
-                        sizes[#sizes + 1] = { 'auto-taskbar', 'Screen without the taskbar'
-                            .. ((ww or 0) > 0 and (wh or 0) > 0 and string.format(' - %d x %d', ww, wh) or '') }
-                    end
-                end
-                -- a line between the screen's own choices and the sizes
-                sizes[#sizes + 1] = { sep = true }
-                local first_size = #sizes + 1
-                for _, size in ipairs(SCREEN_SIZES) do
-                    sizes[#sizes + 1] = { size, (size:gsub('x', ' x ')) }
-                end
-                -- the screen's own size (the monitor's): marked, and added when the list doesn't have it
-                if screen then
-                    local own, found = mw .. 'x' .. mh, false
-                    for _, size in ipairs(sizes) do
-                        if size[1] == own then
-                            size[2], found = size[2] .. ' (screen)', true
-                        end
-                    end
-                    if not found then
-                        sizes[#sizes + 1] = { own, mw .. ' x ' .. mh .. ' (screen)' }
-                    end
-                end
-                -- a size vanacore.ini already has that isn't in the list shows too. The game's Resolution shows the size
-                -- the window's edges were dragged to, or its inside while maximized (M.resolution_shown), built again
-                -- when that changes (vana.lua)
-                local current, resized = (vana.config.get('ffxi', key) or ''):lower():gsub('%s', ''), nil
-                if key == 'resolution.game' then
-                    current, resized = M.resolution_shown()
-                    M.resolution_built = current
-                end
-                local listed = false
-                for _, size in ipairs(sizes) do
-                    if size[1] == current then
-                        listed = true
-                        if resized then
-                            size[2] = size[2] .. ' (' .. resized .. ')'
-                        end
-                    end
-                end
-                if not listed then
-                    local w, h = current:match('^(%d+)x(%d+)$')
-                    sizes[#sizes + 1] = { current, resized and w and (w .. ' x ' .. h .. ' (' .. resized .. ')') or current }
-                end
-                -- the sizes under the line biggest first (wider, then taller); anything that isn't a size last
-                local fixed = {}
-                for i = first_size, #sizes do
-                    fixed[#fixed + 1] = sizes[i]
-                    sizes[i] = nil
-                end
-                local function side(size)
-                    local w, h = tostring(size[1]):match('^(%d+)x(%d+)$')
-                    return tonumber(w) or -1, tonumber(h) or -1
-                end
-                table.sort(fixed, function (a, b)
-                    local aw, ah = side(a)
-                    local bw, bh = side(b)
-                    if aw ~= bw then
-                        return aw > bw
-                    end
-                    if ah ~= bh then
-                        return ah > bh
-                    end
-                    return tostring(a[1]) < tostring(b[1])
-                end)
-                for _, size in ipairs(fixed) do
-                    sizes[#sizes + 1] = size
-                end
-                return sizes
-            end
-            -- The background resolution's choices ([graphics] background, DirectX 11 and 12 only; with DirectX 8 or 9
-            -- the launcher's [ffxi] resolution.background is used and this row is locked): the screen sizes, a line,
-            -- then the squares, 8192 down to 1024 in steps of 1024 and 512; each part highest first. No launcher
-            -- option: on DirectX 11 and 12 the launcher's resolution doesn't come into it. A size vanacore.ini has that
-            -- isn't listed shows too.
-            local function background_options()
-                local options = {}
-                for _, size in ipairs(SCREEN_SIZES) do
-                    options[#options + 1] = { size, (size:gsub('x', ' x ')) }
-                end
-                -- the screen's own size (the monitor's): marked, and added when the list doesn't have it
-                if screen then
-                    local own, found = mw .. 'x' .. mh, false
-                    for _, option in ipairs(options) do
-                        if option[1] == own then
-                            option[2], found = option[2] .. ' (screen)', true
-                        end
-                    end
-                    if not found then
-                        options[#options + 1] = { own, mw .. ' x ' .. mh .. ' (screen)' }
-                    end
-                end
-                -- widest first, then tallest (as the Resolution list)
-                table.sort(options, function (a, b)
-                    local aw, ah = a[1]:match('^(%d+)x(%d+)$')
-                    local bw, bh = b[1]:match('^(%d+)x(%d+)$')
-                    aw, ah, bw, bh = tonumber(aw) or -1, tonumber(ah) or -1, tonumber(bw) or -1, tonumber(bh) or -1
-                    if aw ~= bw then
-                        return aw > bw
-                    end
-                    return ah > bh
-                end)
-                options[#options + 1] = { sep = true }
-                for side = 8192, 1024, -1024 do
-                    options[#options + 1] = { side .. 'x' .. side, side .. ' x ' .. side }
-                end
-                options[#options + 1] = { '512x512', '512 x 512' }
-                local current = (vana.config.get('graphics', 'background') or ''):lower():gsub('%s', '')
-                local listed = current == '' or current == 'launcher'
-                for _, option in ipairs(options) do
-                    listed = listed or option[1] == current
-                end
-                if not listed then
-                    local side = current:match('^(%d+)$') -- one number is a square
-                    options[#options + 1] = { current, side and side .. ' x ' .. side or (current:gsub('x', ' x ')) }
-                end
-                return options
-            end
-            -- full screen (the mode, else the game's own setting, 0034): the window is the screen, so its
-            -- edges can't be dragged (the frame is drawn at the screen's size, or the game's)
-            -- unset, the game's setting as VanaCore hands it over (Borderless Fullscreen unless
-            -- [ffxi.registry] 0034 says otherwise), which the Mode list shows
-            local mode = (vana.config.get('ffxi', 'mode') or ''):lower():gsub('[%s_-]', '')
-            local unset_mode = ({ ['0'] = 'fullscreen', ['1'] = 'windowed', ['2'] = 'borderless' })[vana.config.game('0034') or '']
-                               or 'borderlessfullscreen'
-            if mode == '' then
-                mode = unset_mode
-            end
-            local full = mode == 'fullscreen' or mode == 'borderlessfullscreen' or mode == '0' or mode == '3'
-            -- the old exclusive Full Screen isn't offered (Borderless Fullscreen is it, done right); an
-            -- ini that still has it shows it
-            local modes = { { 'windowed', 'Windowed' }, { 'borderless', 'Borderless windowed' },
-                            { 'borderlessfullscreen', 'Borderless fullscreen' } }
-            if mode == 'fullscreen' or mode == '0' then
-                table.insert(modes, 1, { vana.config.get('ffxi', 'mode') or 'fullscreen', 'Full screen' })
-            end
-            -- the game's resolution: a window's size at once, the game's own at the next start; the background
-            -- resolution under it: DirectX 11 and 12's, locked while DLSS sizes the scene, with a line under it and its
-            -- tooltip saying so; the interface's resolution after the aspect ratio, at once (uiscale.cpp makes the
-            -- game's menus again at its size)
-            -- the renderer first: the game starts with it, so an ini naming another gets an alert under it
-            local function dlss_sized() return vana.graphics.info().dlss_sized == true end
-            local rows = { header('Game'),
-                           subheader('Display'),
-                           kept(dropdown('Renderer', 'graphics', 'renderer', 'd3d8', { { 'd3d8', "DirectX 8 (game's)" }, { 'd3d9', 'DirectX 9' }, { 'd3d11', 'DirectX 11' }, { 'd3d12', 'DirectX 12' } }, true)),
-                           renderer_alert(),
-                           dropdown('Mode', 'ffxi', 'mode', unset_mode, modes),
-                           subheader('Resolution'),
-                           -- shows the dragged window's size ([window] lastsize); a pick takes that out, so the window is
-                           -- the size picked (window.cpp)
-                           (function (row)
-                               row.get = function () return (M.resolution_shown()) end
-                               row.set = function (value)
-                                   -- maximized, a pick (the size it was set to as well) takes it out of that
-                                   local place = vana.window and vana.window.info and vana.window.info()
-                                   if place and place.maximized then
-                                       vana.chat.run('/vana window restore')
-                                   end
-                                   vana.config.set('window', 'lastsize', nil)
-                                   vana.config.set('ffxi', 'resolution.game', value ~= '' and value or nil)
-                               end
-                               return row
-                           end)(dropdown('Resolution', 'ffxi', 'resolution.game', 'auto', resolutions('resolution.game'))),
-                           -- the 3D world's size right under the game's (below UI aspect ratio till asked for here, 2026-11-10)
-                           needs_dx((function (row)
-                               row.lock_if = dlss_sized
-                               row.tip = function ()
-                                   return dlss_sized() and TIPS.rows['graphics.background'] .. '\nLocked: DLSS or FSR sets it while on.' or nil
-                               end
-                               return row end)(
-                               dropdown('Background resolution', 'graphics', 'background', '3072x3072', background_options()))),
-                           (function (row) row.show_if = dlss_sized return row end)(note('Set by DLSS or FSR while on.', 'lock')),
-                           -- the picture's shape and smoothing (under Picture till asked for here, 2026-11-10)
-                           as_dropdown(choice('Aspect ratio', 'graphics', 'aspect', 'auto', aspects({ { 'off', "Game's" }, { 'auto', 'Fit the window' } }))),
-                           dropdown('UI resolution', 'ffxi', 'resolution.ui', '', resolutions('resolution.ui', 'Same as Resolution')),
-                           needs_dx(as_dropdown(choice('UI aspect ratio', 'ui', 'aspect', 'game', aspects({ { 'game', "Game's" }, { 'off', 'Fill the window' } })))),
-                           needs_dx(choice('Anti-aliasing', 'graphics', 'antialias', 'off', { { 'off', 'Off' }, { 'fxaa', 'FXAA' } })),
-                           subheader(full and 'Monitor' or 'Window') }
-            if not full then
-                rows[#rows + 1] = toggle('Resizable edges', 'window', 'resizable', false)
-            end
-            -- where the window is ([window] position): it moves there at once, and the game starts it there. A window:
-            -- Default (VanaCore leaves it where the game puts it), Remembered (last: where it was left) or Centered.
-            -- Full screen covers a monitor: which one, by its top-left (the list is made again each time it opens).
-            if full then
-                local place = vana.window and vana.window.info and vana.window.info()
-                local position = (vana.config.get('window', 'position') or ''):lower():gsub('%s', '')
-                local places = { { '', 'Default' }, { 'last', 'Remembered' } }
-                for i, m in ipairs(place and place.monitors or {}) do
-                    places[#places + 1] = { m.x .. ',' .. m.y, string.format('Monitor %d%s - %d x %d', i, m.main and ' (main)' or '', m.width, m.height) }
-                end
-                local listed = false
-                for _, p in ipairs(places) do
-                    listed = listed or p[1] == position
-                end
-                if not listed then
-                    local x, y = position:match('^(-?%d+),(-?%d+)$')
-                    places[#places + 1] = { position, x and string.format('Saved - %s, %s', x, y) or position }
-                end
-                rows[#rows + 1] = dropdown('Monitor', 'window', 'position', '', places)
-            else
-                rows[#rows + 1] = choice('Position', 'window', 'position', '', { { '', 'Default' }, { 'last', 'Remembered' }, { 'center', 'Centered' } })
-                -- a window: the monitor it's on now, a pick moving it to the middle of another (vana.window.monitor; the
-                -- resolutions go with it). Kept with Position on Remembered. Not a setting: no reset, no preset.
-                local place = vana.window and vana.window.info and vana.window.info()
-                if place ~= nil and #place.monitors > 1 and vana.window.monitor ~= nil then
-                    local options = {}
-                    for i, m in ipairs(place.monitors) do
-                        options[#options + 1] = { tostring(i), string.format('Monitor %d%s - %d x %d', i, m.main and ' (main)' or '', m.width, m.height) }
-                    end
-                    local row = kept(dropdown('Monitor', 'window', 'monitor', tostring(place.monitor), options))
-                    row.get = function ()
-                        local now = vana.window.info()
-                        return tostring(now and now.monitor or place.monitor)
-                    end
-                    row.set = function (value)
-                        local number = tonumber(value)
-                        if number ~= nil then
-                            vana.window.monitor(number)
-                        end
-                    end
-                    rows[#rows + 1] = row
-                end
-            end
-            M.monitor_built = M.monitor_seen()
-            -- Characters: the two games running on this PC (vana.clients, src/core/clients.cpp). The Main at the top, the Alt
-            -- under it, and between them the three copies of the Main's to the Alt (copy.lua): its Graphics settings, its Game
-            -- Options, its addons and plugins. The Main is the game vanacore.ini names, else this one.
+            local rows = {}
+            -- Characters: every character that has logged in on this PC (characters.lua's list), the Main at the top and
+            -- Alt 1, Alt 2, ... under it, each with its group; the groups; and the three copies (copy.lua) from Copy From
+            -- (the Main unless another is picked) to Copy To (everyone else, a group or one character). A character not in
+            -- the game takes a copy at its next login.
             local function characters_rows()
-                local list = vana.clients.list()
-                local main, alt
-                for _, game in ipairs(list) do
-                    if game.main then
-                        main = game
-                    end
-                end
-                for _, game in ipairs(list) do
-                    if main == nil and game.self then
-                        main = game
-                    end
-                end
-                for _, game in ipairs(list) do
-                    if game ~= main and alt == nil then
-                        alt = game
-                    end
-                end
-                -- a card's value, read again twice a second: the character (as the game is when it is built), and
-                -- true when it's this game (the name drawn light yellow)
-                local function card(title, game)
-                    return {
-                        label = title,
-                        value = function ()
-                            if game == nil then
-                                return '-'
-                            end
-                            for _, now in ipairs(vana.clients.list()) do
-                                if now.pid == game.pid then
-                                    return now.name ~= '' and now.name or 'Not in the game yet', nil, now.self
-                                end
-                            end
-                            return 'Closed'
-                        end,
-                    }
-                end
+                local chars = M.chars
                 local copies = {
                     { kind = 'graphics', action = 'characters_copy_graphics', label = 'Copy Graphics Settings', icon = 'display',
-                      tip = "The Main's Graphics and Experimental settings, made the Alt's: every one, as a Graphics preset holds them\n"
-                            .. "With them Client > Game's renderer, background resolution, frame rate, V-Sync, anti-aliasing and aspect ratio\n"
-                            .. "Not the window: its mode, resolution and place stay the Alt's\n"
-                            .. "The renderer and background resolution apply at the Alt's next start" },
+                      tip = "Every Graphics setting, as a Graphics preset holds them\n"
+                            .. "With them Graphics > Display's renderer, background resolution, frame rate, V-Sync, anti-aliasing and aspect ratio\n"
+                            .. "Not the window: its mode, resolution and place stay each character's own\n"
+                            .. "The renderer and background resolution apply at the next start" },
                     { kind = 'options', action = 'characters_copy_options', label = 'Copy Game Options', icon = 'sliders',
-                      tip = "The Main's Game Options and HUD settings, made the Alt's: the interface, True Font, chat, menus, items,\n"
+                      tip = "The Game Options and HUD settings: the interface, True Font, chat, menus, items,\n"
                             .. "nameplates, the world, camera and damage numbers, and the game's windows' places, sizes and Hide switches" },
                     { kind = 'addons', action = 'characters_copy_addons', label = 'Copy Addons/Plugins', icon = 'puzzle',
-                      tip = "The addons and plugins the Main has loaded, loaded on the Alt too (none of the Alt's is unloaded)\n"
-                            .. "Each addon's settings for the Main's character made the Alt's, and the addon reloaded to take them up\n"
-                            .. "(the files the Alt had are kept in config\\before-copy)\n"
-                            .. "Their windows put where the Main has them: in the same place, or in proportion on a screen of another size\n"
+                      tip = "The addons and plugins loaded, loaded on the others too (none of theirs is unloaded)\n"
+                            .. "Each addon's settings for the character made theirs, and the addon reloaded to take them up\n"
+                            .. "(the files they had are kept in config\\before-copy)\n"
+                            .. "Their windows put in the same place, or in proportion on a screen of another size\n"
                             .. "Not Windower addons' own settings, nor files an addon writes itself (LuAshitacast's job files)" },
                 }
                 -- Auto Login at the top, its switch on the bar (greys Character while it's off): the character this game
@@ -3493,44 +3937,58 @@ local TABS = {
                         set = function (on) vana.config.set('client', 'autologin', on and '1' or '0') end,
                     }, 'client', 'autologin'),
                     dropdown('Character', 'client', 'autologin.character', '1', places),
-                    subheader('Dual-Box Alts'),
-                    { kind = 'transfer', main = card('Main', main), alt = card('Alt', alt), copies = copies,
-                      refresh = alt == nil, -- one game running: the button looks for the other
-                      tip = 'Look for the other game',
-                      -- a copy, the Main's `kind` to the Alt: true once it's sent (or the Main is asked for it)
-                      run = function (kind)
-                          local what = M.copy ~= nil and M.copy.NAMES[kind] or kind
-                          if alt == nil then
-                              print("VanaCore: couldn't copy the Main's " .. what .. ': no other game is running.')
-                              return false
-                          end
-                          if main.name == '' then
-                              print("VanaCore: couldn't copy the Main's " .. what .. ": the Main isn't in the game yet.")
-                              return false
-                          end
-                          if not main.main then
-                              vana.clients.set_main(main.name) -- the one this game is, until another is picked
-                          end
-                          if M.copy == nil then
-                              print("VanaCore: couldn't copy the Main's " .. what .. ': the copies (copy.lua) didn\'t load.')
-                              return false
-                          end
-                          local sent, why = M.copy.send(kind)
-                          if sent == nil then
-                              print("VanaCore: couldn't copy the Main's " .. what .. ': ' .. why .. '.')
-                              return false
-                          elseif sent == 0 then
-                              print('VanaCore: asked ' .. main.name .. ' (the Main) for its ' .. what .. '.')
-                          else
-                              print('VanaCore: ' .. main.name .. "'s " .. what .. ' sent to ' .. (sent == 1 and (alt.name ~= '' and alt.name or 'the Alt') or sent .. ' games') .. '.')
-                          end
-                          return true
-                      end } }
-                if alt ~= nil and alt.name ~= '' then
-                    rows[#rows + 1] = { kind = 'action', label = 'Switch Main', text = 'Switch Main', action = 'characters_switch',
-                                        rebuild = true, tip = alt.name .. ' becomes the Main, ' .. (main.name ~= '' and main.name or 'the other game') .. ' the Alt',
-                                        run = function () vana.clients.set_main(alt.name) end }
+                    subheader('Title Screen'),
+                    toggle('Snow', 'client', 'title.snow', true) }
+                if chars == nil then
+                    return rows
                 end
+                local data = chars.read()
+                local ordered = chars.ordered(data)
+                rows[#rows + 1] = subheader('Main and Alts')
+                if #ordered == 0 then
+                    rows[#rows + 1] = note('None yet: a character is listed once it logs in.')
+                end
+                local alts = #ordered - ((ordered[1] ~= nil and ordered[1].role == 'Main') and 1 or 0)
+                for _, item in ipairs(ordered) do
+                    rows[#rows + 1] = { kind = 'character', key = 'char.' .. item.entry.name:lower(), label = item.entry.name,
+                                        name = item.entry.name, role = item.role, alt = item.alt, alts = alts }
+                end
+                rows[#rows + 1] = subheader('Groups')
+                for _, g in ipairs(data.groups) do
+                    rows[#rows + 1] = { kind = 'chargroup', key = 'group.' .. g.name, label = g.name, name = g.name }
+                end
+                rows[#rows + 1] = { kind = 'chargroup_add', key = 'group.add', label = 'Add Group' }
+                rows[#rows + 1] = subheader('Copy Settings')
+                local from = dropdown('Copy From', 'vana', 'chars.from', nil, chars.from_options())
+                from.get = function () return chars.from() end
+                from.set = function (value) chars.from_pick = value end
+                from.tip = 'The character whose settings are copied: it has to be in the game'
+                rows[#rows + 1] = from
+                local to = dropdown('Copy To', 'vana', 'chars.to', nil, chars.to_options())
+                to.get = function () return chars.to end
+                to.set = function (value) chars.set_to(value) end
+                to.tip = "Everyone else, a group or one character\nOne not in the game takes the copy at its next login\nPicking a group picks its Copies From in Copy From"
+                rows[#rows + 1] = to
+                rows[#rows + 1] = { kind = 'charcopy', key = 'char.copies', label = 'Copy', copies = copies,
+                    -- a copy of `kind` from Copy From to Copy To: true once it's sent (or the source is asked for it)
+                    run = function (kind)
+                        local what = M.copy ~= nil and M.copy.NAMES[kind] or kind
+                        local source = chars.from()
+                        if M.copy == nil then
+                            print("VanaCore: couldn't copy the " .. what .. ": the copies (copy.lua) didn't load.")
+                            return false
+                        end
+                        local now, waiting = M.copy.send(kind, source, chars.to)
+                        if now == nil then
+                            print("VanaCore: couldn't copy " .. (source ~= '' and source .. "'s " or 'the ') .. what .. ': ' .. tostring(waiting) .. '.')
+                            return false
+                        elseif now == 0 and waiting == 0 then
+                            print('VanaCore: asked ' .. source .. ' for its ' .. what .. ' (to ' .. chars.to_text() .. ').')
+                        else
+                            print('VanaCore: ' .. source .. "'s " .. what .. ' ' .. M.copy.sent_text(now, waiting) .. '.')
+                        end
+                        return true
+                    end }
                 return rows
             end
             -- ImGui's font ([client] imgui.font, gui.cpp): the text addons' and plugins' ImGui windows draw in, Agave unless a
@@ -3762,48 +4220,6 @@ local TABS = {
                 end
                 return rows
             end
-            for _, row in ipairs({
-                subheader('Frame rate'),
-                hinted(choice('Max FPS', 'client', 'fps.max', '60', { { '30', '30 FPS' }, { '45', '45 FPS' }, { '60', '60 FPS' }, { '0', 'Unlocked', tip = 'Use at your own risk - Game was designed for 30/60 FPS' } }), 'before frame gen'),
-                choice('Cutscene FPS', 'client', 'fps.cutscene', '', { { '', 'Same' }, { '30', '30 FPS' }, { '60', '60 FPS' }, { '0', 'Unlocked', tip = 'Cutscenes play faster. Use at your own risk - Game was designed for 30/60 FPS' } }),
-                dropdown('Background FPS', 'client', 'fps.background', '0', { { '0', 'Same as Max FPS' }, { '30', 'Reduced FPS' } }),
-                toggle('V-Sync', 'graphics', 'vsync', false),
-                needs_dx(choice('Cutscene V-Sync', 'graphics', 'vsync.cutscene', '', { { '', 'Same' }, { '0', 'Off' } })),
-                subheader('Behaviour'),
-                toggle('Keep FFXI always on top', 'window', 'topmost', false),
-                toggle('Keep-Awake (Disable Screen Saver)', 'window', 'keepawake', true),
-                toggle('Trigger /shutdown on window close button', 'window', 'close.shutdown', true),
-                toggle('Follow audio output changes', 'client', 'sound.follow', true, true),
-                toggle('Mouse scaled to the game', 'window', 'mouse.scale', true),
-                toggle('Enable Scaled Display (DPI) Support', 'window', 'dpiaware', true, true),
-                toggle('Load addons after character login', 'addons', 'delay.login', true, true),
-                toggle('Fix Auto Run/Walk', 'client', 'autorun.walk', false),
-                toggle('Frame pacing', 'client', 'framepacing', true),
-                toggle('Packet flow', 'client', 'packetflow', true),
-                toggle('Simple Log Fix', 'client', 'simplelog.fix', true),
-                toggle('Prevent Addon Packet Block', 'client', 'packets.keepactions', true),
-                toggle('Packet watch', 'client', 'packets.watch', false),
-                choice('Keyboard hook thread (Linux / Proton)', 'input', 'keyboard.hookthread', 'auto', { { 'auto', 'Auto' }, { '1', 'Own thread' }, { '0', "Game's thread" } }, true),
-                choice('DEP at start (Mac / CrossOver)', 'client', 'dep', 'auto', { { 'auto', 'Auto' }, { '1', 'On' }, { '0', 'Off' } }, true),
-                -- the FPS counter ([client] fps.*, overlay.cpp); its font is the VanaCore label's too ([client] font.*). A
-                -- sub-panel with its rows in a box (a group, to the next heading), as Shadows' Advanced Settings is; the
-                -- Game page's last (asked for, 2026-11-10)
-                (function ()
-                    local sub = inner_sub('FPS Counter Options', nil, 'group')
-                    sub.tip = 'The FPS counter in the corner of the screen: whether it shows, where, and its font.'
-                    return sub
-                end)(),
-                toggle('Show the FPS counter', 'client', 'fps.display', true),
-                choice('Corner', 'client', 'fps.position', '1', { { '0', 'Top left' }, { '1', 'Top right' }, { '2', 'Bottom right' }, { '3', 'Bottom left' } }),
-                free(slider('Padding', 'client', 'fps.padding', 0, 0, 32, 1, '%d px'), 0, 64),
-                font_line(dropdown('Font', 'client', 'font.family', 'Consolas', font_list('client', 'font.family')),
-                          free(slider('Font size', 'client', 'font.size', 20, 6, 40, 1, '%d px'), 6, 128),
-                          toggle('Italic', 'client', 'font.italic', false),
-                          toggle('Bold', 'client', 'font.bold', true)),
-                toggle('Text outline', 'client', 'font.outline', true),
-            }) do
-                rows[#rows + 1] = row
-            end
             if vana.clients ~= nil then
                 for _, extra in ipairs(characters_rows()) do
                     rows[#rows + 1] = extra
@@ -3814,7 +4230,7 @@ local TABS = {
                     rows[#rows + 1] = extra
                 end
             end
-            -- VanaCore's own settings, before Game: with no heading of their own, under the VanaCore heading, the banner
+            -- VanaCore's own settings, first: with no heading of their own, under the VanaCore heading, the banner
             -- and Info that About brings (the merge after TABS). (Addon windows first, and the console window's switches
             -- on Developer: asked for, 2026-11-10)
             for i, row in ipairs({
@@ -3832,6 +4248,22 @@ local TABS = {
                     toggle('Discord status', 'discord', 'enabled', true)),
                 (function (row) row.lock_if = function () return (tonumber(vana.config.get('discord', 'enabled') or '') or 1) == 0 end return row end)(
                     toggle('Show character name', 'discord', 'name', true)),
+                -- the application the profile shows as the game; its default VanaCore's for PlayOnline as installed, else
+                -- SoulspireXI's (src/core/discord.cpp's application()). Custom: the ID typed in the row under it
+                (function (row)
+                    row.dropdown = true
+                    row.lock_if = function () return (tonumber(vana.config.get('discord', 'enabled') or '') or 1) == 0 end
+                    return row
+                end)(choice('Discord app', 'discord', 'app',
+                            vana.game ~= nil and vana.game.server ~= nil and (vana.game.server() or {}).retail and 'vanacore' or 'soulspirexi',
+                            { { 'vanacore', 'VanaCore' }, { 'soulspirexi', 'SoulspireXI' }, { 'custom', 'Custom' } })),
+                { kind = 'text', label = 'Application ID', section = 'discord', key = 'app.id', default = '', digits = true,
+                  placeholder = 'Application ID', sub = true,
+                  show_if = function () return (vana.config.get('discord', 'app') or ''):lower() == 'custom' end,
+                  lock_if = function () return (tonumber(vana.config.get('discord', 'enabled') or '') or 1) == 0 end },
+                subheader('Compatibility'),
+                choice('Keyboard hook thread (Linux / Proton)', 'input', 'keyboard.hookthread', 'auto', { { 'auto', 'Auto' }, { '1', 'Own thread' }, { '0', "Game's thread" } }, true),
+                choice('DEP at start (Mac / CrossOver)', 'client', 'dep', 'auto', { { 'auto', 'Auto' }, { '1', 'On' }, { '0', 'Off' } }, true),
                 subheader('Shaders'),
                 needs_dx({ kind = 'action', label = 'Recompile shaders', text = 'Recompile shaders', action = 'recompile_shaders',
                            tip = "Compiles the scene effects' shaders again from scratch; the effects are off till they're done",
@@ -3856,7 +4288,9 @@ local TABS = {
             -- Boot.txt, after Commands (/vana boot): scripts\boot.txt, what VanaCore runs at each start, in a box to edit and
             -- save (vana.lua's draw_textfile)
             rows[#rows + 1] = header('Boot.txt')
-            rows[#rows + 1] = { kind = 'textfile', label = 'boot.txt', path = vana.paths.install .. '\\scripts\\boot.txt' }
+            -- [addons] boot.follow: off, /addon load and unload (and the Addons page's switches) leave boot.txt as it is
+            rows[#rows + 1] = toggle('Update boot.txt on addon load/unload', 'addons', 'boot.follow', true)
+            rows[#rows + 1] = { kind = 'textfile', label = 'boot.txt', path = vana.paths.boot or vana.paths.install .. '\\scripts\\boot.txt' } -- (the boot script: [addons] boot=, a VanaCore App server's own)
             -- Developer: VanaCore's log and each kind of logging in it ([logging]: dllmain.cpp, crash.cpp, frametime.cpp,
             -- graphics.cpp's DRED, mousediag.cpp), and the MCP server in the game ([mcp], src/core/mcp.cpp) for AI tools on
             -- this PC (it starts and stops within 2 seconds of the switch)
@@ -3922,6 +4356,9 @@ local TABS = {
                 note("The game's cursor and window calls and its mouse messages, for mouse bugs. Stops after 3000 lines."),
                 logged(toggle('Pivot files served', 'pivot', 'log', false)),
                 note('Every file Pivot serves from an overlay, in the log. Off: the first 20 only. Needs Pivot on ([pivot] enabled in vanacore.ini).'),
+                logged(toggle('Addon packets', 'logging', 'packets.addons', false)),
+                note('Every packet an addon or plugin sends or adds, in its own file (logs\\packets-<time>.log), each line '
+                     .. 'starting with who sent it.'),
                 logged(toggle('Zone loading', 'logging', 'zoneload', false)),
                 note('A timeline of each zone change in its own file (logs\\zoneload-<time>.log): the packets in and out while it '
                      .. 'waits for the server, the files the zone reads, the frames. From the next zone change.'),
@@ -4011,7 +4448,8 @@ local TABS = {
     {
         name = 'Graphics',
         search = true,
-        aliases = { 'lighting', 'shadows', 'toggles', 'layers' },
+        aliases = { 'lighting', 'shadows', 'toggles', 'layers', 'glow', 'elight', 'reflections', 'refl', 'normalmap', 'normals',
+                    'display', 'window', 'resolution' },
         buttons = { { 'Frame stats', function () vana.chat.run('/vana stats') end, 'account_tree', 'Frame stats: where a frame goes (/vana stats)' },
                     { 'Performance graph', function () vana.chat.run('/vana graph') end, 'show_chart', 'Performance graph: FPS and more, 1 minute (/vana graph)' } },
         rows = function ()
@@ -4058,8 +4496,8 @@ local TABS = {
             local night = { dark = effect_sub('Dark night', 'night', 0, 0.5), bright = effect_sub('Bright night', 'night_bright', 0, 1) }
             night.dark.show_if = function () return false end
             night.bright.show_if = night.dark.show_if
-            night.sliders = { slider('Darkness', FX, 'night', 0, 0, 1, 0.05), slider('Moonlight colour', FX, 'night_moon', 0, 0, 1, 0.05),
-                              slider('Moon strength', FX, 'night_bright', 0, 0, 3, 0.05),
+            night.sliders = { slider('Darkness', FX, 'night', 0.5, 0, 2, 0.05), slider('Moonlight colour', FX, 'night_moon', 0, 0, 1, 0.05),
+                              slider('Moon strength', FX, 'night_bright', 1, 0, 3, 0.05),
                               slider('General lighting', FX, 'night_bright_ambient', 0, 0, 3, 0.05) }
             night.pick = function () -- 1 Off, 2 Dark, 3 Bright (both on, from a hand-edited ini: Dark)
                 return night.dark.switch.get() and 2 or night.bright.switch.get() and 3 or 1
@@ -4112,11 +4550,20 @@ local TABS = {
                 -- with the local tone and structure at a share of the first's
                 needs_dx12(dlss5_why((function (row) row.rebuild = true return row end)(
                     choice('DLSS 5 Overdrive', FX, 'dlss5_passes', '1', { { '1', '1x' }, { '2', '2x' }, { '3', '3x' } })))),
+                -- the DLSS helper's log (DLSS, DLSS 5, FSR, frame generation, NGX's own lines) and DLSS 5's lines alone out of it,
+                -- each opened as Windows opens a .log (M.open_dlss_log, M.open_dlss5_log); not locked where DLSS 5 can't run:
+                -- that's when its log says why
+                { kind = 'action', label = 'Logs', text = 'Open DLSS log', action = 'open_dlss_log',
+                  tip = "Opens logs\\dlss.log: everything the DLSS helper wrote (DLSS, DLSS 5, FSR, frame generation)",
+                  more = { { kind = 'action', label = 'Open DLSS 5 log', text = 'Open DLSS 5 log', action = 'open_dlss5_log',
+                             tip = "Opens logs\\dlss5.log: DLSS 5's lines alone, out of the DLSS log and VanaCore's, "
+                                   .. 'with why it did or didn\'t run' } } },
                 -- (the Resolution and Frame generation lines are on the Debug window's DLSS tab: debug.lua)
                 -- Advanced Settings, as Shadows' and Mass Grass's are: hidden unless Client > VanaCore > Shaders' Enable Advanced
                 -- Graphics Settings is on. A group runs to the next heading (FSR's) or status row, so the DLSS panel's are placed last
                 advanced_group('Fine-tuning for DLSS: the upscaler model, how the picture is kept steady, and what gets its own '
                                .. 'motion. Most players never need these.'),
+                advanced_warning(),
                 -- DLSS's render preset: the transformer models cost more than the older CNN ones (E and F), which are softer
                 -- and cheaper; "Automatic" is NVIDIA's choice for the quality chosen above
                 needs_dx12(dropdown('Upscaler model', FX, 'dlss_preset', '0', { { '0', 'Automatic' }, { '11', 'K: transformer, best quality' },
@@ -4187,7 +4634,7 @@ local TABS = {
                 -- Glow Effects (elight) laid onto DLSS's output, not into what DLSS 5 is handed
                 needs_dx12(dlss5_why(toggle('Glow effects after DLSS 5', FX, 'dlss5_elight_post', true))),
                 -- AMD FSR, DLSS's place on any card: FSR 4 on a Radeon RX 7000 or 9000, FSR 3.1 elsewhere. It upscales
-                -- under DirectX 11 or 12 (needs_dx); its frame generation and Compare are Direct3D 12's (needs_dx12)
+                -- under DirectX 11 or 12 (needs_dx); its frame generation is Direct3D 12's (needs_dx12)
                 needs_dx(FSR.header()),
                 needs_dx(marks(0, 100, { { 0, 'Performance' }, { 35, 'Balanced' }, { 65, 'Quality' }, { 100, 'Native' } })),
                 needs_dx(FSR.quality()),
@@ -4204,9 +4651,9 @@ local TABS = {
                 -- Advanced Settings (as DLSS's): the version and DLSS's Extras rows, the same keys: set on one page, it's set on both
                 advanced_group('Fine-tuning for FSR: which FSR runs, how the picture is kept steady, and what gets its own motion. '
                                .. 'Most players never need these.'),
+                advanced_warning(),
                 needs_dx(dropdown('Version', 'graphics', 'fsr.version', 'auto', { { 'auto', 'Automatic' }, { '4', 'FSR 4 (Radeon RX 7000, 9000)' },
                                                                                   { '3', 'FSR 3.1' }, { '1', 'FSR 1 (any card)' } })),
-                needs_dx12(toggle('Compare (FSR off, same size)', FX, 'dlss_compare', false)),
                 needs_dx12(slider('Stability: effects', FX, 'dlss_reactive', 0.8, 0, 1, 0.05, '%.2f')),
                 needs_dx12(slider('Stability: moving things', FX, 'dlss_reactive_moving', 0.5, 0, 1, 0.05, '%.2f')),
                 needs_dx12(toggle('Motion for characters', FX, 'dlss_motion_chars', true)),
@@ -4221,13 +4668,28 @@ local TABS = {
                     return row
                 end)(header('Draw distance')),
                 free(slider('Scenery', 'graphics', 'drawdistance', 5, 1, 10, 1, '%.0fx'), 0.1, 100),
+                -- trees, rocks and props: times their own distance, up to Scenery's ([graphics] drawdistance.objects; 0 the game's,
+                -- the square root of Scenery: distance.cpp kObjectReach)
+                (function (row)
+                    row.format = function (v) return v < 1 and 'Game' or string.format('%.0fx', v) end
+                    return row
+                end)(free(slider('Objects', 'graphics', 'drawdistance.objects', 0, 0, 10, 1, '%.0fx'), 0, 100)),
                 free(slider('Characters', 'graphics', 'drawdistance.mobs', 5, 1, 10, 1, '%.0fx'), 0.1, 100),
                 free(slider('Boat rides', 'graphics', 'drawdistance.ship', 1, 1, 10, 1, '%.0fx'), 0.1, 100),
                 scenery_detail,
+                -- Giant trees (src/core/tall_trees.cpp): the giant trees a zone cuts off where its fog hid them (Zi'Tah's cedars)
+                -- drawn on up into the sky, with their branches ([graphics] trees.extend, off by default for now; any renderer)
+                toggle('Giant trees', 'graphics', 'trees.extend', false),
                 -- (what was the Hiding sub-panel: with the distances, above the Advanced Settings group)
+                slider('Characters shown at once', 'graphics', 'crowd', 50, 10, 130, 1, '%d'),
+                (function (row)
+                    row.format = function (v) return v < 1 and 'Off' or string.format('%d FPS', v) end
+                    return row
+                end)(slider('Hold a frame rate in crowds', 'graphics', 'crowd.fps', 0, 0, 144, 1, '%d')),
                 toggle('Hide other players', 'graphics', 'hide.players', false),
                 toggle('Hide other players\' pets', 'graphics', 'hide.pets', false),
                 toggle('Hide other players\' trusts', 'graphics', 'hide.trusts', false),
+                toggle('Hide your party\'s trusts', 'graphics', 'hide.owntrusts', false),
                 -- (Fog is above the Advanced Settings group, which ends the panel: its rows run to the next heading)
                 subheader('Fog'),
                 distance_fog,
@@ -4236,6 +4698,7 @@ local TABS = {
                 custom_fog(shown_as(free(slider('Custom fog ends at', 'graphics', 'fog.end', 4, 1, 100, 1, '%d'), 0, 200), 0.01)),
                 advanced_group('Fine-tuning for the draw distance: filling in far ground that can be missing, the whole zone in view, '
                                .. 'and how the far scenery is drawn. Most players never need these.'),
+                advanced_warning(),
                 toggle('Fill in missing far ground', 'graphics', 'drawdistance.fill', false),
                 toggle('Draw the whole zone in view', 'graphics', 'drawdistance.full', false),
                 toggle('Off in large open zones', 'graphics', 'drawdistance.large_off', true),
@@ -4248,11 +4711,25 @@ local TABS = {
                      .. "Turning these off leaves the game's off: Config > Shadows puts them back."),
                 -- day and night alike, at the top of the panel under its heading (what was the Day and night sub-panel)
                 slider('Distance', FX, 'sun_distance', 150, 10, 300, 5, '%d'),
-                -- (8192 is an ini edit: the box shows the number for a value it doesn't list)
+                -- the sharp map's size, under Distance (Josh, 2026-12-07; 8192 is an ini edit: the box shows the number for a
+                -- value it doesn't list)
                 choice('Shadow Quality', FX, 'sun_detail', '4096', { { '512', 'Low' }, { '1024', 'Medium' }, { '2048', 'High' }, { '4096', 'Max' } }),
-                -- (a value between these, or past them, is an ini edit: the box lights none)
-                choice('Softness', FX, 'sun_soft', '0', { { '0', 'Sharp' }, { '0.05', 'Low' }, { '0.1', 'Medium' }, { '0.2', 'High' } }),
-                slider('Underside Shadows', FX, 'sun_face', 1, 0, 1, 0.05),
+                -- how far the sharp close-up map reaches round the player (gfx_d3d12.c sun_map), and the middle map between it
+                -- and the far one (gfx_sun_mid.h): out of Advanced Settings and sliders no more on 2026-12-07 (Josh). The sharp
+                -- one's Low is its least on Direct3D 12 (round the player, sun_centre, it reaches 10 whatever's less) and its Max
+                -- still finer than the middle map's texels; the middle one's all wider than that Max and under 0.7 of Reach 150
+                -- (gfx_sun_mid.h turns it off from there); its Off (0) gives back its 128 MB: five options, buttons all the same
+                -- (Josh, 2026-12-07; named Range: Sharpness and Range: Sharp Blend, were Sharp and Middle shadow range). Other
+                -- values are ini edits: the box lights none
+                choice('Range: Sharpness', FX, 'sun_near', '10', { { '10', 'Low' }, { '15', 'Medium' }, { '20', 'High' }, { '30', 'Max' } }),
+                needs_dx12(as_buttons(choice('Range: Sharp Blend', FX, 'sun_mid', '60',
+                    { { '0', 'Off' }, { '40', 'Low' }, { '50', 'Medium' }, { '60', 'High' }, { '80', 'Max' } }))),
+                -- (a value between these, or past them, is an ini edit: the box lights none). The zone's and the characters' apart
+                -- (Josh, 2026-12-07): sun_soft_movers, told by the maps' still layers (sun_look), Direct3D 12's alone. Low,
+                -- Medium and High are 0.025, 0.08 and 0.16 since 2026-12-07 (were 0.05, 0.1 and 0.2; Josh)
+                choice('Softness: Environment', FX, 'sun_soft', '0', { { '0', 'Sharp' }, { '0.025', 'Low' }, { '0.08', 'Medium' }, { '0.16', 'High' } }),
+                needs_dx12(choice('Softness: Characters', FX, 'sun_soft_movers', '0',
+                    { { '0', 'Sharp' }, { '0.025', 'Low' }, { '0.08', 'Medium' }, { '0.16', 'High' } })),
                 -- what most players set (2026-11-05: "shadows is getting mad complicated"); the rest under Advanced Settings.
                 -- By day and by night apart (a player, 2026-11-06): the night's pair go to the renderer in the day's place from
                 -- 18:00 to 06:00 outdoors (gfx_dispatch.c gfx_sun_hours); the day's Strength at 0 is no shadows at night either
@@ -4270,21 +4747,22 @@ local TABS = {
                 -- Shaders' Enable Advanced Graphics Settings is on (till 2026-11-23 a button over it showed it)
                 advanced_group('Fine-tuning for the shadows: plants, the sharp shadows near you, smoothing, the sun and weather, '
                                .. 'and how often they\'re redrawn. Most players never need these.'),
+                advanced_warning(),
                 -- two sub-panels only (2026-11-12: "a lot of subcategories"): the shadows' own rows under the heading
                 -- itself (Close-up and Look till then), Sun and weather (Conditions and Place the sun), GPU Redraw Options
                 needs_dx12(toggle('Plants cast shadows', FX, 'sun_plants', true)),
                 needs_dx12(resets(toggle('Keep plant shadows still', FX, 'sun_plants_still', true))),
-                -- the sharp close-up map round the player (gfx_d3d12.c sun_map) and how far it reaches, the middle map's reach; the zone's pieces the
-                -- camera's view leaves out drawn for the maps all the same (casters.cpp). The rest of the shadows' parts are ini
-                -- keys alone (sun_centre, sun_cache, sun_late, sun_cull, sun_fade: README), the rings in the Debug window
+                -- the sharp close-up map round the player (gfx_d3d12.c sun_map; its range and the middle map's are up beside
+                -- Distance); the zone's pieces the camera's view leaves out drawn for the maps all the same (casters.cpp). The
+                -- rest of the shadows' parts are ini keys alone (sun_centre, sun_cache, sun_late, sun_cull, sun_fade: README),
+                -- the rings in the Debug window
                 needs_dx12(toggle('Sharp shadows near you', FX, 'sun_sharp', true)),
-                slider('Sharp shadow range', FX, 'sun_near', 10, 3, 80, 1, '%d'),
                 -- how much of the sharp map's reach it spends fading into the maps beyond (sun_look's edge): thin shadows soften
                 -- across it as you walk instead of popping
                 slider('Sharp shadow fade', FX, 'sun_handoff', 0.5, 0.05, 0.9, 0.05, '%.2f'),
-                -- a third map between the sharp one and the far one (gfx_sun_mid.h), 0 none
-                needs_dx12(slider('Middle shadow range', FX, 'sun_mid', 0, 0, 200, 5, '%d')),
                 needs_dx12(toggle('Shadows from things off screen', FX, 'sun_seek', true)),
+                -- (out of the rows most players set on 2026-12-07: Josh)
+                slider('Underside Shadows', FX, 'sun_face', 1, 0, 1, 0.05),
                 -- on characters too: their own narrower blur (sun_soft_chars, ini alone, 0 by default) let a rocky monster's
                 -- shading flicker from frame to frame
                 slider('Edge smoothing', FX, 'sun_soft_zone', 0.5, 0, 2, 0.05, '%.2f'),
@@ -4303,6 +4781,9 @@ local TABS = {
                 toggle('Custom sun position', FX, 'sun_free', false),
                 slider('Sun direction', FX, 'sun_free_az', 170, 0, 360, 1, '%d'),
                 slider('Sun height', FX, 'sun_free_el', 41, -20, 90, 1, '%d'),
+                -- the hour of the day held on this screen alone (M.daytime: freecam's Time)
+                M.daytime.switch(),
+                M.daytime.hour(),
                 -- the shadows' redraw speed, moved here from Client > Developer, in red: the far map's still casters drawn every
                 -- hold+1 frames (gfx_d3d12.c sun_map, g_still), the sharp map's kept while the camera stays in their layer
                 -- (g_still_near), each layer drawn over 4 frames, a slice each (gfx_sun_layers.h; it strobed on a player's card,
@@ -4326,86 +4807,179 @@ local TABS = {
                 -- faces the sun brighter up to full light, the shade left; with Bloom's threshold down and the grade's Whites
                 -- up, a blown-out day (2026-11-12). Under the ambient light with no heading or switch too (2026-11-24)
                 M.unswitched(slider('Sun Strength', FX, 'day_bright', 0, 0, 3, 0.05), 'day_bright'),
-                -- the same raise indoors (gfx/d3d8_night.h night_light, d3d8_sun.c d3d8_inside): a Mog House, a zone lit by a
-                -- fixed light alone (caves, dungeons, rooms), or one whose sun hasn't moved 10 s after zoning in; lamps and effects left.
-                -- Up here with no heading or switch too (2026-11-24)
-                M.unswitched(slider('Indoor Brightness', FX, 'indoor_bright', 0, 0, 5, 0.05), 'indoor_bright'),
                 -- the light on players, NPCs and monsters (VanaCore's renderer): they come up out of the dark, the zone stays as it is.
                 -- Under these since 2026-11-24 (they were the Characters sub-panel's rows)
-                needs_dx(free(slider('Character brightness', 'graphics', 'characters.brightness', 1, 0.5, 3, 0.05, '%.2fx'), 0, 10)),
+                needs_dx(free(slider('Character brightness', 'graphics', 'characters.brightness', 1, 0.5, 3, 0.05, '%.2f'), 0, 10)),
                 needs_dx(slider('Character ambient light', 'graphics', 'characters.ambient', 0, 0, 2, 0.1, '%.1f')),
+                -- the switch over the indoor light and the lamps (graphics.cpp indoor_lighting: off, both are 0 and keep their values);
+                -- moving one of its sliders turns it on. Nothing else needs to be on: the lamps ran only with Glow Effects (2026-12-01)
+                effect_sub('Adjust Indoor & Dungeon Lighting', 'indoor_lighting', 0, 1),
+                -- the world's light indoors (gfx/d3d8_night.h night_light and baked_light, d3d8_sun.c d3d8_inside): a Mog House, a
+                -- zone lit by a fixed light alone (caves, dungeons, rooms), or one whose sun hasn't moved 10 s after zoning in.
+                -- One slider, 0 as the game has it (2026-12-01: Indoor Brightness and Dark Interiors were two, and opposites)
+                M.indoor(slider('Indoor Light', FX, 'indoor_light', -0.5, -1, 1, 0.05)),
+                -- the lamp lights (gfx/d3d8_lamps.h and core/zonelights.cpp find the zone's light sources; gfx_d3d12.c el_run,
+                -- fx_lamp and fx_elc light the world from them): a torch, a lantern, a brazier or a crystal as a light where it
+                -- stands, with shadows from what stands in its way. With Indoor Light below 0 they are what lights a dungeon
+                -- (free: past the slider's end by the number's box)
+                M.indoor(needs_dx12(free(slider('Lamp Lights', FX, 'elight_lamp', 2, 0, 10, 0.1, '%.1f'), 0, 30))),
+                M.indoor(needs_dx12(free(slider('Lamp Light Reach', FX, 'elight_lamp_radius', 20, 3, 40, 0.5, '%.1f'), 1, 100))),
+                M.indoor(needs_dx12(slider('Lamp Shadows', FX, 'elight_lamp_shadow', 1, 0, 1, 0.05))),
+                M.indoor(needs_dx12(slider('Lamp Shadow Softness', FX, 'elight_lamp_soft', 0, 0, 3, 0.05))),
                 -- Night: Off, Dark or Bright on its heading, their sliders side by side under it (see `night` above)
                 night.dark,
                 night.bright,
                 night.head,
                 night.columns,
                 -- a light hung over the player, shining down: a pool round them (gfx_d3d12.c player_light, both renderers);
-                -- Strength lights the pool at night with Dark night on only (it gives back the light Dark night took: gfx_shared.c
-                -- gfx_player_light); by day the world round it goes darker (Darken around); at night without Dark night, nothing
+                -- Strength lights the pool at night, Night Off, Dark or Bright (more with Dark night on, where it gives back the
+                -- light Dark night took: gfx_shared.c gfx_player_light); by day the world round it goes darker (Darken around)
                 effect_sub('Player light', 'player_light', 0, 1),
-                slider('Strength', FX, 'player_light', 0, 0, 2, 0.05),
+                slider('Strength', FX, 'player_light', 1, 0, 2, 0.05),
                 slider('Radius', FX, 'player_light_radius', 8, 3, 20, 0.5, '%.1f'),
                 slider('Warm colour', FX, 'player_light_warm', 0.5, 0, 1, 0.05),
                 slider('Darken around by day', FX, 'player_light_day', 0.5, 0, 1, 0.05),
                 subheader('Moon'),
                 slider('Size', FX, 'moon_size', 1, 0.25, 4, 0.05),
                 slider('Brightness', FX, 'moon_brightness', 1, 0, 2, 0.05),
-                effect('Ambient occlusion', 'ao', 1.0),
-                slider('Strength', FX, 'ao', 1.0, 0, 2, 0.05),
-                slider('Reach', FX, 'radius', 2.0, 0.2, 10, 0.1, '%.1f'),
-                slider('Characters Strength', FX, 'ao_chars', 1.25, 0, 2, 0.05),
-                slider('Smoothing on characters', FX, 'ao_soft_chars', 0.4, 0, 2, 0.05, '%.2f'),
+                -- the sun's disc (gfx/d3d8_sundisc.h): the game's sun is a glow with nothing in it, and this is a round of light
+                -- drawn straight after it, in its place, under the game's clouds. Brightness is its switch's key too (0 off)
+                effect_sub('Sun disc', 'sun_disc', 0, 1),
+                slider('Brightness', FX, 'sun_disc', 1, 0, 2, 0.05),
+                slider('Size', FX, 'sun_disc_size', 1, 0.1, 8, 0.05),
+                slider('Edge fade', FX, 'sun_disc_fade', 0.1, 0, 1, 0.05),
+                slider('Glow', FX, 'sun_glow', 1, 0, 1, 0.05),
+                slider('Haze', FX, 'sun_haze', 0.6, 0, 2, 0.05),
+                slider('Haze size', FX, 'sun_haze_size', 5, 1.5, 12, 0.1),
+                slider('Horizon line', FX, 'sun_haze_line', 0.6, 0, 2, 0.05),
+                slider('Haze motion', FX, 'sun_haze_speed', 1, 0, 3, 0.05),
+                slider('Heat shimmer', FX, 'sun_shimmer', 0.6, 0, 1, 0.05),
+                effect('Ambient Occlusion', 'ao', 1.0),
+                -- Strength and Character Strength 1 to 10, as 0.2 to 2.0 in vanacore.ini (shown = kept * 5); both default to 5 (1.0)
+                trimmed(shown_as(slider('Strength', FX, 'ao', 5, 1, 10, 1, '%d'), 5)),
+                trimmed(shown_as(slider('Character Strength', FX, 'ao_chars', 5, 1, 10, 1, '%d'), 5)),
+                slider('Thickness', FX, 'radius', 2.0, 0.5, 10, 0.5, '%.1f'),
+                -- Off, Low (0.10) or High (0.5): a value in vanacore.ini between them shows as the nearer
+                (function ()
+                    local row = choice('Character Smoothing', FX, 'ao_soft_chars', '0.5', { { '0', 'Off' }, { '0.1', 'Low' }, { '0.5', 'High' } })
+                    row.get = function ()
+                        local value = tonumber(vana.config.get(FX, 'ao_soft_chars') or '')
+                        if value == nil then
+                            return row.default
+                        end
+                        return value < 0.05 and '0' or value < 0.3 and '0.1' or '0.5'
+                    end
+                    return row
+                end)(),
                 -- the taps a pixel (6 to 32), every one at the scene's full size
                 -- (4, the 32 taps, is an ini edit: the box lights none; Max is the 24 it has always run with)
                 choice('Quality', FX, 'ao_quality', '3', { { '0', 'Low' }, { '1', 'Medium' }, { '2', 'High' }, { '3', 'Max' } }),
-                -- fewer of those taps past each of three rings out from the camera (fx_ao): all, then 75%, 50%, 30%
-                toggle('Rings', FX, 'ao_rings', true),
-                slider('Ring spacing', FX, 'ao_ring_spacing', 15, 5, 60, 1, '%d'),
-                -- how much of the frame before the occlusion and the shadows keep (0 none, 0.99 most): the temporal pass
-                slider('Smoothing over frames', FX, 'temporal', 0.99, 0, 0.99, 0.01, '%.2f'),
+                -- (Smoothing over frames, `temporal`, left the panel 2026-11-25: vanacore.ini only; registry.cpp reset everyone's to 0.99)
                 -- reflections: screen space, a layer at the occlusion's size laid over the finished scene (DirectX 12); on the
                 -- Graphics page since 2026-11-04 (it was the Experimental page's); bounce light's rows follow
                 needs_dx12(effect('Reflections', 'refl', 0, 1)),
                 note('On floors and flat ground, from what is on screen: they fade at its edges. DirectX 12.'),
-                slider('Strength', FX, 'refl', 1, 0, 2, 0.05),
-                subheader('Surface'),
-                slider('Wetness', FX, 'refl_wet', 0.5, 0, 1, 0.05),
-                slider('Roughness', FX, 'refl_rough', 0.3, 0, 1, 0.05),
-                -- the floor's picture read as a height tilts the reflection's normal (fx_ssr); 0 is a flat mirror
-                slider('Surface depth', FX, 'refl_bump', 1.3, 0, 2, 0.05),
-                slider('Sun glint', FX, 'refl_sun', 1, 0, 3, 0.1),
-                subheader('Reach'),
-                slider('Distance', FX, 'refl_dist', 40, 5, 150, 5, '%d'),
-                -- low rays tilted up (fx_ssr): from a low camera a true mirror shows only the walls' dark feet; 0 is the mirror
-                slider('Lift', FX, 'refl_lift', 0.15, 0, 0.5, 0.01, '%.2f'),
-                subheader('Ground and quality'),
+                -- Screen Space (0) or Ray Tracing (refl_rt 2: the zone's own meshes in a tree the shader walks, so what the floor shows
+                -- doesn't follow the camera; 1, the collision filling only what the screen missed, is an ini edit and shows as Ray Tracing)
+                (function ()
+                    local row = choice('Method', FX, 'refl_rt', '2', { { '0', 'Screen Space' }, { '2', 'Ray Tracing' } })
+                    row.rebuild = true -- (the rows below lock by it)
+                    row.get = function ()
+                        local value = tonumber(vana.config.get(FX, 'refl_rt') or '')
+                        if value == nil then
+                            return row.default
+                        end
+                        return value < 0.5 and '0' or '2'
+                    end
+                    return row
+                end)(),
+                -- Strength 1 to 10 as 0.2 to 2.0 in vanacore.ini (shown = kept * 5), Roughness 0 to 10 as 0 to 1.0 (* 10), Surface
+                -- Depth 0 to 20 as 0 to 2.0 (shown = kept * 10: the 2 is its 0.2 default; finer steps, asked for 2026-11-27), Lift 1 to 10 as 0 to 0.5 (shown = kept * 18 + 1)
+                trimmed(shown_as(slider('Strength', FX, 'refl', 5, 1, 10, 1, '%d'), 5)),
+                -- the ray's steps (16 to 128) and the blur's taps: more is cleaner and costs more
+                -- (4 is an ini edit, as the occlusion's)
+                choice('Quality', FX, 'refl_quality', '2', { { '0', 'Low' }, { '1', 'Medium' }, { '2', 'High' }, { '3', 'Max' } }),
+                trimmed(shown_as(slider('Roughness', FX, 'refl_rough', 5, 0, 10, 1, '%d'), 10)),
+                -- the floor's picture read as a height tilts the reflection's normal (fx_ssr); 0 is a flat mirror. Steps of 0.1 on a
+                -- curved track (M.curved): 0 to 3, where it looks best, takes 40% of it, not 15%
+                trimmed(shown_as(M.curved(slider('Surface Depth', FX, 'refl_bump', 2, 0, 20, 0.1, '%.1f'), 2), 10)),
+                -- Surface Depth by distance from the player (refl_bump_near, yalms): none at their feet, all of it that far off; 0 everywhere
+                slider('Surface Depth Fade', FX, 'refl_bump_near', 30, 0, 60, 5, '%d'),
+                -- Off, Low (1) or High (3): a value in vanacore.ini between them shows as the nearer
+                (function ()
+                    local row = choice('Sun Glint', FX, 'refl_sun', '3', { { '0', 'Off' }, { '1', 'Low' }, { '3', 'High' } })
+                    row.get = function ()
+                        local value = tonumber(vana.config.get(FX, 'refl_sun') or '')
+                        if value == nil then
+                            return row.default
+                        end
+                        return value < 0.5 and '0' or value < 2 and '1' or '3'
+                    end
+                    return row
+                end)(),
+                -- the ray tracing's own rows under a heading of their own, after the rows both methods share; greyed with Screen
+                -- Space (asked for, 2026-11-27). A plain heading, not a box: they aren't advanced settings. Their names without
+                -- the method's: the heading has it
+                subheader('Ray Tracing'),
+                -- the ray traced layer's size, a share of the scene's each way (refl_rt_res 0.25 to 1), for the ray tracing only
+                (function ()
+                    local row = choice('Resolution', FX, 'refl_rt_res', '0.75', { { '0.25', 'Low' }, { '0.5', 'Medium' }, { '0.75', 'High' }, { '1', 'Max' } })
+                    row.lock_if = function () return (tonumber(vana.config.get(FX, 'refl_rt') or '') or 2) < 0.5 end
+                    row.get = function ()
+                        local value = tonumber(vana.config.get(FX, 'refl_rt_res') or '')
+                        if value == nil then
+                            return row.default
+                        end
+                        return value < 0.375 and '0.25' or value < 0.625 and '0.5' or value < 0.875 and '0.75' or '1'
+                    end
+                    return row
+                end)(),
+                -- a Gaussian over the ray traced layer, its radius in texels of the layer (refl_rt_blur 0 to 24), for the ray tracing only
+                (function ()
+                    local row = slider('Blur', FX, 'refl_rt_blur', 0, 0, 24, 1, '%d')
+                    row.lock_if = function () return (tonumber(vana.config.get(FX, 'refl_rt') or '') or 2) < 0.5 end
+                    return row
+                end)(),
+                -- the game's effects (spells, glows, lamps' flares) mirrored into the ray traced reflections (refl_rt_fx), for the ray tracing only
+                (function ()
+                    local row = choice('Reflect Effects', FX, 'refl_rt_fx', '1', { { '0', 'Off' }, { '1', 'On' } })
+                    row.lock_if = function () return (tonumber(vana.config.get(FX, 'refl_rt') or '') or 2) < 0.5 end
+                    row.get = function ()
+                        local value = tonumber(vana.config.get(FX, 'refl_rt_fx') or '')
+                        if value == nil then
+                            return row.default
+                        end
+                        return value > 0 and '1' or '0'
+                    end
+                    return row
+                end)(),
+                advanced_group('Fine-tuning for the reflections: how far they reach, how far low rays are tilted up, and which ground '
+                               .. 'reflects. Most players never need these.'),
+                advanced_warning(),
+                slider('Reflective Distance', FX, 'refl_dist', 150, 5, 150, 5, '%d'),
+                -- low rays tilted up (fx_ssr): from a low camera a true mirror shows only the walls' dark feet; 1 is the mirror
+                trimmed(shown_as(slider('Lift', FX, 'refl_lift', 1, 1, 10, 1, '%d'), 18, 1)),
                 -- which ground reflects, by the zone's collision (the kind of ground the footsteps sound for, under each pixel: floors.c,
                 -- fx_ssr); Any is the colour rule alone
                 choice('Ground', FX, 'refl_floors', '1', { { '0', 'Any' }, { '1', 'Stone and metal' }, { '2', 'Stone, metal, wood' },
                                                            { '3', 'Anything built' } }),
-                -- the ray's steps (16 to 128) and the blur's taps: more is cleaner and costs more
-                -- (4 is an ini edit, as the occlusion's)
-                choice('Quality', FX, 'refl_quality', '3', { { '0', 'Low' }, { '1', 'Medium' }, { '2', 'High' }, { '3', 'Max' } }),
-                -- normal maps from a texture pack folder ([graphics] textures), bending the sun's per-pixel light (the renderer:
-                -- DirectX 12); shown on the Experimental page (vana.lua MOVED_PANELS, by the heading)
-                warn(effect('Normal maps (Experimental)', 'normalmap', 0, 1)),
-                callout('In development', 'Needs normal maps generated with xi-tools.'),
-                note('Bends the sunlight on textures that have a normal map in a texture pack (textures= in vanacore.ini), where the sun is lit per pixel (Light, below). DirectX 12.'),
-                slider('Strength', FX, 'normalmap_strength', 1, 0, 4, 0.1),
-                choice('View', FX, 'normalmap_view', '0', { { '0', 'Lit' }, { '1', 'Normals as colour' }, { '2', 'Lit, Y flipped' } }),
-                -- the detail the maps add goes into a per-pixel normal target, which these effects read in place of the normal worked out from depth
-                choice('Reflections follow them', FX, 'normalmap_refl', '1', { { '0', 'Off' }, { '1', 'On' } }),
-                choice('Occlusion and sun shadows follow them', FX, 'normalmap_fx', '1', { { '0', 'Off' }, { '1', 'On' } }),
-                effect('Bounce light', 'gi', 0, 0.5),
+                -- only the floors one can walk on: the collision's floors joined into areas, the one under the player's feet and
+                -- any they've stood on (floors.c walk_scene); off, a wall's or a roof's top reflects too
+                toggle('Only Walkable Floors', FX, 'refl_walkable', true),
+                -- the rain's drops kept out of the reflections (gfx_d3d12_rtfx.h mfx_takes): rising up through the floor, they looked odd
+                toggle('Hide Rain in Reflections', FX, 'refl_no_rain', true),
+                effect('Bounce Lighting', 'gi', 0, 0.5),
                 note('Light picked up from lit surfaces nearby: colour on what is beside them, fill in the corners. DirectX 12.'),
-                slider('Strength', FX, 'gi', 0, 0, 2, 0.05),
+                slider('Strength', FX, 'gi', 0.5, 0, 2, 0.05),
                 slider('Radius', FX, 'gi_radius', 5, 0.5, 12, 0.5, '%.1f'),
                 -- its samples a pixel (6 to 40; 4 to 14 a frame where the temporal pass gathers them) and its layer's size: more is
                 -- less grainy and costs more. Twelve places, Performance to Quality, kept as gi_quality 0 to 4 (a place is 4/11 of
-                -- it, so the old whole numbers 0 to 4 fall at places 1, 4, 6.5, 9 and 12)
-                marks(1, 12, { { 1, 'Performance' }, { 4, 'Balanced' }, { 12, 'Quality' } }),
+                -- it, so the old whole numbers 0 to 4 fall at places 1, 4, 6.5, 9 and 12). Detail, Soft to Sharp, since 2026-11-27 (it
+                -- was Quality, Performance to Quality, and "looks worse as it goes up"): low is a coarse layer smoothed twice as wide,
+                -- soft and even; high a layer up to twice as fine, smoothed less, sharper and grainier
+                marks(1, 12, { { 1, 'Soft' }, { 4, 'Balanced' }, { 12, 'Sharp' } }),
                 (function ()
-                    local row = slider('Quality', FX, 'gi_quality', 4, 1, 12, 1, '%d')
+                    local row = slider('Detail', FX, 'gi_quality', 4, 1, 12, 1, '%d')
                     row.get = function ()
                         local q = tonumber(vana.config.get(FX, 'gi_quality') or '')
                         if q == nil then
@@ -4419,36 +4993,83 @@ local TABS = {
                     end
                     return row
                 end)(),
-                effect('Height fog', 'fog', 0.004),
+                -- gi_night (2026-11-27): fades out 17:00-18:00 and back in 05:30-06:30 Vana'diel time, outdoors only (gfx_d3d12.c gi_by_clock)
+                choice('Off at Night', FX, 'gi_night', '1', { { '0', 'Off' }, { '1', 'On' } }),
+                effect('Height Fog', 'fog', 0.01),
                 subheader('Amount'),
-                slider('Density', FX, 'fog', 0.004, 0, 0.05, 0.001, '%.3f'),
-                slider('Thinning with height', FX, 'fog_falloff', 0.08, 0, 0.5, 0.01),
-                slider('Measured below the camera', FX, 'fog_height', 2.0, 0, 20, 0.5, '%.1f'),
-                slider('Thickening stops below', FX, 'fog_floor', 4.0, 0, 30, 0.5, '%.1f'),
-                slider('Most fog', FX, 'fog_max', 0.5, 0, 1, 0.05),
+                -- (2026-11-27) Density 0 to 100 as 0 to 0.05 in vanacore.ini (shown = kept * 2000: 20 is its 0.01 default);
+                -- Thinning 0 to 100 as 0 to 0.5 (* 200: 16 is 0.08), more typed in (the shader has no end: past 0.5 the fog
+                -- halves in under 1.4 yalms, a layer at the feet). Sunlight is fog_sunlight, 0 to 10 in vanacore.ini as here
+                -- (fog_sun, 0 to 2, till 2026-11-27: registry.cpp move_old_keys)
+                trimmed(shown_as(slider('Density', FX, 'fog', 20, 0, 100, 1, '%d'), 2000)),
+                slider('Thickness', FX, 'fog_max', 0.6, 0, 1, 0.05),
+                trimmed(free(shown_as(slider('Thinning', FX, 'fog_falloff', 16, 0, 100, 1, '%d'), 200), 0, 1000)),
+                slider('Distance from Camera', FX, 'fog_height', 2.0, 0, 20, 0.5, '%.1f'),
                 subheader('Light'),
-                slider('Sunlight in the fog', FX, 'fog_sun', 0.5, 0, 2, 0.05),
-                slider('Glow toward the sun', FX, 'fog_g', 0.6, 0, 0.95, 0.05),
+                trimmed(slider('Sunlight', FX, 'fog_sunlight', 2.5, 0, 10, 0.5, '%.1f')),
+                -- the glow's spread: fog_glow=low, medium or high (0.95, 0.75, 0.6: Henyey-Greenstein's g, graphics.cpp
+                -- effect_word); a number in vanacore.ini is that g, and shows as the nearest (fog_g till 2026-11-27)
+                (function ()
+                    local row = choice('Glow Towards Sun', FX, 'fog_glow', 'low', { { 'low', 'Low' }, { 'medium', 'Medium' }, { 'high', 'High' } })
+                    row.get = function ()
+                        local text = (vana.config.get(FX, 'fog_glow') or ''):lower()
+                        if text == 'low' or text == 'medium' or text == 'high' then
+                            return text
+                        end
+                        local value = tonumber(text)
+                        if value == nil then
+                            return row.default
+                        end
+                        return value >= 0.85 and 'low' or value >= 0.675 and 'medium' or 'high'
+                    end
+                    return row
+                end)(),
                 subheader('Colour'),
                 dropdown('Fog colour', FX, 'fog_color', 'game', { { 'game', "Zone's own" }, { 'sky', 'Match the sky' }, { 'custom', 'Custom' } }),
                 colour_pick('Custom colour', FX, 'fog_custom', '#B8C8DC'),
+                advanced_group('Fine-tuning for the height fog: how far below the camera it keeps thickening. Most players never need these.'),
+                advanced_warning(),
+                slider('Thickening stops below', FX, 'fog_floor', 4.0, 0, 30, 0.5, '%.1f'),
                 effect('Bloom', 'bloom', 1.5),
                 slider('Strength', FX, 'bloom', 1.5, 0, 5, 0.05),
                 slider('Threshold', FX, 'threshold', 0.85, 0, 1, 0.05),
-                effect('God rays', 'rays', 0.6),
+                effect('God Rays', 'rays', 0.6),
                 slider('Strength', FX, 'rays', 0.6, 0, 2, 0.05),
                 slider('Fade', FX, 'rays_decay', 0.965, 0.8, 1, 0.005, '%.3f'),
                 slider('Length', FX, 'rays_length', 0.85, 0, 2, 0.05),
-                header('Texture filtering'),
+                header('Texture Filtering'),
                 toggle('Less shimmer (scene mips)', FX, 'filter', true),
-                slider('Anisotropic', FX, 'aniso', 16, 1, 16, 1, '%dx'),
-                -- the game's own Bump Mapping option, live (src/core/bumpmap.cpp): unset, [ffxi] bump_mapping decides
-                toggle('Bump mapping', 'graphics', 'bump', (vana.config.get('ffxi', 'bump_mapping') or '0') == '1'),
+                -- Texture Filtering's mode (aniso: 0 the game's own, 1 trilinear, 2 to 16 anisotropic), laid over whatever filter
+                -- the game asks for on the world's textures (gfx.h gfx_world_filter; 2026-11-27, a 1 to 16 slider till then, 1 off);
+                -- another number in vanacore.ini shows as the nearest
+                (function ()
+                    local row = dropdown('Filtering', FX, 'aniso', '16', { { '0', "Game's" }, { '1', 'Trilinear' }, { '2', 'Anisotropic 2x' },
+                                                                          { '4', 'Anisotropic 4x' }, { '8', 'Anisotropic 8x' }, { '16', 'Anisotropic 16x' } })
+                    row.get = function ()
+                        local v = tonumber(vana.config.get(FX, 'aniso') or '')
+                        if v == nil then
+                            return row.default
+                        end
+                        return v < 0.5 and '0' or v < 1.5 and '1' or v < 3 and '2' or v < 6 and '4' or v < 12 and '8' or '16'
+                    end
+                    return row
+                end)(),
+                -- the world's mips chosen up to 2 levels finer (tex_sharp 0 to 10, gfx.h gfx_world_filter; 2026-11-27)
+                slider('Texture Sharpness', FX, 'tex_sharp', 0, 0, 10, 1, '%d'),
+                -- the game's own Bump Mapping option, live (src/core/bumpmap.cpp): unset, [ffxi] bump_mapping decides. Off and
+                -- locked while Stone Relief is on (graphics.cpp: its paving is laid by the world only on the ground the bump
+                -- shaders don't draw)
+                (function (row)
+                    row.off_if = function () return tonumber(vana.config.get('graphics', 'relief') or '') == 1 end
+                    row.lock_if = row.off_if
+                    return row
+                end)(toggle('Bump mapping', 'graphics', 'bump', (vana.config.get('ffxi', 'bump_mapping') or '0') == '1')),
                 needs_dx(toggle('Untextured', 'graphics', 'untextured', false)),
                 -- VanaCore's water (src/gfx/gfx_hlsl_water.h, d3d8_water.h): the zone's flat water tiles and level water models shaded
                 -- with waves and ripples, the bed through them by its depth, the sky in them and the sun's glint, in place of the
-                -- game's layers over them ([graphics] water* in vanacore.ini)
-                warn(needs_dx({ kind = 'header', text = 'Water Shader (Experimental)', section = 'graphics', key = 'water',
+                -- game's layers over them ([graphics] water* in vanacore.ini); shown on the Mods page (vana.lua's MOVED_PANELS;
+                -- 2026-11-27, the Experimental page's before, "(Experimental)" off its name, the banner instead)
+                warn(needs_dx({ kind = 'header', text = 'Water Shader', section = 'graphics', key = 'water',
                                 switch = { get = function () return tonumber(vana.config.get('graphics', 'water') or '') == 1 end,
                                            set = function (on) vana.config.set('graphics', 'water', on and '1' or '0') end } })),
                 callout('Extremely beta', 'Being heavily tested and debugged right now. What you see is not the final look.', 'danger'),
@@ -4486,7 +5107,7 @@ local TABS = {
                 needs_dx(slider('Lens droplets', 'graphics', 'rain.lens', 0.5, 0, 3, 0.05)),
                 subheader('Character wetness'),
                 needs_dx(toggle('Wet characters', 'graphics', 'rain.wet', true)),
-                needs_dx(slider('Reflections', 'graphics', 'rain.sheen', 1, 0, 3, 0.05)),
+                needs_dx(slider('Strength', 'graphics', 'rain.sheen', 1, 0, 3, 0.05)),
                 needs_dx(slider('Drying time', 'graphics', 'rain.dry', 45, 1, 300, 1, '%d s')),
                 subheader('Wet ground'),
                 needs_dx(toggle('Wet ground', 'graphics', 'rain.ground', true)),
@@ -4515,6 +5136,58 @@ local TABS = {
                 needs_dx(slider('Mirror detail', 'graphics', 'water.mirror.scale', 0.5, 0.25, 1, 0.05)),
                 needs_dx(slider('Mirror reach', 'graphics', 'water.mirror.reach', 300, 0, 2000, 10, '%d')),
                 needs_dx(slider('Mirror ripple', 'graphics', 'water.mirror.waves', 1, 0, 4, 0.05)),
+                -- VanaCore's weathers other than rain (src/gfx/d3d8_weather.h): particles in the air round the camera in the server's
+                -- weather, in a zone that has it ([graphics] weather*; graphics_weather.h). weather.preview is this session's only
+                -- shown on the Mods page (vana.lua's MOVED_PANELS; 2026-11-27, "(Experimental)" off its name, the banner instead)
+                needs_dx({ kind = 'header', text = 'Weather Effects', section = 'graphics', key = 'weather',
+                           switch = { get = function () return (tonumber(vana.config.get('graphics', 'weather') or '') or 1) ~= 0 end,
+                                      set = function (on) vana.config.set('graphics', 'weather', on and '1' or '0') end } }),
+                callout('Experimental', 'Still being worked on. Expect it to change.', 'warning'),
+                needs_dx(dropdown('Weather preview', 'graphics', 'weather.preview', '-1',
+                                  { { '-1', "Off (the zone's weather)" }, { '0', 'Clear' }, { '1', 'Sunshine' },
+                                    { '2', 'Clouds' }, { '3', 'Fog' }, { '4', 'Hot spell' }, { '5', 'Heat wave' },
+                                    { '6', 'Rain' }, { '7', 'Squall' }, { '8', 'Dust storm' }, { '9', 'Sand storm' },
+                                    { '10', 'Wind' }, { '11', 'Gales' }, { '12', 'Snow' }, { '13', 'Blizzards' },
+                                    { '14', 'Thunder' }, { '15', 'Thunderstorms' }, { '16', 'Auroras' },
+                                    { '17', 'Stellar glare' }, { '18', 'Gloom' }, { '19', 'Darkness' } })),
+                needs_dx(toggle('Borrowed skies', 'graphics', 'weather.sky', true)),
+                needs_dx(toggle('Randomise on zone in', 'graphics', 'weather.random', false)),
+                needs_dx(slider('Chance', 'graphics', 'weather.random.chance', 50, 0, 100, 1, '%d%%')),
+                subheader('Amount'),
+                needs_dx(slider('Embers', 'graphics', 'weather.fire', 1, 0, 3, 0.05)),
+                needs_dx(slider('Dust', 'graphics', 'weather.dust', 1, 0, 3, 0.05)),
+                needs_dx(slider('Leaves', 'graphics', 'weather.wind', 1, 0, 3, 0.05)),
+                needs_dx(slider('Snow', 'graphics', 'weather.snow', 1, 0, 3, 0.05)),
+                needs_dx(slider('Light motes', 'graphics', 'weather.light', 1, 0, 3, 0.05)),
+                needs_dx(slider('Ash', 'graphics', 'weather.dark', 1, 0, 3, 0.05)),
+                -- the snow that settles (src/gfx/d3d8_snowfall.h, gfx_d3d12_snow_hlsl.h): Direct3D 12's composite lays it
+                subheader('Settling snow'),
+                needs_dx12(toggle('Settling snow', 'graphics', 'weather.snow.settle', true)),
+                needs_dx12(toggle('Snow zones only', 'graphics', 'weather.snow.zones', false)),
+                needs_dx12(toggle('In snow and blizzards', 'graphics', 'weather.snow.in.snow', true)),
+                needs_dx12(toggle('In clear skies', 'graphics', 'weather.snow.in.clear', false)),
+                needs_dx12(toggle('In sunshine', 'graphics', 'weather.snow.in.sun', false)),
+                needs_dx12(toggle('In clouds', 'graphics', 'weather.snow.in.clouds', true)),
+                needs_dx12(toggle('In fog', 'graphics', 'weather.snow.in.fog', false)),
+                needs_dx12(toggle('In wind and gales', 'graphics', 'weather.snow.in.wind', false)),
+                needs_dx12(toggle('In auroras and stellar glare', 'graphics', 'weather.snow.in.light', false)),
+                needs_dx12(toggle('In gloom and darkness', 'graphics', 'weather.snow.in.dark', false)),
+                needs_dx12(slider('On the world', 'graphics', 'weather.snow.cover', 1, 0, 1, 0.05)),
+                needs_dx12(slider('On characters', 'graphics', 'weather.snow.chars', 1, 0, 1, 0.05)),
+                needs_dx12(slider('Build time', 'graphics', 'weather.snow.build', 90, 5, 600, 5, '%d s')),
+                needs_dx12(slider('Thaw time', 'graphics', 'weather.snow.melt', 120, 5, 600, 5, '%d s')),
+                needs_dx12(slider('Brightness', 'graphics', 'weather.snow.brightness', 1, 0.5, 1.5, 0.05)),
+                needs_dx12(slider('Stone Relief depth', 'graphics', 'weather.snow.relief', 0.7, 0, 1, 0.05)),
+                needs_dx12(slider('Stone Relief pattern size', 'graphics', 'weather.snow.relief.scale', 1, 0.25, 4, 0.05)),
+                needs_dx12(slider('Footprints', 'graphics', 'weather.snow.prints', 1, 0, 1, 0.05)),
+                needs_dx12(slider('Footprint fill time', 'graphics', 'weather.snow.prints.fill', 180, 5, 1800, 5, '%d s')),
+                needs_dx12(slider('Trodden paths', 'graphics', 'weather.snow.paths', 1, 0, 1, 0.05)),
+                needs_dx12(slider('Path fill time', 'graphics', 'weather.snow.paths.fill', 600, 30, 3600, 30, '%d s')),
+                subheader('Wind'),
+                needs_dx(toggle('Fixed direction', 'graphics', 'weather.wind.fixed', false)),
+                needs_dx(slider('Direction', 'graphics', 'weather.wind.direction', 40, 0, 360, 1, '%d deg')),
+                needs_dx(toggle('Drift', 'graphics', 'weather.wind.drift', true)),
+                needs_dx(slider('Strength', 'graphics', 'weather.wind.strength', 1, 0, 3, 0.05)),
                 -- Mass Grass (src/gfx/grass.c): tufts and flowers scattered on the zone's grass-textured ground round the player;
                 -- shown as Game Options' last sub-tab since 2026-11-06, it was the Experimental page's (vana.lua MOVED_PANELS)
                 -- reset_also: its settings no longer on the panel, taken out by its reset too (reset_rows). grass.tufts and grass.limit
@@ -4580,6 +5253,7 @@ local TABS = {
                 -- the amount of options"); a group runs to the next heading, Snow Trails'
                 advanced_group('Fine-tuning for the grass: how it thins with distance, where it may grow, the free camera, and how fast '
                                .. 'it fills in. Most players never need these.'),
+                advanced_warning(),
                 -- the rings (grass.ring.spacing: rings 1-3 at it, twice it and three times it, a share of the Range)
                 needs_dx(free(slider('Draw distance detail', 'graphics', 'grass.ring.spacing', 25, 10, 50, 1, '%d%%'), 1, 100)),
                 needs_dx(toggle('Follow free camera', 'graphics', 'grass.freecam', true)),
@@ -4617,22 +5291,97 @@ local TABS = {
                     return row
                 end)(slider('Path padding', 'graphics', 'grass.pathpad', 0.25, 0, 4, 0.25, '%.2f'))),
                 -- Snow Trails (src/gfx/snow.c): footprints pressed into ground the zone's collision calls snow, drawn as shading
-                warn(needs_dx({ kind = 'header', text = 'Snow Trails (Experimental)', section = 'graphics', key = 'snow',
-                                switch = { get = function () return tonumber(vana.config.get('graphics', 'snow') or '') == 1 end,
-                                           set = function (on) vana.config.set('graphics', 'snow', on and '1' or '0') end } })),
-                callout('In development', 'Super early stages. Expect it to change a lot.', 'warning'),
+                -- (2026-11-27: "(Experimental)" and its yellow heading off, the Experimental banner as Weather Effects has instead)
+                needs_dx({ kind = 'header', text = 'Snow Trails', section = 'graphics', key = 'snow',
+                           switch = { get = function () return tonumber(vana.config.get('graphics', 'snow') or '') == 1 end,
+                                      set = function (on) vana.config.set('graphics', 'snow', on and '1' or '0') end } }),
+                callout('Experimental', 'Still being worked on. Expect it to change.', 'warning'),
                 needs_dx(free(slider('Depth', 'graphics', 'snow.depth', 0.12, 0.03, 0.4, 0.01, '%.2f'), 0.02, 0.5)),
                 needs_dx(free(slider('Shading', 'graphics', 'snow.strength', 1, 0, 2, 0.05), 0, 2)),
                 needs_dx(slider('Softness', 'graphics', 'snow.soft', 0.6, 0, 1, 0.05)),
                 needs_dx(free(slider('Fill-in time', 'graphics', 'snow.fade', 120, 0, 600, 10, '%d s'), 0, 86400)),
                 needs_dx(slider('Sink into snow', 'graphics', 'snow.sink', 0, 0, 0.6, 0.02, '%.2f')),
                 needs_dx(toggle('Trails in sand', 'graphics', 'snow.sand', false)),
+                -- Mass Birds (src/gfx/birds.c, src/core/birds_assets.cpp): flocks of the game's own bird (Eastern Adoulin's gull, read
+                -- from the player's files) crossing the sky round you from time to time ([graphics] birds, off by default)
+                needs_dx({ kind = 'header', text = 'Mass Birds', section = 'graphics', key = 'birds',
+                           switch = { get = function () return tonumber(vana.config.get('graphics', 'birds') or '') == 1 end,
+                                      set = function (on) vana.config.set('graphics', 'birds', on and '1' or '0') end } }),
+                callout('Experimental', 'Still being worked on. Expect it to change.', 'warning'),
+                needs_dx(M.pinned('Time between flocks', 'graphics', 'birds.every', 45, 200, 15, 600, 15, '%d s')),
+                -- (kept as the share of flocks, 0 to 1: Common one in two, Normal one in four, Rare one in ten)
+                M.nearest(needs_dx(choice('Swarm chance', 'graphics', 'birds.swarm', '0.25',
+                    { { '0.5', 'Common', tip = 'About one flock in two is a swarm.' },
+                      { '0.25', 'Normal', tip = 'About one flock in four is a swarm.' },
+                      { '0.1', 'Rare', tip = 'About one flock in ten is a swarm.' } }))),
+                -- (two pins each, a least and a most: each flock its own between them, src/core/graphics_birds.h birds_pins)
+                needs_dx(M.pinned('Flock size', 'graphics', 'birds.amount', 0.75, 1.25, 0.25, 3, 0.05)),
+                needs_dx(M.pinned('Bird size', 'graphics', 'birds.size', 0.85, 1.15, 0.25, 4, 0.05)),
+                needs_dx(M.pinned('Height', 'graphics', 'birds.height', 0.8, 1.25, 0.25, 3, 0.05)),
+                needs_dx(M.pinned('Speed', 'graphics', 'birds.speed', 0.85, 1.15, 0.25, 3, 0.05)),
+                needs_dx(slider('Range', 'graphics', 'birds.range', 120, 30, 250, 5, '%d')),
+                needs_dx(slider('Brightness', 'graphics', 'birds.brightness', 1, 0, 3, 0.05)),
+                needs_dx(toggle('Birds of prey', 'graphics', 'birds.circling', true)),
+                needs_dx(toggle('Fly at night', 'graphics', 'birds.night', false)),
+                -- (a VanaCore.Core.dll from before Mass Birds has neither: the button does nothing, the line says so)
+                needs_dx(status('In the sky', function ()
+                    if vana.graphics.birds_count == nil then
+                        return 'needs a newer VanaCore'
+                    end
+                    local birds, flocks = vana.graphics.birds_count()
+                    return string.format('%d birds in %d flocks', birds, flocks)
+                end)),
+                needs_dx({ kind = 'action', label = 'Send a flock', text = 'Send a flock',
+                           run = function () if vana.graphics.birds_send ~= nil then vana.graphics.birds_send(-1) end end }),
+                -- Stone Relief (src/gfx/d3d8_kerb.h, gfx_hlsl.c emit_pom): a texture pack's paving given depth, kerbs where one paving
+                -- meets another, its paving laid by the world ([graphics] relief, off by default; the pack's own files)
+                warn(needs_dx({ kind = 'header', text = 'Stone Relief (WIP)', section = 'graphics', key = 'relief',
+                                restart = true, -- its textures (src/core/relief_pack.hpp) are read only as the game starts
+                                switch = { get = function () return tonumber(vana.config.get('graphics', 'relief') or '') == 1 end,
+                                           -- (on without its textures: VanaStore's Downloads, relief.lua)
+                                           set = function (on)
+                                               vana.config.set('graphics', 'relief', on and '1' or '0')
+                                               if on and M.relief_on then M.relief_on() end
+                                           end } })),
+                callout('In development', 'Its textures are a download from VanaStore (Downloads), and show after a restart. Towns and some dungeons so far; expect it to change.', 'warning'),
+                needs_dx({ kind = 'info', label = 'Textures', chip = true, value = function () return M.relief_status() end,
+                           tip = function () return M.relief_tip() end }),
+                needs_dx(toggle('Depth', FX, 'pom', true)), -- (its normal maps are its own: lit with Normals off, gfx_pom.h gfx_nmap_lit)
+                needs_dx(M.curved(slider('How deep', FX, 'pom_depth', 0.02, 0.001, 0.05, 0.0001, '%.4f'), 2, 400)),
+                needs_dx(toggle('Stones shade each other', FX, 'pom_shadow', true)),
+                needs_dx12(slider('Reflection depth', FX, 'pom_refl', 0.35, 0, 1, 0.01, '%.2f')),
+                -- True Sky (src/gfx/sky.c, gfx_d3d12_sky.h): VanaCore's sky in place of the game's dome, with its own clouds moving
+                -- with the wind, as many and as dark as the weather makes them; Direct3D 12 alone. Shown on the Mods page (vana.lua
+                -- MOVED_PANELS). The defaults are graphics.cpp's (2026-11-29: the sky pictures it had first taken out)
+                needs_dx12({ kind = 'header', text = 'True Sky', section = 'graphics', key = 'sky',
+                             switch = { get = function () return tonumber(vana.config.get('graphics', 'sky') or '') == 1 end,
+                                        set = function (on) vana.config.set('graphics', 'sky', on and '1' or '0') end } }),
+                callout('Experimental', 'Still being worked on. Expect it to change.', 'warning'),
+                needs_dx12(toggle('Clouds', 'graphics', 'sky.clouds', true)),
+                needs_dx12(slider('Cloud amount', 'graphics', 'sky.clouds.amount', 1, 0, 2, 0.05)),
+                needs_dx12(slider('Cloud speed', 'graphics', 'sky.clouds.speed', 1, 0, 4, 0.05)),
+                needs_dx12(slider('Cloud size', 'graphics', 'sky.clouds.size', 1, 0.25, 4, 0.05)),
+                needs_dx12(slider('Cloud brightness', 'graphics', 'sky.clouds.brightness', 1, 0, 2, 0.05)),
+                needs_dx12(slider('Cloud height', 'graphics', 'sky.clouds.height', 1, 0.5, 3, 0.05)),
+                needs_dx12(slider('Cloud streaks', 'graphics', 'sky.clouds.streaks', 1, 0, 3, 0.05)),
+                needs_dx12(toggle('Clouds below (Sky)', 'graphics', 'sky.clouds.below', true)),
+                needs_dx12(toggle('Hide upper clouds in Sky', 'graphics', 'sky.clouds.hide_upper', true)),
+                needs_dx12(toggle("Game's clouds", 'graphics', 'sky.gameclouds', false)),
+                advanced_group('Fine-tuning for the clouds below: how much sun they take, and their streaks. Most players never need these.'),
+                advanced_warning(),
+                needs_dx12(slider('Sun on clouds below', 'graphics', 'sky.clouds.below.sun', 0.4, 0, 1, 0.05)),
+                needs_dx12(toggle('Streaks on clouds below', 'graphics', 'sky.clouds.below.streaks', true)),
                 -- (a Graphics panel since 2026-11-04: it was the Experimental page's Glow Effects Lighting)
                 needs_dx12(effect('Glow Effects', 'elight', 2.5, 2.5)),
                 needs_dx12(slider('Strength', FX, 'elight', 2.5, 0, 10, 0.05)),
                 needs_dx12(slider('Reach', FX, 'elight_radius', 30, 1, 50, 0.5, '%.1f')),
                 needs_dx12(slider('Lanterns', FX, 'elight_lantern', 0.5, 0, 1, 0.05)),
                 needs_dx12(slider('Spells and abilities', FX, 'elight_actor', 0.4, 0, 10, 0.05)),
+                -- the spell lights (gfx_d3d12.c el_run, fx_els and fx_elc): a spell as a light where it is cast, in the
+                -- world, where the row above it is the bleed round the sprite on the screen
+                needs_dx12(slider('Spell lights', FX, 'elight_spell', 0, 0, 4, 0.05)),
+                needs_dx12(slider('Spell light reach', FX, 'elight_spell_radius', 12, 3, 40, 0.5, '%.1f')),
+                needs_dx12(slider('Walls block them', FX, 'elight_spell_block', 1, 0, 1, 0.05)),
             }
             return grass_asset_rows(rows)
         end,
@@ -4674,8 +5423,17 @@ local TABS = {
                 slider('Clarity', FX, 'clarity', 0, 0, 2, 0.05),
                 slider('Sharpening', FX, 'sharpen', 0.3, 0, 1, 0.05),
                 slider('Smoothing', FX, 'smooth', 0, 0, 1, 0.05),
-                effect('Ink lines', 'outline', 0, 1),
-                slider('Darkness', FX, 'outline', 0, 0, 1, 0.05),
+                -- Advanced Settings, as Shadows' are: hidden unless Enable Advanced Graphics Settings is on. Brightness Bands, its
+                -- own panel till 2026-11-28 ("advanced options under colour grade"), a sub-panel in the box with its own switch:
+                -- the cel pass draws it, the grade on or off
+                advanced_group('Fine-tuning for the colour grade: Brightness Bands, the light flattened into steps for a cartoon '
+                               .. 'look. Most players never need these.'),
+                advanced_warning(),
+                (function (row) row.in_group = true return row end)(effect_sub('Brightness Bands', 'bands', 0, 4)),
+                slider('Bands', FX, 'bands', 4, 0, 8, 1, '%d'),
+                slider('Band softness', FX, 'band_soft', 0.15, 0, 1, 0.05),
+                effect('Ink Lines', 'outline', 0, 1),
+                slider('Darkness', FX, 'outline', 1, 0, 1, 0.05),
                 slider('Line width', FX, 'outline_width', 1, 0.5, 4, 0.25),
                 needs_dx12(slider('Character line width', FX, 'outline_width_chars', 0, 0, 4, 0.25)),
                 slider('Edge sensitivity', FX, 'outline_depth', 0.1, 0.01, 0.5, 0.01),
@@ -4690,23 +5448,29 @@ local TABS = {
                 grass_lines(slider('Grass line width', FX, 'outline_width_grass', 0, 0, 4, 0.25), 'Same', '%.2f'),
                 grass_lines(slider('Grass edge sensitivity', FX, 'outline_depth_grass', 0, 0, 0.5, 0.01), 'Same', '%.2f'),
                 grass_lines(slider('Grass lines fade by', FX, 'outline_fade_grass', 0, 0, 200, 5, '%d'), 'Same', '%d'),
-                effect('Brightness bands', 'bands', 0, 4),
-                slider('Bands', FX, 'bands', 0, 0, 8, 1, '%d'),
-                slider('Band softness', FX, 'band_soft', 0.15, 0, 1, 0.05),
-                effect('Depth of field', 'dof', 0, 12),
-                slider('Blur', FX, 'dof', 0, 0, 40, 1, '%d'),
+                effect('Depth of Field', 'dof', 0, 12),
+                slider('Blur', FX, 'dof', 12, 0, 40, 1, '%d'),
                 slider('Sharp zone', FX, 'dof_range', 0.5, 0, 3, 0.05),
                 slider('Blur builds over', FX, 'dof_far', 3, 0.2, 10, 0.1, '%.1f'),
                 slider('Blur in front', FX, 'dof_near', 0, 0, 1, 0.05),
                 slider('Fixed focus (0: you)', FX, 'dof_focus', 0, 0, 100, 1, '%d'),
                 toggle('Keep the sky sharp', FX, 'dof_sky', false),
+                -- normal maps from a texture pack folder ([graphics] textures), bending the sun's per-pixel light (the renderer:
+                -- DirectX 12); the Experimental page's till 2026-11-27 (as "Normal maps (Experimental)")
+                warn(effect('Normals (WIP)', 'normalmap', 0, 1)),
+                callout('In development', 'Needs normal maps generated with xi-tools.'),
+                note('Bends the sunlight on textures that have a normal map in a texture pack (textures= in vanacore.ini), where the sun is lit per pixel (Light). DirectX 12.'),
+                slider('Strength', FX, 'normalmap_strength', 1, 0, 4, 0.1),
+                -- the detail the maps add goes into a per-pixel normal target, which these effects read in place of the normal worked out from depth
+                choice('Reflections follow them', FX, 'normalmap_refl', '1', { { '0', 'Off' }, { '1', 'On' } }),
+                choice('Occlusion and sun shadows follow them', FX, 'normalmap_fx', '1', { { '0', 'Off' }, { '1', 'On' } }),
             }
         end,
     },
     {
         name = 'Options',
         search = true,
-        aliases = { 'world', 'camera', 'trusts', 'npc', 'damage' }, -- (Zones and Loading Screen are the Mods page's: vana.lua MOVED_OPTIONS)
+        aliases = { 'world', 'camera', 'trusts', 'npc', 'damage', 'game', 'input', 'behaviour' }, -- (Zones and Loading Screen are the Mods page's: vana.lua MOVED_OPTIONS)
         rows = function ()
             -- A kind of damage number's colours on one line (vana.lua kind 'colours'): its colour (`none` what it is unset),
             -- the gradient's second colour, then a Gradient checkbox; one colour, the first, while that's off (the second
@@ -4741,21 +5505,33 @@ local TABS = {
                 -- free: a value typed into the box goes past the slider's ends, as far as camera.cpp takes it
                 zoomed(free(slider('Field of view', 'camera', 'fov', 57.5, 20, 100, 0.5, '%.1f\194\176'), 5, 170)),
                 zoomed(free(slider('Max zoom distance', 'camera', 'distance.max', 30, 6, 50, 1, '%d'), 1, 500)),
-                zoomed(free(slider('Starting zoom', 'camera', 'distance', 6, 1.5, 30, 0.5, '%.1f'), 0.5, 500)),
-                zoomed(toggle('Remember zoom', 'camera', 'distance.remember', false)),
                 -- either zoom (camera.cpp points the game's at its speed too); shown as it's dragged
                 (function (row) row.preview = function (value) vana.camera.preview(row.key, value) end return row end)(
                     free(slider('Zoom speed', 'camera', 'zoom.speed', 1, 0.25, 4, 0.05, '%.2fx'), 0.1, 10)),
+                -- where your character sits on screen, with or without true zoom (camera.cpp moves the camera); shown as it's dragged
+                subheader('Position on screen'),
+                (function (row) row.preview = function (value) vana.camera.preview(row.key, value) end return row end)(
+                    free(slider('Horizontal position', 'camera', 'offset.x', 0, -30, 30, 1, '%d%%'), -45, 45)),
+                (function (row) row.preview = function (value) vana.camera.preview(row.key, value) end return row end)(
+                    free(slider('Vertical position', 'camera', 'offset.y', 0, -30, 30, 1, '%d%%'), -45, 45)),
                 -- what xicamera did besides the distance (it's held off while True Zoom is on)
                 subheader('Turning'),
-                zoomed(free(slider('Turn speed', 'camera', 'turn', 1, 0.25, 4, 0.05, '%.2fx'), 0.01, 20)),
-                zoomed(free(slider('Vertical turn speed', 'camera', 'turn.vertical', 1, 0.25, 4, 0.05, '%.2fx'), 0.01, 20)),
+                zoomed(free(slider('Turn speed', 'camera', 'turn', 1, 0.1, 3, 0.1, '%.1fx'), 0.1, 5)),
+                zoomed(free(slider('Vertical turn speed', 'camera', 'turn.vertical', 1, 0.1, 3, 0.1, '%.1fx'), 0.1, 5)),
+                -- the controller's camera stick: slow as it leaves its rest, full speed this long after (camera_stick.h)
+                free(slider('Stick ramp-up time', 'camera', 'stick.ramp', 0, 0, 1.5, 0.1, '%.1f s'), 0, 3),
+                -- ... and once it's let go, the camera slows to a stop over this long (camera_stick.h stick_glide)
+                free(slider('Stick slow-down time', 'camera', 'stick.stop', 0, 0, 1.5, 0.1, '%.1f s'), 0, 3),
                 toggle('Turn at screen edge', 'camera', 'mouse.edgeturn', true),
                 toggle('Disable left-click camera move', 'camera', 'mouse.noleftdrag', true),
                 toggle('Hide the cursor while turning the camera', 'camera', 'mouse.hidecursor', false),
                 toggle('Home key resets the camera', 'camera', 'home.reset', false),
                 toggle('Change View button resets the camera', 'camera', 'view.reset', false),
                 toggle('Free look', 'camera', 'freelook', false),
+                subheader('Lock-on'),
+                zoomed(free(slider('Lock-on distance', 'camera', 'battle.distance', 1, 0.5, 3, 0.05, '%.2fx'), 0.1, 10)),
+                zoomed(free(slider('Lock-on range', 'camera', 'battle.range', 4, 0, 30, 0.5, '%.1f'), 0, 100)),
+                note('Lock-on range: how far round the target can get before the locked-on camera turns to keep it in view (the game\'s is 4). xicamera is held off while true zoom is on.'),
                 subheader('Following'),
                 toggle('Keep the camera out of walls', 'camera', 'walls', true),
                 toggle('Lock the camera to your character', 'camera', 'lock', false),
@@ -4764,16 +5540,6 @@ local TABS = {
                     free(slider('Swing speed', 'camera', 'behind.speed', 1, 0.25, 4, 0.05, '%.2fx'), 0.1, 10)),
                 (function (row) row.preview = function (value) vana.camera.preview(row.key, value) end return row end)(
                     free(slider('Swing delay', 'camera', 'behind.delay', 1.5, 0, 5, 0.1, '%.1f s'), 0, 10)),
-                subheader('Lock-on'),
-                zoomed(free(slider('Lock-on distance', 'camera', 'battle.distance', 1, 0.5, 3, 0.05, '%.2fx'), 0.1, 10)),
-                zoomed(free(slider('Lock-on range', 'camera', 'battle.range', 4, 0, 30, 0.5, '%.1f'), 0, 100)),
-                note('Lock-on range: how far round the target can get before the locked-on camera turns to keep it in view (the game\'s is 4). xicamera is held off while true zoom is on.'),
-                -- where your character sits on screen, with or without true zoom (camera.cpp moves the camera); shown as it's dragged
-                subheader('Position on screen'),
-                (function (row) row.preview = function (value) vana.camera.preview(row.key, value) end return row end)(
-                    free(slider('Horizontal position', 'camera', 'offset.x', 0, -30, 30, 1, '%d%%'), -45, 45)),
-                (function (row) row.preview = function (value) vana.camera.preview(row.key, value) end return row end)(
-                    free(slider('Vertical position', 'camera', 'offset.y', 0, -30, 30, 1, '%d%%'), -45, 45)),
                 header('Damage Numbers'),
                 -- (cyan, name and switch, and first: asked for 2026-11-10)
                 (function (row) row.colour = M.P.cyan row.lock_if = function () return (vana.config.get('graphics', 'damage.font') or '') ~= 'sharp' end return row end)(
@@ -5105,78 +5871,91 @@ local TABS = {
                 placed('Position', 'chat.action', 'action.move', 'Game, on the chat at its own left; Chat, at the chat\'s left; or X (its left edge) and Y (its top edge).',
                        { slider('X', 'client', 'action.x', 1.7, 0, 100, 0.5, '%.1f%%'),
                          slider('Y', 'client', 'action.y', 60, 0, 100, 0.5, '%.1f%%') }, 'action'),
+                scaled('action'),
                 anchor('action'),
                 element('Action Menu: Magic Sub-Menu', 'Action Menu'), -- (the list Magic opens to its right: Black Magic, Songs, Ninjutsu...)
                 toggle('Hide', 'client', 'actionmagic.hide', false),
                 toggle('Show the frame', 'client', 'actionmagic.background', true),
                 subheader('Position'),
                 place('Position', 'actionmagic', 'X: its left edge. Y: its top edge. The list the Action Menu\'s Magic opens (Black Magic, Songs, Ninjutsu...). Off, it is the Interaction Menu\'s.', 0.8, 70.5, 'actionmagic'),
+                scaled('actionmagic'),
                 anchor('actionmagic'),
                 element('Action Menu: Abilities Sub-Menu', 'Action Menu'), -- (the list Abilities opens: Job Abil., Weapon Skl., Mount...)
                 toggle('Hide', 'client', 'actionability.hide', false),
                 toggle('Show the frame', 'client', 'actionability.background', true),
                 subheader('Position'),
                 place('Position', 'actionability', 'X: its left edge. Y: its top edge. The list the Action Menu\'s Abilities opens (Job Abil., Weapon Skl., Mount...). Off, it is the Interaction Menu\'s.', 0.8, 70.5, 'actionability'),
+                scaled('actionability'),
                 anchor('actionability'),
                 element('Action Menu: Magic/Abilities', 'Action Menu'), -- (the spell and ability lists, at the bottom left over the chat)
                 toggle('Hide', 'client', 'actionlist.hide', false),
                 toggle('Show the frame', 'client', 'actionlist.background', true),
                 subheader('Position'),
                 place('Position', 'actionlist', 'X: its left edge. Y: its bottom edge. The lists the Action Menu\'s Magic and Abilities open (the spells, the abilities). Off, they are the Interaction Menu\'s.', 0.8, 95.8, 'actionlist'),
+                scaled('actionlist'),
                 anchor('actionlist'),
                 element('Action Menu: Mounts', 'Action Menu'), -- (the list Mounts opens, at the bottom left over the chat)
                 toggle('Hide', 'client', 'actionmount.hide', false),
                 toggle('Show the frame', 'client', 'actionmount.background', true),
                 subheader('Position'),
                 place('Position', 'actionmount', 'X: its left edge. Y: its bottom edge. The list the Action Menu\'s Mounts opens (Raptor, Tiger, Coeurl...). Off, it is the Interaction Menu\'s.', 0.8, 95.8, 'actionmount'),
+                scaled('actionmount'),
                 anchor('actionmount'),
                 element('Alliance List 1', 'Party'),
                 hides(toggle('Hide', 'client', 'alliance1.hide', false), 'alliance_lists'),
                 toggle('Show the frame', 'client', 'alliance1.background', true),
                 subheader('Position'),
                 place('Position', 'alliance1', 'X: its right edge. Y: its bottom edge.', 99.4, 80, 'alliance1'),
+                scaled('alliance1'),
                 anchor('alliance1', true),
                 element('Alliance List 2', 'Party'),
                 hides(toggle('Hide', 'client', 'alliance2.hide', false), 'alliance_lists'),
                 toggle('Show the frame', 'client', 'alliance2.background', true),
                 subheader('Position'),
                 place('Position', 'alliance2', 'X: its right edge. Y: its bottom edge.', 99.4, 60, 'alliance2'),
+                scaled('alliance2'),
                 anchor('alliance2', true),
                 element('Auction Menu', 'Windows'),
                 toggle('Hide', 'client', 'auction.hide', false),
                 toggle('Show the frame', 'client', 'auction.background', true),
                 subheader('Position'),
                 place('Position', 'auction', 'X: its right edge. Y: its top edge.', 99.2, 4, 'auction'),
+                scaled('auction'),
                 anchor('auction', true),
                 element('Battle Timer', 'Combat'), -- (the time left in a battlefield or an instance: an hourglass and 29:27)
                 toggle('Hide', 'client', 'battletimer.hide', false),
                 toggle('Show the frame', 'client', 'battletimer.background', true),
                 subheader('Position'),
                 place('Position', 'battletimer', 'X: its left edge. Y: its top edge. The time left in a battlefield or an instance. Off, it goes with Menu Content.', 0.6, 6, 'battletimer'),
+                scaled('battletimer', 'Menu Content'),
                 anchor('battletimer'),
                 element('Besieged: Orders', 'Maps'), -- (the Besieged map's Orders and Battle Status, at the left)
                 toggle('Hide', 'client', 'besorders.hide', false),
                 toggle('Show the frame', 'client', 'besorders.background', true),
                 subheader('Position'),
                 place('Position', 'besorders', 'X: its left edge. Y: its top edge. Off, it goes with Menu Content.', 0.6, 3, 'besorders'),
+                scaled('besorders', 'Menu Content'),
                 anchor('besorders'),
                 element('Besieged: Standing', 'Maps'), -- (the Besieged map's Imperial Standing, at the bottom right)
                 toggle('Hide', 'client', 'besstanding.hide', false),
                 toggle('Show the frame', 'client', 'besstanding.background', true),
                 subheader('Position'),
                 place('Position', 'besstanding', 'X: its right edge. Y: its bottom edge.', 99.4, 96.5, 'besstanding'),
+                scaled('besstanding'),
                 anchor('besstanding', true),
                 element('Cast Bar', 'Combat'),
                 toggle('Hide', 'client', 'castbar.hide', false),
                 toggle('Show the frame', 'client', 'castbar.background', true),
                 subheader('Position'),
                 place('Position', 'castbar', 'X: its middle. Y: its top edge.', 4.2, 3.9, 'castbar'),
+                scaled('castbar'),
                 anchor('castbar'),
                 element('Change Jobs', 'Windows'), -- (the job list the Mog House's moogle opens)
                 toggle('Hide', 'client', 'jobchange.hide', false),
                 toggle('Show the frame', 'client', 'jobchange.background', true),
                 subheader('Position'),
                 place('Position', 'jobchange', 'X: its left edge. Y: its top edge. The job list the Mog House\'s moogle opens. Off, it is the Interaction Menu\'s.', 0.8, 54, 'jobchange'),
+                scaled('jobchange'),
                 anchor('jobchange'),
                 element('Chat: Input Line', 'Chat'),
                 hides(toggle('Hide', 'client', 'input.hide', false), 'chat_input'),
@@ -5190,6 +5969,7 @@ local TABS = {
                 toggle('Hide', 'client', 'fulllog.hide', false),
                 subheader('Position'),
                 place('Position', 'fulllog', 'X: its left edge. Y: its top edge.', 0.8, 4, 'fulllog'),
+                scaled('fulllog'),
                 slider('Height', 'client', 'fulllog.height', 80, 10, 100, 0.5, '%.1f%%'),
                 anchor('fulllog'),
                 element('Chat: Window 1 (Main)', 'Chat'),
@@ -5213,6 +5993,7 @@ local TABS = {
                 toggle('Show the frame', 'client', 'checkwin.background', true),
                 subheader('Position'),
                 place('Position', 'checkwin', 'X: its left edge. Y: its top edge. Off, it goes with Menu Content.', 0.6, 3, 'checkwin'),
+                scaled('checkwin', 'Menu Content'),
                 anchor('checkwin'),
                 element('Check Window Stats', 'Windows'), -- (equipstats_check.h: what a /checked player's gear adds, under the Check window or in a box of their own)
                 (function (row) -- equip.stats.check (Stats under /check, on by default) the other way round, as every other window's Hide
@@ -5228,12 +6009,14 @@ local TABS = {
                 toggle('Show the frame', 'client', 'colobayld.background', true),
                 subheader('Position'),
                 place('Position', 'colobayld', 'X: its right edge. Y: its bottom edge.', 99.4, 96.5, 'colobayld'),
+                scaled('colobayld'),
                 anchor('colobayld', true),
                 element('Colonization: Rank', 'Maps'), -- (the Colonization map's Coalition Rank, at the left)
                 toggle('Hide', 'client', 'colorank.hide', false),
                 toggle('Show the frame', 'client', 'colorank.background', true),
                 subheader('Position'),
                 place('Position', 'colorank', 'X: its left edge. Y: its top edge. Off, it goes with Menu Content.', 0.6, 3, 'colorank'),
+                scaled('colorank', 'Menu Content'),
                 anchor('colorank'),
                 element('Comment Window', 'Windows'), -- (the box at the bottom left: a checked player's bazaar message, a search comment)
                 toggle('Hide', 'client', 'commentwin.hide', false),
@@ -5241,6 +6024,7 @@ local TABS = {
                 toggle('Keep open over items', 'client', 'commentwin.keep', false),
                 subheader('Position'),
                 place('Position', 'commentwin', 'X: its left edge. Y: its bottom edge. A checked player\'s bazaar message under the Check window, and a search result\'s comment. Off, the game puts it at the bottom left.', 0.8, 87.3, 'commentwin'),
+                scaled('commentwin'),
                 anchor('commentwin'),
                 element('Compass'),
                 toggle('Hide', 'client', 'compass.hide', false),
@@ -5266,18 +6050,21 @@ local TABS = {
                 toggle('Show the frame', 'client', 'conqbalance.background', true),
                 subheader('Position'),
                 place('Position', 'conqbalance', 'X: its right edge. Y: its top edge.', 99.4, 3, 'conqbalance'),
+                scaled('conqbalance'),
                 anchor('conqbalance', true),
                 element('Conquest: Points', 'Maps'), -- (the conquest map's Conquest Points, at the bottom right)
                 toggle('Hide', 'client', 'conqpoints.hide', false),
                 toggle('Show the frame', 'client', 'conqpoints.background', true),
                 subheader('Position'),
                 place('Position', 'conqpoints', 'X: its right edge. Y: its bottom edge.', 99.4, 96.5, 'conqpoints'),
+                scaled('conqpoints'),
                 anchor('conqpoints', true),
                 element('Conquest: Regional Control', 'Maps'), -- (the box a zone under the conquest map's cursor shows)
                 toggle('Hide', 'client', 'conqcontrol.hide', false),
                 toggle('Show the frame', 'client', 'conqcontrol.background', true),
                 subheader('Position'),
                 place('Position', 'conqcontrol', 'X: its left edge. Y: its top edge. Off, it goes with Menu Content.', 0.6, 3, 'conqcontrol'),
+                scaled('conqcontrol', 'Menu Content'),
                 anchor('conqcontrol'),
                 element('Equipment', 'Windows'), -- (the Status and gil windows the Equipment window opens beside it: hide.windows)
                 hide_window('Hide the Status window', 'persona@equip'),
@@ -5296,6 +6083,7 @@ local TABS = {
                 toggle('Show the frame', 'client', 'expwin.background', true),
                 subheader('Position'),
                 place('Position', 'expwin', 'X: its left edge. Y: its top edge. Off, it sits under the Status window and goes with it.', 0.6, 13, 'expwin'),
+                scaled('expwin'),
                 anchor('expwin'),
                 element('Gil', 'Windows'), -- (the gil window: on the Status and Equipment screens, under a shop's list)
                 hide_window('Hide', 'money'),
@@ -5308,6 +6096,7 @@ local TABS = {
                 toggle('Show the "Help" caption', 'client', 'helpbar.label', true),
                 subheader('Position'),
                 place('Position', 'helpbar', 'X: its left edge. Y: its top edge.', 4.5, 1, 'helpbar'),
+                scaled('helpbar'),
                 slider('Width', 'client', 'helpbar.width', 91, 10, 100, 0.5, '%.1f%%'),
                 element('Help Bar: Title Box', 'Help Bar'), -- (the small box at the help bar's left with the page's name)
                 (function (row) -- helpbar.title=0 hid it before helptitle.hide: read as hidden, and cleared once Hide is set
@@ -5324,11 +6113,13 @@ local TABS = {
                 toggle('Show the frame', 'client', 'helptitle.background', true),
                 subheader('Position'),
                 place('Position', 'helptitle', 'X: its left edge. Y: its top edge.', 0.6, 1, 'helptitle'),
+                scaled('helptitle'),
                 element('HP Gauge', 'Combat'), -- (your HP, MP and TP the Commands menu shows while you fight)
                 toggle('Hide', 'client', 'hpgauge.hide', false),
                 toggle('Show the frame', 'client', 'hpgauge.background', true),
                 subheader('Position'),
                 place('Position', 'hpgauge', 'X: its left edge. Y: its top edge. Your HP, MP and TP that the Commands menu shows while you fight. Off, it goes with Menu Content.', 0.6, 3, 'hpgauge'),
+                scaled('hpgauge', 'Menu Content'),
                 anchor('hpgauge'),
                 element('Interaction Menu', 'Windows'), -- (the menus over the chat: an NPC's, a target's, the Action menu's lists)
                 toggle('Hide', 'client', 'menus.hide', false),
@@ -5343,12 +6134,14 @@ local TABS = {
                 toggle('Show the frame', 'client', 'inventory.background', true),
                 subheader('Position'),
                 place('Position', 'inventory', 'X: its left edge. Y: its top edge. The Items list from the main menu, its item descriptions with it.', 0.6, 3, 'inventory'),
+                scaled('inventory'),
                 anchor('inventory'),
                 element('Item Details', 'Windows'), -- (an item's description: under a list, the Check window's, a shop's...)
                 toggle('Hide', 'client', 'itemdetails.hide', false),
                 toggle('Show the frame', 'client', 'itemdetails.background', true),
                 subheader('Position'),
                 place('Position', 'itemdetails', 'X: its left edge. Y: its top edge. Every item\'s description, wherever it comes up. Off, it goes with its list.', 0.6, 20, 'itemdetails'),
+                scaled('itemdetails', 'Menu Content'),
                 anchor('itemdetails'),
                 element('Macro Bar', 'Combat'),
                 hides(toggle('Hide', 'client', 'macrobar.hide', false), 'macro_bar'),
@@ -5362,12 +6155,14 @@ local TABS = {
                 toggle('Solid buttons', 'client', 'macroeditoptions.solid', false),
                 subheader('Position'),
                 place('Position', 'macroeditoptions', 'X: its right edge. Y: its top edge. The box at the right while macros are edited (Button Edit: Copy, Paste, Delete; a macro\'s own). Off, where the game puts it.', 99.2, 11.5, 'macroeditoptions'),
+                scaled('macroeditoptions'),
                 anchor('macroeditoptions', true),
                 element('Macro Bar: Editing', 'Combat'),
                 toggle('Hide', 'client', 'macroedit.hide', false),
                 toggle('Show the frame', 'client', 'macroedit.background', true),
                 subheader('Position'),
                 place('Position', 'macroedit', 'X: its left edge. Y: its top edge. The macro bar while Edit Macro edits it (Ctrl and Alt) and the editor a macro opens in its place. Off, it goes with Menu Content.', 0.8, 4, 'macroedit'),
+                scaled('macroedit', 'Menu Content'),
                 anchor('macroedit'),
                 element('Main Menu', 'Main Menu'),
                 toggle('Hide', 'client', 'mainmenu.hide', false),
@@ -5377,42 +6172,50 @@ local TABS = {
                 subheader('Position'),
                 place('Position', 'mainmenu', 'X: its right edge. Y: its top edge. The menus it opens go there too.', 99.4, 3, 'mainmenu'),
                 anchor('mainmenu', true),
+                scaled('mainmenu'),
                 element('Main Menu: Status Sub-Menu', 'Main Menu'),
                 toggle('Hide', 'client', 'statusmenu.hide', false),
                 toggle('Show the frame', 'client', 'statusmenu.background', true),
                 toggle('Solid buttons', 'client', 'statusmenu.solid', false),
                 subheader('Position'),
                 place('Position', 'statusmenu', 'X: its right edge. Y: its top edge. The list Status opens (Combat Skl., Magic Skl., Currencies...), Unity\'s and Merit Points\'. Off, it goes with the main menu.', 99.4, 3, 'statusmenu'),
+                scaled('statusmenu', 'main menu'),
                 anchor('statusmenu', true),
                 element('Main Menu: Mission', 'Main Menu'),
                 toggle('Hide', 'client', 'missions.hide', false),
                 subheader('Position'),
                 place('Position', 'missions', 'X: its right edge. Y: its top edge. The list Missions opens (Nations, Zilart...). Off, it goes with the main menu.', 99.4, 3, 'missions'),
+                scaled('missions', 'main menu'),
                 anchor('missions', true),
                 element('Main Menu: Magic', 'Main Menu'),
                 toggle('Hide', 'client', 'magicmenu.hide', false),
                 subheader('Position'),
                 place('Position', 'magicmenu', 'X: its right edge. Y: its top edge. The list Magic opens (White Magic, Black Magic...). Off, it goes with the main menu.', 99.4, 3, 'magicmenu'),
+                scaled('magicmenu', 'main menu'),
                 anchor('magicmenu', true),
                 element('Main Menu: Abilities', 'Main Menu'),
                 toggle('Hide', 'client', 'abilitymenu.hide', false),
                 subheader('Position'),
                 place('Position', 'abilitymenu', 'X: its right edge. Y: its top edge. The list Abilities opens (Job Traits, Job Abil....). Off, it goes with the main menu.', 99.4, 3, 'abilitymenu'),
+                scaled('abilitymenu', 'main menu'),
                 anchor('abilitymenu', true),
                 element('Main Menu: Synthesis', 'Main Menu'),
                 toggle('Hide', 'client', 'synthmenu.hide', false),
                 subheader('Position'),
                 place('Position', 'synthmenu', 'X: its right edge. Y: its top edge. The list Synthesis opens (Crystal Synthesis, History). Off, it goes with the main menu.', 99.4, 3, 'synthmenu'),
+                scaled('synthmenu', 'main menu'),
                 anchor('synthmenu', true),
                 element('Main Menu: Party', 'Main Menu'),
                 toggle('Hide', 'client', 'partymenu.hide', false),
                 subheader('Position'),
                 place('Position', 'partymenu', 'X: its right edge. Y: its top edge. The list Party opens (Seek Party, Find Member...). Off, it goes with the main menu.', 99.4, 3, 'partymenu'),
+                scaled('partymenu', 'main menu'),
                 anchor('partymenu', true),
                 element('Main Menu: Options', 'Main Menu'),
                 toggle('Hide', 'client', 'sortmenu.hide', false),
                 subheader('Position'),
                 place('Position', 'sortmenu', 'X: its right edge. Y: its top edge. The sort options beside the Magic, Abilities and Items lists. Off, it goes with the main menu.', 99.4, 3, 'sortmenu'),
+                scaled('sortmenu', 'main menu'),
                 anchor('sortmenu', true),
                 element('Main Menu: Options Commands', 'Main Menu'),
                 toggle('Hide', 'client', 'sortconfirm.hide', false),
@@ -5420,31 +6223,37 @@ local TABS = {
                 toggle('Solid buttons', 'client', 'sortconfirm.solid', false),
                 subheader('Position'),
                 place('Position', 'sortconfirm', 'X: its right edge. Y: its top edge. The Yes/No the Options box\'s Auto asks before it sorts. Off, it stays where the game puts it.', 99.2, 10.3, 'sortconfirm'),
+                scaled('sortconfirm'),
                 anchor('sortconfirm', true),
                 element('Main Menu: Search', 'Main Menu'),
                 toggle('Hide', 'client', 'searchmenu.hide', false),
                 subheader('Position'),
                 place('Position', 'searchmenu', 'X: its right edge. Y: its top edge. The list Search opens (Area, Name, Job...) and the lists it opens. Off, it goes with the main menu.', 99.4, 3, 'searchmenu'),
+                scaled('searchmenu', 'main menu'),
                 anchor('searchmenu', true),
                 element('Main Menu: Region Info', 'Main Menu'),
                 toggle('Hide', 'client', 'regionmenu.hide', false),
                 subheader('Position'),
                 place('Position', 'regionmenu', 'X: its right edge. Y: its top edge. The list Region Info opens (Conquest, Besieged, Campaign, Colonization). Off, it goes with the main menu.', 99.4, 3, 'regionmenu'),
+                scaled('regionmenu', 'main menu'),
                 anchor('regionmenu', true),
                 element('Main Menu: View House', 'Main Menu'),
                 toggle('Hide', 'client', 'housemenu.hide', false),
                 subheader('Position'),
                 place('Position', 'housemenu', 'X: its right edge. Y: its top edge. The list View House opens (Mog Safe ... Mog Wardrobe 8). Off, it goes with the main menu.', 99.4, 3, 'housemenu'),
+                scaled('housemenu', 'main menu'),
                 anchor('housemenu', true),
                 element('Main Menu: Bazaar', 'Main Menu'),
                 toggle('Hide', 'client', 'bazaarmenu.hide', false),
                 subheader('Position'),
                 place('Position', 'bazaarmenu', 'X: its right edge. Y: its top edge. The list Bazaar opens (Set Prices, Edit Comment). Off, it goes with the main menu.', 99.4, 3, 'bazaarmenu'),
+                scaled('bazaarmenu', 'main menu'),
                 anchor('bazaarmenu', true),
                 element('Main Menu: Macro', 'Main Menu'),
                 toggle('Hide', 'client', 'macromenu.hide', false),
                 subheader('Position'),
                 place('Position', 'macromenu', 'X: its right edge. Y: its top edge. The list Macros opens (Edit Macro, Edit Equip Set) and its books\' and equip sets\' lists. Off, it goes with the main menu.', 99.4, 3, 'macromenu'),
+                scaled('macromenu', 'main menu'),
                 anchor('macromenu', true),
                 element('Main Menu: Macro Options', 'Main Menu'),
                 toggle('Hide', 'client', 'macrooptions.hide', false),
@@ -5453,12 +6262,14 @@ local TABS = {
                 toggle('Equip first', 'client', 'macrooptions.equipfirst', false),
                 subheader('Position'),
                 place('Position', 'macrooptions', 'X: its right edge. Y: its top edge. The box an equip set or a macro book opens beside its list (Name, Equipment...). Off, it opens at the chosen row, on the list\'s other side when there\'s no room.', 94.2, 4.6, 'macrooptions'),
+                scaled('macrooptions'),
                 anchor('macrooptions', true),
                 element('Main Menu: Config', 'Main Menu'),
                 toggle('Hide', 'client', 'configmenu.hide', false),
                 toggle('Enable extended game settings', 'client', 'gamesettings.extended', false),
                 subheader('Position'),
                 place('Position', 'configmenu', 'X: its right edge. Y: its top edge. The list Config opens (Gameplay, Chat Filters...). Off, it goes with the main menu.', 99.4, 3, 'configmenu'),
+                scaled('configmenu', 'main menu'),
                 anchor('configmenu', true),
                 element('Map', 'Maps'),
                 subheader('Layout'),
@@ -5483,11 +6294,13 @@ local TABS = {
                 toggle('Hide', 'client', 'mapcontrols.hide', false),
                 subheader('Position'),
                 place('Position', 'mapcontrols', 'X: its right edge. Y: its top edge. Off, it goes with the main menu.', 99.4, 3, 'mapcontrols'),
+                scaled('mapcontrols', 'main menu'),
                 anchor('mapcontrols', true),
                 element('Menu Content', 'Windows'),
                 toggle('Show the frames', 'client', 'menucontent.background', true),
                 subheader('Position'),
                 place('Position', 'menucontent', 'X: the left edge of the first menu (Status, Items, Quests). Y: its top edge. The others keep their places from it.', 0, 0, 'menucontent'),
+                scaled('menucontent'),
                 anchor('menucontent'),
                 element('Network Window'),
                 (function (row) -- network.panel the other way round, as every other window's Hide
@@ -5499,6 +6312,7 @@ local TABS = {
                 toggle('Show the frame', 'client', 'network.background', true),
                 subheader('Position'),
                 place('Position', 'netwin', 'X: its right edge. Y: its top edge.', 99.4, 1, 'netwin'),
+                scaled('netwin'),
                 pair('Contents', 'Moves what is drawn in it. X: left or right. Y: up or down. Dot: the size of the Dot icon.',
                      { slider('X', 'client', 'network.x', 0, -40, 40, 1, '%+d'),
                        slider('Y', 'client', 'network.y', 0, -10, 10, 1, '%+d'),
@@ -5509,6 +6323,7 @@ local TABS = {
                 subheader('Position'),
                 place('Position', 'party', 'X: its right edge. Y: its bottom edge.', 99.4, 99, 'party'),
                 anchor('party', true),
+                scaled('party'),
                 element('Region Map', 'Maps'),
                 subheader('Layout'),
                 (function (row) row.rebuild = true return row end)( -- the rows below lock and unlock by it
@@ -5532,12 +6347,14 @@ local TABS = {
                 toggle('Show the frame', 'client', 'shopconfirm.background', true),
                 subheader('Position'),
                 place('Position', 'shopconfirm', 'X: its left edge. Y: its top edge. A shop\'s Yes/No before it sells or buys. Off, it stays where the game puts it.', 0.6, 40, 'shopconfirm'),
+                scaled('shopconfirm', 'Menu Content'),
                 anchor('shopconfirm'),
                 element('Spell Info', 'Action Menu'), -- (the box beside the Magic and Abilities lists: a spell's MP, the recast)
                 toggle('Hide', 'client', 'spellinfo.hide', false),
                 toggle('Show the frame', 'client', 'spellinfo.background', true),
                 subheader('Position'),
                 place('Position', 'spellinfo', 'X: its right edge. Y: its top edge. The box beside the Magic and Abilities lists with the MP and recast.', 99.2, 1.3, 'spellinfo'),
+                scaled('spellinfo'),
                 anchor('spellinfo', true),
                 element('Status Icons', 'Combat'),
                 hides(toggle('Hide', 'client', 'buffs.hide', false), 'status_icons'),
@@ -5547,9 +6364,8 @@ local TABS = {
                 subheader('Size'),
                 slider('Scale', 'client', 'buffs.scale', 100, 25, 300, 5, '%d%%'),
                 slider('Icons per row', 'client', 'buffs.columns', 9, 1, 36, 1, '%d'),
-                -- the timers' letters and True Font (the menus' until set, as chatfont.cpp reads it: kBuffs)
-                subheader('Timers'),
-                area_font('buffs.font', 13, true),
+                -- (the timers' font is True Font's Status Timers alone: its line here was never drawn by the HUD Manager, which
+                -- left a Timers heading with nothing under it, 2026-12-04)
                 element('Status Screen Panels', 'Windows'), -- (the panels the Status sub-menu opens beside the Status window: hide.windows,
                                                             -- their layouts' names from the game's menu table, which panel each is not checked in game)
                 hide_window('Hide Profile', 'profile'),
@@ -5568,12 +6384,14 @@ local TABS = {
                 toggle('Show the frame', 'client', 'storagemenu.background', true),
                 subheader('Position'),
                 place('Position', 'storagemenu', 'X: its right edge. Y: its top edge. The list of bags Equipment and Items open beside them (Inventory, Mog Wardrobe...).', 99.4, 3, 'storagemenu'),
+                scaled('storagemenu'),
                 anchor('storagemenu', true),
                 element('Target Window', 'Combat'),
                 hides(toggle('Hide', 'client', 'target.hide', false), 'target_window'),
                 toggle('Show the frame', 'client', 'target.background', true),
                 subheader('Layout'),
                 place('Position', 'target', 'X: its middle. Y: its top edge.', 50, 4, 'target'),
+                scaled('target'),
                 anchor('target'),
                 slider('Width', 'client', 'target.width', 112, 80, 600, 4, '%d'),
                 pair('Padding', 'Room added round what\'s in the window: Across at its left and right, Down at its top and bottom.',
@@ -5614,7 +6432,8 @@ local TABS = {
         -- nameplates.cpp), Game Options' first sub-tab (merged before Interface: merge_tabs below; /vana truefont opens it). The
         -- default font, the fonts added to every list, then under Fonts each area left here on one line: its font, italic,
         -- bold, uppercase, size and outline, its switch (its renderer) at the end. The chat's, the damage numbers', the tooltips', the buttons', the
-        -- help's, the item lists' and the nameplates' are on their own pages (area_font).
+        -- help's, the item lists', the menus' (Menus > Menu Font Style, General here until 2026-12-08) and the nameplates' are on their
+        -- own pages (area_font).
         name = 'True Font',
         search = true,
         aliases = { 'truefont', 'font', 'fonts', 'letters' },
@@ -5627,10 +6446,8 @@ local TABS = {
             -- (every area but the chat's follows the menus' switch while unset, chatfont.cpp read_want: Clock, Trade Windows,
             -- Current Gil and Equipment were left out, and Menus & Lists' switch flipped Clock's, reported 2026-11-06; the titles,
             -- the main menu, the party and alliance lists follow buttons.font or status.font, pinned with them)
-            local FOLLOWING = { ['menu.font'] = { 'items.font', 'tips.font', 'help.font', 'buttons.font', 'status.font', 'clock.font',
-                                                  'input.font', 'phrases.font', 'trade.font', 'gil.font', 'profile.font', 'equip.font',
-                                                  'equip.stats.font', 'buffs.font', 'lists.font', 'macrobar.name.font' },
-                                ['status.font'] = { 'target.font' }, ['titles.font'] = { 'target.title.font' } }
+            local FOLLOWING = { ['menu.font'] = MENU_FOLLOWERS, ['status.font'] = { 'target.font' },
+                                ['titles.font'] = { 'target.title.font' } }
             local function sharp(section, key, follows)
                 local value = get(section, key)
                 if value ~= '' or not follows then
@@ -5710,14 +6527,12 @@ local TABS = {
                 row.switch = switched('client', prefix, follows)
                 rows[#rows + 1] = row
             end
-            area('General', 'menu.font', 15, nil,
-                 'The text in most menus and lists: Config, the Magic and Abilities lists, the skill and job menus, quests and missions, Search, Linkshell, the Mog House, the macros\' names.\n'
-                 .. 'Each area here that isn\'t set yet follows its switch.')
-            -- (the Merit Points menu's text, General's until it was asked for apart, 2026-11-08: chatfont.cpp kListWindows;
-            -- each part General's until set, as VanaCore reads it, key_for)
+            -- (the menus' own, General here until 2026-12-08, is Menus > Menu Font Style. The Merit Points menu's text was the
+            -- menus' until it was asked for apart, 2026-11-08: chatfont.cpp kListWindows; each part the menus' until set, as
+            -- VanaCore reads it, key_for)
             area('Menu Lists', 'lists.font', 15, 'menu.font',
                  'The Merit Points menu\'s lists: its categories, the merits and their points box. Their buttons stay Main Commands\', their numbers Labels & Stats\'.\n'
-                 .. 'Each setting follows General until it\'s set here.')
+                 .. 'Each setting follows Menus > Menu Font Style until it\'s set here.')
             area('Titles', 'titles.font', 11, 'buttons.font',
                  'The windows\' titles and the menus\' other labels, the ones not on a button. Each setting follows Buttons until it\'s set here.')
             area('Labels & Stats', 'status.font', 11, true,
@@ -5729,8 +6544,8 @@ local TABS = {
                  'Every letter in a trade\'s window and the delivery box (sent and received, with its Recipient box): amounts, text and buttons. Only the settings here change it.')
             area('Current Gil', 'gil.font', 11, true, -- (the gil box beside Equipment, Items, a trade, the delivery box)
                  'The Current Gil box wherever it shows (beside Equipment, Items, a trade, the delivery box): its title and amount. Only the settings here change it.')
-            area('Status Timers', 'buffs.font', 13, true, -- (the status icons' timers, each centred under its icon; Game Options > Status Icons too)
-                 'The timers under your status icons (29m, 3h), each centred under its icon. Also on Game Options > Status Icons.')
+            area('Status Timers', 'buffs.font', 13, true, -- (the status icons' timers, each centred under its icon)
+                 'The timers under your status icons (29m, 3h), each centred under its icon.')
             -- (the Target window's title and name are on Game Options > Target and HUD > Target Window, not here: 2026-11-07)
             -- (the Equipment window's two, slot names and stats, are on Game Options > Equipment alone: 2026-11-06)
             for i = 5, #rows do -- (all but the heading, the notice, Default Font's own heading and Disable True Font locked while it's on)
@@ -5835,6 +6650,7 @@ local TABS = {
             -- italic, bold, outline (no capitals: digits); locked while Single Inventory Number is off
             local function count_font()
                 local row = area_font('items.count.font', 24)
+                row.shadow = nil -- (its numbers are drawn by itemcount.cpp: no shadow)
                 row.switch = nil
                 for i = #row.parts, 1, -1 do
                     if row.parts[i] == row.upper then
@@ -5892,6 +6708,8 @@ local TABS = {
                 (function (row) row.lock_if = function () return (vana.config.get('client', 'window.corners') or 'square') == 'square' end return row end)(
                     slider('Corner size', 'client', 'window.corners.size', 6, 1, 32, 1, '%d')),
                 toggle('Hide menu titles', 'client', 'titles.hide', false),
+                -- the game's own Window Effects (its Config) played faster: windowfx.cpp shortens their length
+                free(slider('Window effects speed', 'client', 'window.effects.speed', 1, 1, 5, 0.25, '%.2fx'), 1, 25),
                 subheader('Help'), -- the help bar, spell details and comments: their letters and True Font
                 area_font('help.font', 15, true),
                 -- the menus' buttons: Global, Main Menu and Action Menu tabs, each its set of keys (button_tabs), as
@@ -5905,7 +6723,7 @@ local TABS = {
             for _, row in ipairs(slider_rows()) do
                 rows[#rows + 1] = row
             end
-            for _, row in ipairs({
+            for _, row in ipairs(chat_tabs({
                 header('Chat'),
                 subheader('Text'),
                 -- (its switch is the chat's renderer, chat.font: the game font's and True Font's rows lock and unlock by it;
@@ -5915,7 +6733,8 @@ local TABS = {
                     free(slider('Letter spacing', 'client', 'chat.font.spacing', 0, -2, 4, 0.1, '%.1f px'), -4, 8)),
                 slider('Line height', 'client', 'chat.lineheight', 16, 12, 32, 1, '%d px'),
                 toggle('No indent on wrapped lines', 'client', 'chat.noindent', false),
-                subheader('Game font', 'Disabled when True Font is enabled'),
+                slider('Hold time', 'client', 'chat.hold', 3, 1, 60, 1, '%d s'),
+                (function (row) row.lock_if = true_font return row end)(subheader('Game font', 'Disabled when True Font is enabled')),
                 (function (row) row.rebuild = true row.lock_if = true_font return row end)( -- the shadow's opacity locks and unlocks by it
                     choice('Text shadow', 'client', 'chat.shadow', '0', { { '0', 'Off' }, { '1', 'Shadow' }, { '2', 'Outline' } })),
                 (function (row) row.lock_if = function () return true_font() or off('chat.shadow') end return row end)(
@@ -5965,6 +6784,8 @@ local TABS = {
                     return row
                 end)(slider('Tab spacing', 'client', 'chat.tabs.spacing', 30, 16, 64, 1, '%d')),
                 subheader('Chat input'), -- (its look: the HUD Manager's Chat: Input Line had it until 2026-11-05)
+                -- the input line's letters and True Font (the menus' until set, as chatfont.cpp reads it)
+                area_font('input.font', 15, true),
                 (function (row) row.rebuild = true return row end)( -- the rows below lock and unlock by it
                     choice('Match', 'client', 'input.match', 'windows', { { 'windows', 'Game windows' }, { 'chat', 'Chat window' }, { 'off', 'Custom' } })),
                 pair('Background', nil, { input_own(slider('Opacity', 'client', 'input.opacity', 100, 0, 100, 1, '%d%%')),
@@ -5972,8 +6793,6 @@ local TABS = {
                 pair('Border', nil, { input_own(slider('Opacity', 'client', 'input.border.opacity', 100, 0, 100, 1, '%d%%')),
                                       input_own(colour_pick('Colour', 'client', 'input.border.color', '#8A8FA6')) }),
                 input_own(toggle('Solid border line', 'client', 'input.border.solid', false)),
-                -- the input line's letters and True Font (the menus' until set, as chatfont.cpp reads it)
-                area_font('input.font', 15, true),
                 -- the auto-translate list's (Tab while typing: "menu    fep"), its own area (chatfont.cpp kPhrases)
                 subheader('Auto-translate list'),
                 area_font('phrases.font', 15, true),
@@ -6003,6 +6822,14 @@ local TABS = {
                 slider('Chat Scrollback', 'client', 'chat.scrollback', 12500, 100, 12500, 100, '%d lines'),
                 toggle('Save chat logs', 'client', 'chatlog', false),
                 header('Menus'),
+                -- the menus' and lists' text (menu.font, True Font's General until 2026-12-08: asked for here, as Inventory has
+                -- the item lists'): its switch sets the areas still following it to what they are first (MENU_FOLLOWERS)
+                subheader('Menu Font Style'),
+                (function (row)
+                    row.tip = 'The text in most menus and lists: Config, the Magic and Abilities lists, the skill and job menus, quests and missions, Search, Linkshell, the Mog House, the macros\' names.\n'
+                        .. 'The other True Font areas follow it until theirs are set.'
+                    return row
+                end)(area_font('menu.font', 15, nil, MENU_FOLLOWERS)),
                 subheader('List rows'),
                 slider('Selection menu rows', 'client', 'menu.rows', 3, 3, 10, 1, '%d'),
                 slider('Auction house list rows', 'client', 'auction.rows', 10, 10, 50, 1, '%d'),
@@ -6077,7 +6904,7 @@ local TABS = {
                 -- its keys' labels ("Ctrl1", "Alt0"): Ctrl / Alt left out (the game's letters too), and their own True Font,
                 -- macrobar.font's keys alone (chatfont.cpp kMacroBar; here, not on the True Font page), its colour True Font's
                 toggle('Show Ctrl / Alt', 'client', 'macrobar.prefix', true),
-                -- the macros' names (and the book's) under the keys: macrobar.name.font, each setting General's until it's set
+                -- the macros' names (and the book's) under the keys: macrobar.name.font, each setting the menus' until it's set
                 -- (chatfont.cpp kMacroNames, key_for), drawn whole by macrotext.cpp
                 (function (row) row.label = 'Name Font' return row end)(area_font('macrobar.name.font', 15, 'menu.font')),
                 (function (row) row.label = 'Key Font' return row end)(area_font('macrobar.font', 11, true)),
@@ -6468,7 +7295,7 @@ local TABS = {
                 toggle('Show R (received)', 'client', 'network.received', true),
                 toggle('Simple: Connected / Failing / Disconnected', 'client', 'network.simple', false),
                 toggle('Connected in green', 'client', 'network.simple.green', false),
-            }) do
+            })) do
                 rows[#rows + 1] = row
             end
             return rows
@@ -6558,6 +7385,10 @@ local function merge_tabs(name, first, second)
         end
     end
     local first_rows, second_rows = into.rows, from.rows
+    -- each tab's own rows still, by its old name (layers.rows: the Options tab's, for the Mods page's chips)
+    into.parts = into.parts or {}
+    into.parts[first] = into.parts[first] or first_rows
+    into.parts[second] = second_rows
     into.name, into.aliases = name, aliases
     into.rows = function ()
         local rows = first_rows()
@@ -6576,6 +7407,10 @@ for _, graphics in ipairs(TABS) do
         graphics.rows = function ()
             local rows = graphics_rows()
             local all = M.layers.rows(rows)
+            -- Display: the sub-tab under Toggles, the one Graphics opens at (M.display_rows; Client > Game's till 2026-12-06)
+            for _, row in ipairs(M.display_rows()) do
+                all[#all + 1] = row
+            end
             for _, row in ipairs(rows) do
                 all[#all + 1] = row
             end
@@ -6585,6 +7420,19 @@ for _, graphics in ipairs(TABS) do
 end
 merge_tabs('Interface', 'True Font', 'Interface') -- True Font first: Game Options' top sub-tab
 merge_tabs('Game Options', 'Interface', 'Options')
+-- Settings: Game Options' first sub-tab, under the HUD Manager's (M.settings_rows; Client > Game's Behaviour till 2026-12-06)
+for _, options in ipairs(TABS) do
+    if options.name == 'Game Options' then
+        local options_rows = options.rows
+        options.rows = function ()
+            local rows = M.settings_rows()
+            for _, row in ipairs(options_rows()) do
+                rows[#rows + 1] = row
+            end
+            return rows
+        end
+    end
+end
 
 -- VanaCore: Client's first sub-tab (About's heading, banner and Info, then Client's VanaCore settings), no page of its
 -- own; /vana about and /vana vanacore open Client at it
@@ -6631,6 +7479,9 @@ local function read(row)
     if row.hides ~= nil and hidden_by(row.hides) ~= nil then -- an addon has the window hidden: its Hide shows on (locked)
         return true
     end
+    if row.off_if ~= nil and row.off_if() then -- kept off by another setting (Bump mapping under Stone Relief): shown off
+        return false
+    end
     if row.get ~= nil then -- a setting kept elsewhere than vanacore.ini
         return row.get()
     end
@@ -6654,6 +7505,19 @@ local function read(row)
     elseif row.kind == 'colour' then
         local hex = text:gsub('%s', ''):gsub('^#', ''):upper()
         return hex:match('^%x%x%x%x%x%x$') and '#' .. hex or row.default
+    end
+    if row.kind == 'text' then -- a line typed in (vana.lua's draw_control), as it's kept
+        return text
+    end
+    if row.nearest then -- numbers as buttons (M.nearest): a value between them lights the nearest
+        local number, best, gap = tonumber(text), nil, math.huge
+        for _, option in ipairs(number ~= nil and row.options or {}) do
+            local v = tonumber(option[1] or '')
+            if v ~= nil and math.abs(v - number) < gap then
+                best, gap = option[1], math.abs(v - number)
+            end
+        end
+        return best or row.default
     end
     text = text:lower():gsub('%s', '')
     for _, option in ipairs(row.options) do
@@ -6711,21 +7575,26 @@ local function write(row, value, now)
     end
 end
 
-local BOOT = vana.paths.install .. '\\scripts\\boot.txt'
+local BOOT = vana.paths.boot or vana.paths.install .. '\\scripts\\boot.txt' -- (the boot script: [addons] boot=, a VanaCore App server's own)
 -- scripts\boot.txt, so what's switched on loads at the next start too: its `/addon load` (or `/plugin load`) lines
 -- name what loads, a kind last. On adds a line unless one loads it; off takes it out of each line that does.
 local function persist(row, on)
     local command = row.what == 'addon' and 'addon' or 'plugin'
-    -- VanaCore's own window (/vana) and VanaStore load by themselves at start unless [addons] vana=0 or vanastore=0, not
-    -- by a boot.txt line (keybinds too, always, and has no switch; src/core/addons.cpp's kOwnDefaults); every other
+    -- the key binds window and VanaStore load by themselves at start unless [addons] keybinds=0 or vanastore=0, not
+    -- by a boot.txt line (vana too, always, and has no switch; src/core/addons.cpp's kOwnDefaults); every other
     -- addon, freecam and loadscreen too, is a boot.txt line. Off also takes out a boot.txt line from before (VanaStore
     -- switched on before it loaded by itself), which would load it again at login
-    local own = { vana = true, vanastore = true }
+    local own = { keybinds = true, vanastore = true }
     if command == 'addon' and own[row.name:lower()] then
         vana.config.set('addons', row.name:lower(), on and '1' or '0')
         if on then
             return
         end
+    end
+    -- [addons] boot.follow=0 (Client > Boot.txt's switch): boot.txt is the player's alone, as src/core/addons.cpp's
+    -- persist_boot leaves it for a typed /addon load or unload
+    if (tonumber(vana.config.get('addons', 'boot.follow') or '') or 1) == 0 then
+        return
     end
     local file = io.open(BOOT, 'rb')
     local text = file and file:read('*a') or ''
@@ -6912,7 +7781,9 @@ local function reset_rows(rows, switches)
         end
     end
     -- an effect off by default (its strength's default 0: reflections, the cel look) has its strength's slider set to the
-    -- slider's own default, not taken out: taken out, it was 0 again and the effect went off with it
+    -- slider's own default, not taken out: taken out, it was 0 again and the effect went off with it. That default is the
+    -- effect's `on` (Reflections' Strength 5, Depth of Field's Blur 12), so the slider's own reset writes the same: at 0, it
+    -- turned the effect off where the panel's Reset kept it on (2026-11-27)
     local off_by_default = {}
     for _, row in ipairs(rows) do
         if row.effect and row.default <= 0 then
@@ -6929,7 +7800,12 @@ local function reset_rows(rows, switches)
         if not enabled or (tonumber(vana.config.get(row.section, row.key) or '') or 0) <= 0 then
             return false
         end
-        vana.config.set(row.section, row.key, tostring(row.default > 0 and row.default or head.on))
+        -- (the slider's default is a shown one: Strength's 5 is refl 1.0. Written as it was, refl 5 showed as 25, held at 10)
+        local value = head.on
+        if row.default > 0 then
+            value = row.to_kept and row.to_kept(row.default) or row.default
+        end
+        vana.config.set(row.section, row.key, tostring(value))
         return true
     end
     for _, row in ipairs(rows) do
@@ -6960,7 +7836,14 @@ local function reset_rows(rows, switches)
                         vana.config.set(row.section, row.key .. '.enabled', '0')
                     end
                 end
-            elseif not strength_kept(row) then
+            elseif strength_kept(row) then
+                -- (an effect's strength that's on: its slider's default, as its own reset writes it)
+            elseif row.set ~= nil and row.to_kept == nil and row.default ~= nil and M.put_back ~= nil then
+                -- a setting kept its own way (DLSS's and FSR's Quality, Resolution, Scenery detail, Bounce Lighting's
+                -- Detail: other keys with it, its own units): its own reset's path (vana.lua M.put_back), so the panel's Reset
+                -- leaves what pressing each one's would. Only its key taken out, DLSS's dlss.scale stayed and set Quality
+                M.put_back(row)
+            else
                 vana.config.set(row.section, row.key, nil)
             end
             live = live or LIVE_GRAPHICS[row.section] or false
@@ -7000,28 +7883,50 @@ local layers = {
         { 'Sun strength', FX, 'day_bright', value = { off = 0, on = 1 } },
         { 'Dark night', FX, 'night' },
         { 'Bright night', FX, 'night_bright' },
-        { 'Indoor light', FX, 'indoor_bright', value = { off = 0, on = 1 } },
+        { 'Indoor lighting', FX, 'indoor_lighting' },
         { 'Player light', FX, 'player_light' },
+        { 'Sun disc', FX, 'sun_disc' },
         { 'Temperature', FX, 'day_night_warmth', value = { off = 0, on = 1 } },
         -- a slider, not a switch: off is the game's 1x, the level it had kept ([vana] layers.value.<id>) for on
         { 'Character light', 'graphics', 'characters.brightness', value = { off = 1, on = 1.5 } },
         { 'Ambient occlusion', FX, 'ao' },
         { 'Bounce light', FX, 'gi' },
         { 'Reflections', FX, 'refl' },
-        { 'Normal maps', FX, 'normalmap' },
+        { 'Normals (WIP)', FX, 'normalmap' },
         { 'Glow effects', FX, 'elight' },
+        -- a slider, not a switch: off is 0, the strength it had kept for on
+        { 'Spell lights', FX, 'elight_spell', value = { off = 0, on = 1 } },
         { 'Height fog', FX, 'fog' },
         { 'Bloom', FX, 'bloom' },
         { 'God rays', FX, 'rays' },
         { 'Draw distance', 'graphics', 'drawdistance.enabled' },
         { 'Mass Grass', 'graphics', 'grass' },
         { 'Snow Trails', 'graphics', 'snow' },
+        { 'Mass Birds', 'graphics', 'birds' },
+        { 'Giant Trees', 'graphics', 'trees.extend' },
         { 'Water', 'graphics', 'water' },
+        -- the rest of the Mods page (vana.lua MOVED_PANELS, MOVED_OPTIONS): each panel's switch, and some of their parts on
+        -- their own (the rain's, under Water Shader; Settling snow, Weather Effects'). `why`: what else keeps it from
+        -- being turned on (Stone Relief's textures not downloaded)
+        { 'Rain', 'graphics', 'rain' },
+        { 'Wet ground', 'graphics', 'rain.ground' },
+        { 'Wet characters', 'graphics', 'rain.wet' },
+        { 'Lens drops', 'graphics', 'rain.lens.on' },
+        { 'Weather', 'graphics', 'weather' },
+        { 'Settling snow', 'graphics', 'weather.snow.settle' },
+        { 'True Sky', 'graphics', 'sky' },
+        { 'Stone Relief', 'graphics', 'relief', why = function () return M.relief_why ~= nil and M.relief_why() or nil end },
+        { 'Sparkles', 'graphics', 'sparkles' },
+        { 'Zone lines', 'graphics', 'zonelines' },
+        { 'Zone name', 'client', 'zonename' },
+        { 'Loading screen', 'loadscreen', 'enabled' },
         { 'Less shimmer', FX, 'filter' },
-        { 'Bump mapping', 'graphics', 'bump' },
+        { 'Bump mapping', 'graphics', 'bump', why = function ()
+            return tonumber(vana.config.get('graphics', 'relief') or '') == 1 and 'Off while Stone Relief is on.' or nil
+        end },
         { 'Ink lines', FX, 'outline' },
-        { 'Brightness bands', FX, 'bands' },
-        { 'Depth of field', FX, 'dof' },
+        { 'Brightness Bands', FX, 'bands' },
+        { 'Depth of Field', FX, 'dof' },
     },
     info = nil, info_at = -1,
 }
@@ -7063,6 +7968,10 @@ function layers.item(spec, row)
     elseif row.switch ~= nil then
         item.get = function () local ok, on = pcall(row.switch.get) return ok and on == true end
         item.set = function (on) pcall(row.switch.set, on) end
+    elseif row.kind == 'toggle' and row.set ~= nil then
+        -- a toggle kept its own way (the Loading Screen's: its addon loaded and its boot.txt line)
+        item.get = function () return read(row) == true end
+        item.set = function (on) pcall(row.set, on) end
     elseif row.kind == 'toggle' then
         item.get = function () return read(row) == true end
         item.set = function (on) vana.config.set(row.section, row.key, format_value(row, on)) end
@@ -7079,17 +7988,20 @@ function layers.item(spec, row)
     end
     item.why = function ()
         if row.needs_dx12 and not dx12() then
-            return 'Needs DirectX 12. The renderer is under Client > Game.'
+            return 'Needs DirectX 12. The renderer is under Graphics > Display.'
         end
         local info = layers.graphics()
         -- (every [graphics.effects] one is VanaCore's renderer's: Less shimmer does nothing without it)
         if (row.needs_dx or row.effect or row.section == FX) and info.effects ~= true then
-            return 'Needs DirectX 11 or 12. The renderer is under Client > Game.'
+            return 'Needs DirectX 11 or 12. The renderer is under Graphics > Display.'
         end
         -- a card it can't run on (DLSS without an NVIDIA RTX): one that's on can still be switched off
         if spec.card ~= nil and info[spec.card] == false and not item.get() then
             local why = info[spec.card .. '_why']
             return 'Not available here' .. (why ~= nil and why ~= '' and ': ' .. why or '') .. '.'
+        end
+        if spec.why ~= nil and not item.get() then
+            return spec.why()
         end
         return nil
     end
@@ -7097,12 +8009,15 @@ function layers.item(spec, row)
 end
 
 -- The Toggles section: its heading (a bullet in yellow, as Presets) and the chips' row. Each layer's row is found by its
--- key in the Graphics and Effects pages' rows (`own`) and the Client page's (anti-aliasing), the first of the key that
+-- key in the Graphics and Effects pages' rows (`own`), the Client page's (anti-aliasing) and the Options tab's (the Mods
+-- page's Zones, Loading Screen and Sparkles: that tab's own rows, not all of Game Options'), the first of the key that
 -- isn't a slider (an effect's heading comes before its Strength); one this VanaCore hasn't got is left out.
 function layers.rows(own)
     local ok, items = pcall(function ()
         local found, sliders = {}, {}
-        for _, rows in ipairs({ own, tab_named('client').rows() }) do
+        local options = tab_named('game options')
+        local options_rows = options ~= nil and options.parts ~= nil and options.parts.Options
+        for _, rows in ipairs({ own, tab_named('client').rows(), options_rows and options_rows() or {} }) do
             for _, row in ipairs(rows) do
                 if row.section ~= nil and row.key ~= nil then
                     local id = row.section .. '.' .. row.key
@@ -7175,6 +8090,59 @@ function layers.put_back(items)
     vana.config.set('vana', 'layers.kept', nil)
 end
 
+-- /vana toggle <name> [on|off]: one of the Toggles' chips switched from the chat line, a bind or a macro, as a click on
+-- it does (alone it flips; on or off sets it). The name is the chip's, in any case, with or without its spaces
+-- (shadows, godrays, "mass grass"), or the start of it when only one chip starts so. Alone, the names. `quiet` (a bind's
+-- or a script's line): nothing said when it worked, as /fillmode.
+function layers.command(words, quiet)
+    local items = {}
+    for _, row in ipairs(tab_named('graphics').rows()) do
+        if row.kind == 'layers' then
+            items = row.items
+        end
+    end
+    local function plain(text) return (text:lower():gsub('[^%w]', '')) end
+    local last = (words[#words] or ''):lower()
+    local want = nil
+    if #words > 3 and (last == 'on' or last == 'off' or last == '1' or last == '0') then
+        want = last == 'on' or last == '1'
+        words[#words] = nil
+    end
+    local name = plain(table.concat(words, ' ', 3))
+    local found, starts = nil, {}
+    for _, item in ipairs(items) do
+        local label = plain(item.label)
+        if label == name then
+            found = item
+        elseif name ~= '' and label:sub(1, #name) == name then
+            starts[#starts + 1] = item
+        end
+    end
+    found = found or (#starts == 1 and starts[1]) or nil
+    if found == nil then
+        local names = {}
+        for _, item in ipairs(#starts > 1 and starts or items) do
+            names[#names + 1] = plain(item.label)
+        end
+        print((name == '' and 'VanaCore: /vana toggle <name> [on|off] switches one of: '
+            or 'VanaCore: /vana toggle ' .. name .. (#starts > 1 and ' could be: ' or ' isn\'t one of: '))
+            .. table.concat(names, ', ') .. '.')
+        return
+    end
+    local why = found.why()
+    if why ~= nil then
+        print('VanaCore: ' .. found.label .. ' can\'t be switched. ' .. why)
+        return
+    end
+    if want == nil then
+        want = not found.get()
+    end
+    layers.switch({ found }, function () return want end)
+    if not quiet then
+        print('VanaCore: ' .. found.label .. (want and ' on.' or ' off.'))
+    end
+end
+
 -- Client > Developer > Reset all settings: every tab's settings back to their defaults, as each tab's reset puts them;
 -- not addon windows' places (the Addons tab's Layout page, config\layout.json)
 function M.reset_all()
@@ -7201,6 +8169,83 @@ function M.reload_settings()
     vana.graphics.reload()
     M.rebuild()
     print('VanaCore: the settings file taken up.')
+end
+
+-- Graphics > DLSS > Logs: the DLSS helper's log (logs\dlss.log, every run appended: written only while logging is on), and
+-- DLSS 5's lines alone out of it and VanaCore's own log, into logs\dlss5.log (made again each click), each opened as
+-- Windows opens a .log
+local function log_tail(path, bytes) -- a log's last `bytes` (a long one's whole is megabytes), or nil
+    local file = io.open(path, 'rb')
+    if file == nil then
+        return nil
+    end
+    local size = file:seek('end') or 0
+    file:seek('set', math.max(0, size - bytes))
+    local text = file:read('*a') or ''
+    file:close()
+    if size > bytes then -- from the first whole line
+        text = text:sub((text:find('\n', 1, true) or 0) + 1)
+    end
+    return text
+end
+local function open_log(path)
+    if M.open_path == nil then
+        print('VanaCore: ' .. path)
+        return
+    end
+    M.open_path(path)
+end
+function M.open_dlss_log()
+    local path = vana.paths.install .. '\\logs\\dlss.log'
+    local file = io.open(path, 'rb')
+    if file == nil then
+        print("VanaCore: there's no DLSS log yet (logs\\dlss.log): it's written while DLSS or FSR runs, with logging on "
+              .. '(Client > Developer > Logging).')
+        return
+    end
+    file:close()
+    open_log(path)
+end
+function M.open_dlss5_log()
+    local logs = vana.paths.install .. '\\logs\\'
+    local out = {}
+    local function pick(name, also)
+        local text = log_tail(logs .. name, 4 * 1024 * 1024)
+        if text == nil then
+            return 0
+        end
+        local n = 0
+        out[#out + 1] = '==== ' .. name .. ' (its last 4 MB)'
+        for line in text:gmatch('[^\r\n]+') do
+            local lower = line:lower()
+            if lower:find('dlss 5', 1, true) or lower:find('dlss5', 1, true) or lower:find('dlssnr', 1, true)
+                or (also and also(lower)) then
+                out[#out + 1] = line
+                n = n + 1
+            end
+        end
+        out[#out + 1] = ''
+        return n
+    end
+    -- the helper's each start (the card it's on) and end, so each run's lines are told apart
+    local found = pick('dlss.log', function (lower)
+        return lower:find('dlss helper: on ', 1, true) or lower:find("dlss helper: the game's gone", 1, true)
+    end) + pick('vanacore.log')
+    if found == 0 then
+        print("VanaCore: no DLSS 5 lines in the logs yet: they're written while DLSS 5 is on and DLSS runs, with logging on "
+              .. '(Client > Developer > Logging).')
+        return
+    end
+    local path = logs .. 'dlss5.log'
+    local file = io.open(path, 'wb')
+    if file == nil then
+        print("VanaCore: couldn't write " .. path .. '.')
+        return
+    end
+    file:write('DLSS 5 lines from logs\\dlss.log and logs\\vanacore.log, ', os.date('%Y-%m-%d %H:%M:%S'), '\r\n\r\n',
+               table.concat(out, '\r\n'), '\r\n')
+    file:close()
+    open_log(path)
 end
 
 -- Whether the apiexplorer addon is loaded (it answers /api itself then)
@@ -7265,22 +8310,26 @@ function M.recompile_shaders()
 end
 
 -- Client > VanaCore > Reset ALL Advanced Settings: every setting in the Advanced Settings groups (the Graphics tab's DLSS,
--- Shadows and Mass Grass boxes, the headings built by advanced_group) back to its default, its switches too. The tab's rows
+-- Shadows and Mass Grass boxes, the Effects tab's Colour grade box: the headings built by advanced_group) back to its default, its switches too. The tab's rows
 -- are built again to find them, so a box hidden or never opened is reset all the same.
 function M.reset_advanced()
-    local ok, rows = pcall(function () return M.tab_named('graphics').rows() end)
-    if not ok then
-        print('VanaCore: the advanced settings could not be found: ' .. tostring(rows))
-        return
-    end
-    local list, inside = {}, false
-    for _, row in ipairs(rows) do
-        if row.kind == 'header' or row.kind == 'status' then
-            inside = false
-        elseif row.kind == 'subheader' and not row.in_group then
-            inside = row.advanced == true
-        elseif inside then
-            list[#list + 1] = row
+    -- the Graphics page's boxes and the Effects page's (the colour grade's, since 2026-11-28)
+    local list = {}
+    for _, name in ipairs({ 'graphics', 'effects' }) do
+        local ok, rows = pcall(function () return M.tab_named(name).rows() end)
+        if not ok then
+            print('VanaCore: the advanced settings could not be found: ' .. tostring(rows))
+            return
+        end
+        local inside = false
+        for _, row in ipairs(rows) do
+            if row.kind == 'header' or row.kind == 'status' then
+                inside = false
+            elseif row.kind == 'subheader' and not row.in_group then
+                inside = row.advanced == true
+            elseif inside then
+                list[#list + 1] = row
+            end
         end
     end
     M.reset_rows(list, true)
@@ -7729,18 +8778,23 @@ M.TABS, M.TIPS, M.tab_named = TABS, TIPS, tab_named
 M.DEBUG_VIEW = needs_dx(choice('Debug view', FX, 'debug', '0', {
     { '0', 'Off' },
     { header = 'Effects' },
-    { '3', 'Bloom' }, { '8', 'Bounce light' }, { '7', 'Depth of field' }, { '2', 'Fog' }, { '9', 'Glow effects' }, { '4', 'God rays' },
+    { '3', 'Bloom' }, { '8', 'Bounce light' }, { '7', 'Depth of Field' }, { '2', 'Fog' }, { '9', 'Glow effects' }, { '4', 'God rays' },
     { '6', 'Ink lines' }, { '1', 'Occlusion' },
     { header = 'Rain & Water' },
-    { '30', 'Puddles' }, { '31', 'Rain' }, { '18', 'Reflection ground' }, { '17', 'Reflections' }, { '11', 'Water' },
+    { '30', 'Puddles' }, { '31', 'Rain' }, { '18', 'Reflection ground' }, { '14', 'Reflection mask' }, { '17', 'Reflections' }, { '33', 'Ray-traced reflections' }, { '11', 'Water' }, { '34', 'Water triangles' },
     { header = 'Rings' },
-    { '16', 'AO rings' }, { '32', 'Rain rings' }, { '15', 'Shadow rings' },
+    { '32', 'Rain rings' }, { '15', 'Shadow rings' },
     { header = 'Shadows' },
     { '21', 'Edge-on fade' }, { '25', 'Facing the sun' }, { '27', 'Far shadow map' }, { '29', 'Round shadows on rock' },
     { '22', 'Shadow maps alone' }, { '5', 'Shadows' }, { '23', 'Sharp & middle map share' }, { '24', 'Smooth normals' },
     { '28', 'Underside by smooth normal' },
     { header = 'World' },
     { '19', 'Character mask' }, { '26', 'Grass' } }))
+-- ... how a draw's normal maps are shown (the Effects page's Normals row till 2026-11-30: left there on
+-- "Normals as colour" it drew Stone Relief's paving in its normals with Normals itself off, SmartASCII). Never
+-- saved either (ini.cpp session_only)
+M.NMAP_VIEW = needs_dx(choice('Normals view', FX, 'normalmap_view', '0', {
+    { '0', 'Lit' }, { '1', 'Normals as colour' }, { '2', 'Lit, Y flipped' } }))
 -- ... and a part of the sun's shadows turned off (gfx_d3d12.c sun_gate, SG_* bits), to find the one that changes them as the
 -- camera moves; never saved either
 M.SUN_GATE = needs_dx12(choice('Shadow part off', FX, 'sun_gate', '0', {

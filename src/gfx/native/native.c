@@ -26,6 +26,7 @@
 #include "../gfx_backend.h"
 #include "../gfx_shared.h"
 #include "../snow.h"
+#include "../birds.h"
 #include "../sky.h"
 #include "../vanacore_gfx.h"
 #include "../zonemesh.h"
@@ -632,15 +633,27 @@ void vanacore_gfx_label(uint32_t id) { d3d8_set_label(id); }
 void vanacore_gfx_set_squeeze(int on) { d3d8_set_squeeze(on); }
 void vanacore_gfx_set_focus(float x, float y, float z, int known) { d3d8_set_focus(x, y, z, known); }
 int vanacore_gfx_sun_record(const char* path, unsigned max_mb) { return g_start_ok ? gfx_sun_record(path, max_mb) : 0; }
-float vanacore_gfx_seek_reach(float* stretch)
+float vanacore_gfx_seek_reach(float* stretch, int* movers)
 {
-    if (g_start_ok)
-        return gfx_seek_reach(stretch);
-    if (stretch)
-        *stretch = 0.0f;
-    return 0.0f;
+    if (movers)
+        *movers = 0;
+    if (!g_start_ok)
+    {
+        if (stretch)
+            *stretch = 0.0f;
+        return 0.0f;
+    }
+    const float reach = gfx_seek_reach(stretch);
+    if (movers)
+        *movers = reach > 0.0f && zonemesh_resident(); /* the zone's own meshes cast the rest (zonemesh.c) */
+    return reach;
 }
-void vanacore_gfx_seek(uint32_t piece) { d3d8_set_seek(piece); }
+void vanacore_gfx_seek(uint32_t piece, int moves) { d3d8_set_seek(piece, moves); }
+void vanacore_gfx_tall(int on, float y_bot, float y_top, float r_bot, float r_top, int sides, float phase)
+{
+    d3d8_set_tall(on, y_bot, y_top, r_bot, r_top, sides, phase);
+}
+void vanacore_gfx_tall_forget(void) { d3d8_tall_forget(); }
 void vanacore_gfx_batch(int open) { gfx_batch(open); }
 int vanacore_gfx_batch_wanted(void) { return g_gfx_batch && !gfx_selected_d3d11(); }
 void vanacore_gfx_occl_boxes(const float* boxes, unsigned count) { gfx_occl_boxes(boxes, count); }
@@ -657,6 +670,11 @@ const unsigned char* vanacore_gfx_occl_result(unsigned* gen, unsigned* seq, unsi
 }
 unsigned vanacore_gfx_occl_gen(void) { return g_gfx_occl.gen; }
 void vanacore_gfx_set_characters(const float* xyzr, unsigned count) { d3d8_set_characters(xyzr, count); }
+void vanacore_gfx_set_character_players(const unsigned char* players, unsigned count) { d3d8_set_character_players(players, count); }
+void vanacore_gfx_set_zone_lights(const float* lights, unsigned count, const float* places, unsigned nplaces)
+{
+    gfx_zone_lights_set(lights, count, places, nplaces);
+}
 void vanacore_gfx_set_zonelines(const float* boxes, unsigned count, const float color[4], unsigned style, int glow,
                                 float height, float size, float fade)
 {
@@ -677,6 +695,8 @@ void vanacore_gfx_set_vana_minute(float minute) { d3d8_set_vana_minute(minute); 
 void vanacore_gfx_set_hide_game_shadows(int on) { d3d8_set_hide_game_shadows(on); }
 void vanacore_gfx_set_fill_mode(int mode) { d3d8_set_fill_mode(mode); }
 void vanacore_gfx_set_untextured(int on) { d3d8_set_untextured(on); }
+void vanacore_gfx_set_relief(int on) { d3d8_set_relief(on); }
+void vanacore_gfx_set_grab(int on) { d3d8_set_grab(on); }
 void vanacore_gfx_set_grass(const VanaGrass* in)
 {
     GrassSettings s = { in->enabled, in->textures, in->radius, in->density, in->height, in->width, in->variation,
@@ -711,17 +731,26 @@ void vanacore_gfx_set_grass_zone(int zone)
     d3d8_set_grass_zone(zone);
     floors_set_zone(zone); /* the reflections' floors layer lets a zone's floors go as the zone changes (floors.c) */
     snow_set_zone(zone);   /* ... and the snow's trails (snow.c) */
+    birds_set_zone(zone);  /* ... and the birds in the sky (birds.c) */
     zonemesh_set_zone(zone); /* ... and the sun's shadows the zone's own meshes (zonemesh.c) */
 }
 void vanacore_gfx_set_zone_mesh(const VanaZoneMesh* in)
 {
     zonemesh_set(in);
     d3d8_set_cover_mesh(in ? in->zone : 0, in ? in->pos : NULL, in ? in->npos : 0); /* the rain's roofs too (d3d8_rain.h) */
+    if (in) /* ... and the leaves over them, for the settling snow (d3d8_canopy.h) */
+        d3d8_set_canopy(in->zone, in->canopy, in->canopy_nx, in->canopy_nz, in->canopy_lo, in->canopy_cell);
+    else
+        d3d8_set_canopy(0, NULL, 0, 0, NULL, 0.0f);
+}
+void vanacore_gfx_set_sub_area_mesh(int zone, const float* pos, unsigned npos)
+{
+    d3d8_set_cover_sub(zone, pos, npos); /* the rain's and the snow's roofs (d3d8_rain.h) */
 }
 static GrassFloors floors_of(const VanaFloors* in)
 {
     const GrassFloors f = { in->zone,  in->tris,     in->terrain,   in->ntris, in->mesh_first,
-                            in->nmesh, in->matrices, in->nmatrices, in->pairs, in->npairs };
+                            in->nmesh, in->matrices, in->nmatrices, in->pairs, in->npairs, in->bare };
     return f;
 }
 void vanacore_gfx_set_grass_floors(const VanaFloors* in)
@@ -744,11 +773,45 @@ void vanacore_gfx_set_snow(const VanaSnow* in)
     const SnowSettings s = { in->enabled, in->depth, in->strength, in->fade, in->sink, in->soft, in->sand };
     snow_configure(&s);
 }
+void vanacore_gfx_set_birds(const VanaBirds* in)
+{
+    BirdsSettings s = { in->enabled, in->range, in->brightness, in->swarm, { 0 }, { 0 }, { 0 }, { 0 }, { 0 },
+        in->circling, in->night, in->log };
+    for (int i = 0; i < 2; ++i)
+    {
+        s.every[i] = in->every[i], s.amount[i] = in->amount[i], s.size[i] = in->size[i];
+        s.height[i] = in->height[i], s.speed[i] = in->speed[i];
+    }
+    birds_configure(&s);
+}
+void vanacore_gfx_birds_model(const VanaBirdsModel* in)
+{
+    if (!in || !in->nposes || !in->npos || !in->nverts || !in->argb)
+    {
+        birds_set_model(NULL);
+        return;
+    }
+    static BirdsModel m;
+    memset(&m, 0, sizeof m);
+    m.nposes = in->nposes, m.npos = in->npos, m.nverts = in->nverts;
+    m.pos = in->pos, m.index = in->index, m.uv = in->uv, m.argb = in->argb, m.tex = in->tex, m.tex_w = in->tex_w, m.tex_h = in->tex_h;
+    for (unsigned p = 0; p < BIRDS_POSES && in->curve && in->ncurve; ++p)
+    {
+        m.ncurve[p] = in->ncurve[p] < BIRDS_CURVE_KEYS ? in->ncurve[p] : BIRDS_CURVE_KEYS;
+        memcpy(m.curve[p], in->curve + (size_t)p * BIRDS_CURVE_KEYS * 2, sizeof m.curve[p]);
+    }
+    m.scale = in->scale, m.beat = in->beat;
+    birds_set_model(&m);
+}
+int vanacore_gfx_birds_send(int kind) { return birds_send(kind); }
+void vanacore_gfx_birds_count(unsigned* birds, unsigned* flocks) { birds_count(birds, flocks); }
 void vanacore_gfx_set_sky(const VanaSky* in)
 {
-    const SkySettings s = { in->enabled, in->log };
+    const SkySettings s = { in->enabled, in->log, in->clouds, in->amount, in->speed, in->size, in->brightness, in->height,
+        in->streaks, in->gameclouds, in->below, in->hide_upper, in->below_sun, in->below_streaks };
     sky_configure(&s);
 }
+void vanacore_gfx_sky_weather(int weather) { sky_weather(weather); }
 int vanacore_gfx_floors_wanted(void) { return gfx_scene_floors_wanted(); }
 void vanacore_gfx_set_grass_light(float k) { grass_set_light(k); }
 void vanacore_gfx_set_grass_centre(float x, float y, float z, int known) { grass_set_centre(x, y, z, known); }
@@ -776,13 +839,29 @@ void vanacore_gfx_set_rain(const VanaRain* in)
     d3d8_set_rain(&s);
 }
 void vanacore_gfx_set_weather(unsigned weather, int known) { d3d8_set_weather(weather, known); }
+void vanacore_gfx_set_title_snow(int on) { d3d8_set_title_snow(on); }
 void vanacore_gfx_set_zone_weathers(uint32_t mask) { d3d8_set_zone_weathers(mask); }
+void vanacore_gfx_set_weather_fx(const VanaWeather* in)
+{
+    WeatherSettings s = { in->on, { 0 }, in->preview, in->wind_dir, in->wind, in->drift, in->fixed,
+                          in->settle, in->settle_cover, in->settle_chars, in->settle_build, in->settle_melt, in->prints, in->prints_fill, in->paths, in->paths_fill, in->relief, in->relief_scale, in->bright, in->settle_in, in->settle_zones };
+    for (int i = 0; i < WX_KINDS; ++i)
+        s.amount[i] = in->amount[i];
+    d3d8_set_weather_fx(&s);
+}
+void vanacore_gfx_set_weather_look(const VanaWeatherLook* in)
+{
+    _Static_assert(sizeof(VanaWeatherLook) == sizeof(WeatherLook), "VanaWeatherLook and WeatherLook are field for field");
+    WeatherLook l;
+    memcpy(&l, in, sizeof l);
+    d3d8_set_weather_look(&l);
+}
 void vanacore_gfx_set_water(const VanaWater* in)
 {
     WaterSettings s = { in->enabled, in->waves, in->speed, in->size, in->reflection, in->glint, in->brightness, in->colour,
         in->shallowness, in->turbulence, in->direction, in->glint_size, in->has_tint, in->tint, in->detect, in->view, in->pass,
         in->clarity, in->refraction, in->shore, in->foam, in->ripples, in->ripple_size, in->log, in->probe, in->horizon, in->falls, in->caustics, in->relief, in->shadows, in->sea,
-        in->mirror, in->mirror_scale, in->mirror_reach, in->mirror_waves };
+        in->mirror, in->mirror_scale, in->mirror_reach, in->mirror_waves, in->tris };
     d3d8_set_water(&s);
 }
 void vanacore_gfx_set_water_zones_off(const uint16_t* zones, unsigned n) { d3d8_set_water_zones_off(zones, n); }
@@ -801,6 +880,8 @@ void vanacore_gfx_set_window_corners(int shape, float size) { d3d8_set_window_co
 int vanacore_gfx_window_corners(float* size) { return d3d8_window_corners(size); }
 void vanacore_gfx_clip_to_corners(const float* rect) { d3d8_clip_to_corners(rect); }
 void vanacore_gfx_window_drawing(int on) { d3d8_window_drawing(on); }
+void vanacore_gfx_window_scale(float s, float ox, float oy) { d3d8_window_scale(s, ox, oy); }
+void vanacore_gfx_window_scale_plain(int on) { d3d8_window_scale_plain(on); }
 void vanacore_gfx_set_input_look(float alpha, float border_alpha, int tint_on, uint32_t tint_rgb, int border_on, uint32_t border_rgb)
 {
     d3d8_set_input_look(alpha, border_alpha, tint_on, tint_rgb, border_on, border_rgb);
@@ -813,7 +894,7 @@ void vanacore_gfx_button_drawing(int on) { d3d8_button_drawing(on); }
 void vanacore_gfx_clock_drawing(int on) { d3d8_clock_drawing(on); }
 void vanacore_gfx_game_letters(int on) { d3d8_game_letters(on); }
 uint32_t vanacore_gfx_wanted_glyphs(int which, uint16_t* codes, uint32_t most) { return d3d8_wanted_glyphs(which, codes, most); }
-void vanacore_gfx_label_word(int what, int shadow, uint32_t code, float wide) { d3d8_label_word(what, shadow, code, wide); }
+void vanacore_gfx_label_word(int what, int shadow, uint32_t code, const float* box) { d3d8_label_word(what, shadow, code, box); }
 void vanacore_gfx_set_macrobar(uint32_t color, int prefix) { d3d8_set_macrobar(color, prefix); }
 void vanacore_gfx_label_fixed(int on) { d3d8_label_fixed(on); }
 void vanacore_gfx_hide_letters(int which, int on) { d3d8_hide_letters(which, on); }
@@ -827,9 +908,12 @@ void vanacore_gfx_letter_draw(int on, int code, int x, int y, float sx, float sy
 void vanacore_gfx_input_line(int on) { d3d8_input_line(on); }
 void vanacore_gfx_set_input_line(const VanaLinePicture* line) { d3d8_set_input_line(line); }
 void vanacore_gfx_drop_draws(int on) { d3d8_drop_draws(on); }
+void vanacore_gfx_addon_scene(int on) { d3d8_addon_scene(on); }
 void vanacore_gfx_chat_font_debug(int on) { d3d8_chat_font_debug(on); }
 void vanacore_gfx_chat_font_report(char* text, unsigned size) { d3d8_chat_font_report(text, size); }
 int vanacore_gfx_text_area(int area) { return d3d8_text_area(area); }
+int vanacore_gfx_text_area_now(void) { return d3d8_text_area_now(); }
+void vanacore_gfx_clip_now(uint32_t xywh[4]) { d3d8_clip_now(xywh); }
 void vanacore_gfx_set_tip_parts(const VanaTipPart* parts) { d3d8_set_tip_parts(parts); }
 float vanacore_gfx_tips_extra(void) { return d3d8_tips_extra(); }
 float vanacore_gfx_tips_width(float left, float top, float right, float bottom) { return d3d8_tips_width(left, top, right, bottom); }
@@ -875,8 +959,12 @@ int vanacore_gfx_plugin_wheel_over(int x, int y) { return d3d8_plugin_wheel_over
 void vanacore_gfx_set_mover(int slot, float ax, float ay, float scale) { d3d8_set_mover(slot, ax, ay, scale); }
 
 int vanacore_gfx_mover_box(int slot, float* box) { return d3d8_mover_box(slot, box); }
+void vanacore_gfx_set_mover_parts(int slot, int count, const float* parts) { d3d8_set_mover_parts(slot, count, parts); }
+int vanacore_gfx_mover_part_box(int slot, int part, float* box) { return d3d8_mover_part_box(slot, part, box); }
 
 int vanacore_gfx_ui_layer(uint32_t* w, uint32_t* h, void* pixels, uint32_t pitch) { return d3d8_ui_layer(w, h, pixels, pitch); }
+void vanacore_gfx_scene_shot_want(int on) { gfx_scene_shot_want(on); }
+int vanacore_gfx_scene_shot(uint32_t* w, uint32_t* h, uint32_t* d3dfmt, void* pixels, uint32_t pitch) { return gfx_scene_shot(w, h, d3dfmt, pixels, pitch); }
 
 void vanacore_gfx_raise_take(int x, int y, int w, int h) { d3d8_raise_take(x, y, w, h); }
 void vanacore_gfx_raise_put(void) { d3d8_raise_put(); }

@@ -38,10 +38,12 @@
 #include "d3d8_sun.h"
 #include "floors.h"
 #include "gfx.h"
+#include "gfx_shared.h"
 #include "grass.h"
 #include "zonemesh.h"
 #include "gthread.h"
 #include "snow.h"
+#include "birds.h"
 #include "sky.h"
 #include "gwin.h"
 #include "plat.h"
@@ -122,9 +124,16 @@ static uint32_t g_water_shape_tiles; /* of them, tiles found by their shape: the
 static uint32_t g_water_kept_n; /* of them, kept for the water pass (d3d8_water.h water_keep), drawn at the scene's end (water_pass) */
 static void water_pass(GfxTex* color, GfxTex* depth, const GfxScene* s);
 static void rain_pass(GfxTex* color, GfxTex* depth, const GfxScene* s);
+static int weather_pass(const GfxScene* s); /* d3d8_weather.h: snow, dust, leaves, embers... moved on */
+static void weather_draw(GfxTex* color, GfxTex* depth, const GfxScene* s, int late); /* ... and drawn */
+static void snowfall_pass(const GfxScene* s); /* d3d8_snowfall.h: the snow that settles */
+static void snowprints_lost(void); /* d3d8_snowprints.h: the prints in it, their map's texture */
+static void grab_present(void), grab_lost(void); /* d3d8_grab.h: the game's screen-grab particles */
+static void look_fog(GfxDraw* d);   /* d3d8_weather_look.h: a borrowed weather's fog */
+static void look_light(GfxDraw* d); /* ... and light */
 static void rain_set_zone(int zone);
 static void water_set_zone(int zone); /* d3d8_water_level.h: a ferry's zone (g_water_ship) */
-static int rain_game_skip(const GfxDraw* d, uint32_t tex0);
+static int rain_game_skip(const GfxDraw* d, uint32_t tex0), rain_game_tex(const GfxDraw* d, uint32_t tex0);
 static void water_device_lost(void); /* the collision's water's buffer (d3d8_water.h) */
 static void rain_mask_lost(void);     /* the wet ground's mask (d3d8_rain.h) */
 
@@ -203,16 +212,31 @@ typedef struct Obj
     uint32_t repl_pad_min; /* ... when they are at least this many texels tall */
     const struct PackEntry* repl_entry; /* ... and its glyph table, if it has one */
     GfxTex* nrm;         /* textures: a texture pack's normal map for it (<hash>_<w>x<h>.n.dds), BC5 */
+    GfxTex* hgt;         /* ... and its height map (<hash>_<w>x<h>.h.dds, the height in a DXT5's alpha), for the parallax */
     uint8_t fwd;         /* textures: ZBIAS steps added to what's drawn with it (kForward) */
     uint32_t pw, ph;     /* render targets drawn at another size than the game's (the window's, the scene's
                           * multiple of it): gpu's size, where the game sees width x height; 0 when the same */
     uint8_t grow;        /* GROW_*: what pw x ph follows */
     uint64_t hash;       /* textures: the hash of the first level (texture_hash), 0 until the grass asked */
+    const struct UvwEntry* uvw; /* textures: a texture pack's world mapping for it (<hash>_<w>x<h>.uv, d3d8_kerb.h uvw_*) */
     uint8_t water;       /* vertex buffers: made while the game loaded a water model (d3d8_water_loading) */
 } Obj;
 #ifdef VANACORE
 static uint64_t texture_hash(Obj* t);
 #endif
+/* VanaCore's kerbs where the paving changes (d3d8_kerb.h) */
+static void kerb_add_dir(const char* dir);
+static void kerb_set_zone(int zone);
+static void kerb_present(void);
+static void kerb_lost(void);
+static void kerb_after(const GfxDraw* d);
+static void uvw_add(const char* path, uint64_t hash, uint32_t w, uint32_t h);
+static void uvw_upload(Obj* t, uint64_t hash);
+static int uvw_sized(uint32_t w, uint32_t h);
+static void uvw_begin(void);
+static void uvw_end(GfxDraw* d);
+static int relief_build_draw(GfxDraw* d);
+static uint64_t g_repl_hash; /* texture_replacement: the hash of the level it was just asked about (0 none) */
 
 /* A render target (a texture's or a standalone surface: the back buffer, its depth buffer) drawn at the size the
  * frame is shown at (GROW_SCREEN), or the frame's 3D scene at a multiple of it ([graphics] background, DLSS:
@@ -364,6 +388,22 @@ static uint32_t obj_mem(Obj* o)
     return o->mem;
 }
 
+/* Its memory, or 0 with a line in the log when it can't be had (the 32-bit process out of room): what needs it then
+ * fails rather than hand back no memory as a success, or write through it (YunaUI's minimap, made through D3DX on a
+ * zone change late in a long session; a screenshot's copy of a 2560x1600 frame, 16 MB in one piece). */
+static uint32_t obj_mem_or_log(Obj* o, const char* what)
+{
+    uint32_t mem = obj_mem(o);
+    if (!mem)
+    {
+        static int said;
+        if (said++ < 8)
+            rt_log("[recomp] d3d8: %s: no memory for %u bytes (%ux%u, format %u): E_OUTOFMEMORY\n", what,
+                   o->size ? o->size : 16, o->width, o->height, o->format);
+    }
+    return mem;
+}
+
 static uint32_t new_surface(uint32_t fmt, uint32_t w, uint32_t h, uint32_t usage, uint32_t pool, uint32_t container)
 {
     uint32_t p = obj_new(O_SURFACE);
@@ -454,6 +494,7 @@ typedef struct NormEntry
     char* path;
     GfxTex* tex;
     uint8_t tried;
+    uint8_t height; /* a height map (.h.dds: DXT5, the height in its alpha, 1 the top), not a normal map */
 } NormEntry;
 static NormEntry* g_nrm;
 static uint32_t g_nnrm;
@@ -477,6 +518,7 @@ void d3d8_texture_pack(const char* dir)
         return;
     }
     uint32_t added = 0;
+    kerb_add_dir(dir); /* its kerbs_<zone>.bin, if it has them (d3d8_kerb.h) */
     for (const char* name; (name = plat_dir_next(d));)
     {
         unsigned long long hash;
@@ -487,13 +529,20 @@ void d3d8_texture_pack(const char* dir)
             (pad_min = 0, sscanf(name, "%16llx_%ux%u_pad%u.%7s", &hash, &w, &h, &pad, ext) != 5) &&
             (pad = 0, sscanf(name, "%16llx_%ux%u.%7s", &hash, &w, &h, ext) != 4))
             continue;
-        if (!strcmp(ext, "n.dds") && strlen(name) >= 16 && !pad && !pad_min)
+        if (!strcmp(ext, "uv") && !pad && !pad_min)
+        {
+            char up[1100];
+            snprintf(up, sizeof up, "%s%c%s", dir, plat_path_sep, name);
+            uvw_add(up, hash, w, h);
+            continue;
+        }
+        if ((!strcmp(ext, "n.dds") || !strcmp(ext, "h.dds")) && strlen(name) >= 16 && !pad && !pad_min)
         {
             size_t pn = strlen(dir) + strlen(name) + 2;
             char* np = (char*)malloc(pn);
             snprintf(np, pn, "%s%c%s", dir, plat_path_sep, name);
             g_nrm = (NormEntry*)realloc(g_nrm, (g_nnrm + 1) * sizeof *g_nrm);
-            g_nrm[g_nnrm++] = (NormEntry){ hash, w, h, np, NULL, 0 };
+            g_nrm[g_nnrm++] = (NormEntry){ hash, w, h, np, NULL, 0, (uint8_t)(ext[0] == 'h') };
             continue;
         }
         if (strcmp(ext, "dds") || strlen(name) < 16)
@@ -558,9 +607,9 @@ static GfxTex* load_dds(const char* path)
 
 /* The replacement for a texture whose first level was just uploaded, or NULL; *pad its entry's, *fwd its kForward steps. */
 static GfxTex* texture_replacement(const Obj* t, const Obj* level0, uint32_t* pad, uint32_t* pad_min, const PackEntry** entry,
-    GfxTex** nrm, uint8_t* fwd)
+    GfxTex** nrm, GfxTex** hgt, uint8_t* fwd)
 {
-    *pad = *pad_min = 0, *entry = NULL, *nrm = NULL, *fwd = 0;
+    *pad = *pad_min = 0, *entry = NULL, *nrm = *hgt = NULL, *fwd = 0;
     if (g_texlog < 0)
         g_texlog = getenv("FFXI_TEXLOG") && getenv("FFXI_TEXLOG")[0] == '1';
     if (t->kind != O_TEXTURE)
@@ -573,6 +622,8 @@ static GfxTex* texture_replacement(const Obj* t, const Obj* level0, uint32_t* pa
     for (size_t i = 0; i < sizeof kForward / sizeof kForward[0] && !sized; ++i)
         sized = kForward[i].w == t->width && kForward[i].h == t->height;
     if (!sized)
+        sized = uvw_sized(t->width, t->height); /* a world mapping alone (.uv): hashed for uvw_upload */
+    if (!sized)
         return NULL;
     uint32_t pitch = fmt_pitch(level0->format, level0->width), blk = fmt_block(level0->format);
     size_t n = (size_t)pitch * (blk ? (level0->height + 3) / 4 : level0->height);
@@ -580,6 +631,7 @@ static GfxTex* texture_replacement(const Obj* t, const Obj* level0, uint32_t* pa
     uint64_t hash = 0xcbf29ce484222325ull;
     for (size_t i = 0; i < n; ++i)
         hash = (hash ^ p[i]) * 0x100000001b3ull;
+    g_repl_hash = hash;
     for (size_t i = 0; i < sizeof kForward / sizeof kForward[0]; ++i)
         if (kForward[i].hash == hash && kForward[i].w == t->width && kForward[i].h == t->height)
         {
@@ -590,17 +642,20 @@ static GfxTex* texture_replacement(const Obj* t, const Obj* level0, uint32_t* pa
     for (uint32_t i = 0; i < g_nnrm && normal_map_mode(); ++i)
     {
         NormEntry* e = &g_nrm[i];
-        if (e->hash != hash || e->w != t->width || e->h != t->height)
-            continue;
+        GfxTex** slot = e->height ? hgt : nrm; /* (a normal map and a height map: both) */
+        if (*slot || e->hash != hash || e->w != t->width || e->h != t->height)
+            continue; /* the first pack's that loads, as the replacements below: a later pack's never over it */
         if (!e->tried)
         {
             e->tried = 1;
             e->tex = load_dds(e->path);
             if (e->tex)
-                rt_log("[recomp] textures: %ux%u %016llx has the normal map %s\n", t->width, t->height, (unsigned long long)hash, e->path);
+                rt_log("[recomp] textures: %ux%u %016llx has the %s map %s\n", t->width, t->height, (unsigned long long)hash,
+                    e->height ? "height" : "normal", e->path);
         }
-        *nrm = e->tex;
-        break;
+        *slot = e->tex;
+        if (*nrm && *hgt)
+            break;
     }
     for (uint32_t i = 0; i < g_npack; ++i)
     {
@@ -653,7 +708,11 @@ static GfxTex* texture_for_draw(uint32_t p, int* kind)
             {
                 gfx_tex_upload(t->gpu, s->face, s->level, GUEST_PTR(s->mem), fmt_pitch(s->format, s->width));
                 if (i == 0)
-                    t->repl = texture_replacement(t, s, &t->repl_pad, &t->repl_pad_min, &t->repl_entry, &t->nrm, &t->fwd);
+                {
+                    g_repl_hash = 0;
+                    t->repl = texture_replacement(t, s, &t->repl_pad, &t->repl_pad_min, &t->repl_entry, &t->nrm, &t->hgt, &t->fwd);
+                    uvw_upload(t, g_repl_hash);
+                }
             }
             if (s)
                 s->dirty = 0;
@@ -815,6 +874,7 @@ static int g_fill_mode;
 /* [graphics] untextured (d3d8_set_untextured): the world's opaque draws take a plain white texel for their base texture
  * (world_look); g_plain is that texel's texture, made at the first such draw and let go with the device */
 static int g_untextured;
+static int g_relief; /* [graphics] relief (Stone Relief, experimental): the parallax, kerbs and world-laid paving (d3d8_kerb.h) */
 static GfxTex* g_plain;
 /* ... into this layer of the window's size (ui_layer_bound) */
 static GfxTex* g_ui_layer;
@@ -1385,7 +1445,9 @@ static void IDirect3DDevice8_Present(Guest* g)
     g_bg_count = 0;
     wc_present();
     g_glow_laid = 0; /* tinted copies with no shrinking or solid copy after them: the next frame's are another glow's */
+    grab_present();
     cap_present();
+    kerb_present();
     scene_present();
     ui_present();
     chatfont_present();
@@ -1759,8 +1821,10 @@ static void IDirect3DDevice8_CopyRects(Guest* g)
     uint8_t *sm = NULL, *dm = NULL;
     if (!(s_gpu && d_gpu))
     {
-        sm = GUEST_PTR(obj_mem(s));
-        dm = GUEST_PTR(obj_mem(d));
+        sm = GUEST_PTR(obj_mem_or_log(s, "CopyRects"));
+        dm = GUEST_PTR(obj_mem_or_log(d, "CopyRects"));
+        if (!sm || !dm)
+            RET(E_OUTOFMEMORY, 6);
         if (s_gpu && !(s->usage & USAGE_DEPTHSTENCIL))
         {
             if (sgrown)
@@ -2161,12 +2225,14 @@ static void IDirect3DDevice8_ValidateDevice(Guest* g)
 /* --- IDirect3DDevice8: drawing ----------------------------------------------------------------------------- */
 static void draw(uint32_t prim, uint32_t count, uint32_t start, uint32_t indices, uint32_t index_size, uint32_t up_data,
     uint32_t up_stride);
+#include "d3d8_tall.h" /* tall_keep: [graphics] trees.extend, a giant tree's copies drawn as the band of its trunk */
 
 /* DrawPrimitive(PrimitiveType, StartVertex, PrimitiveCount) */
 static void IDirect3DDevice8_DrawPrimitive(Guest* g)
 {
     g_cap_esp = g->esp;
     draw(ARG(1), ARG(3), ARG(2), 0, 0, 0, 0);
+    tall_undo(); /* (a giant tree's copy: drawn from its band's, tall_band) */
     RET(D3D_OK, 4);
 }
 
@@ -2180,6 +2246,7 @@ static void IDirect3DDevice8_DrawIndexedPrimitive(Guest* g)
     {
         uint32_t isize = ib->format == FMT_INDEX32 ? 4 : 2;
         draw(ARG(1), ARG(5), 0, ib->mem + ARG(4) * isize, isize, 0, 0);
+        tall_undo(); /* (a giant tree's copy draws from its band's: tall_band) */
     }
     else
         gfx_prof_skip(GFX_SKIP_NO_INDICES);
@@ -2317,7 +2384,8 @@ static void IDirect3DDevice8_DrawPrimitiveUP(Guest* g)
     }
     else if (t0 && ARG(1) == 5 && ARG(2) == 2 && ARG(4) == 28 && g_dev.cur.vs == 0x144)
         data = inset_quad(data, t0);
-    draw(ARG(1), ARG(2), 0, 0, 0, data, ARG(4));
+    if (!g_tall.on)
+        draw(ARG(1), ARG(2), 0, 0, 0, data, ARG(4));
     bind(&g_dev.cur.stream[0], 0);
     g_dev.cur.stride[0] = 0;
     RET(D3D_OK, 5);
@@ -2328,7 +2396,8 @@ static void IDirect3DDevice8_DrawPrimitiveUP(Guest* g)
 static void IDirect3DDevice8_DrawIndexedPrimitiveUP(Guest* g)
 {
     g_cap_esp = g->esp;
-    draw(ARG(1), ARG(4), 0, ARG(5), ARG(6) == FMT_INDEX32 ? 4 : 2, ARG(7), ARG(8));
+    if (!g_tall.on)
+        draw(ARG(1), ARG(4), 0, ARG(5), ARG(6) == FMT_INDEX32 ? 4 : 2, ARG(7), ARG(8));
     bind(&g_dev.cur.stream[0], 0);
     g_dev.cur.stride[0] = 0;
     bind(&g_dev.cur.ib, 0);
@@ -2849,10 +2918,14 @@ static int pack_streams(GfxDraw* d, uint32_t first, uint32_t count)
 
 /* The keys and uniforms for the current state; 0 when the state cannot be drawn. */
 /* The moon, for [graphics.effects] moon_size and moon_brightness. FFXI places its sun and moon from the camera, each a model
- * made once and drawn blended, unfogged and without writing depth, in a view with no translation (XiArea::SetSunMoonTime: the
- * sun 900 units from the eye, the moon 1000). Taken here by that distance: one draw of the sky's layers nearer than a world
- * but not an effect (camera_effect's 500). Its model is centred on its world matrix's translation, so scaling the matrix's
- * axes grows it where it stands; the brightness goes into the texture factor the sky's blending reads. */
+ * made once and drawn blended, unfogged and without writing depth, in a view with no translation (XiArea::SetSunMoonTime): the
+ * moon 900 units from the eye, its disc and the phase's lit part over it, the sun 1000 (La Theine at 19:45, 2026-11-30: the body
+ * ahead, where the game laid the moon's glow, was at 899 and the one under the ground at 1001; they were taken the other way
+ * round till then, and these settings were the sun's). Taken here by that distance: not an effect (camera_effect's 500). Its
+ * models are centred on their world matrix's translation, so scaling the matrix's axes grows them where they stand; the
+ * brightness goes into the texture factor the sky's blending reads. */
+static void sundisc_glow(GfxDraw* d, const State* s); /* d3d8_sundisc.h: [graphics.effects] sun_glow */
+
 static void moon_adjust(GfxDraw* d, const State* s)
 {
     if (g_gfx_moon_size == 1.0f && g_gfx_moon_bright == 1.0f)
@@ -2864,7 +2937,7 @@ static void moon_adjust(GfxDraw* d, const State* s)
         return;
     const float* W = s->xf[24];
     const float r2 = W[12] * W[12] + W[13] * W[13] + W[14] * W[14];
-    if (r2 < 950.0f * 950.0f || r2 > 1050.0f * 1050.0f)
+    if (r2 < 850.0f * 850.0f || r2 > 950.0f * 950.0f)
         return;
     if (g_gfx_moon_size != 1.0f)
     {
@@ -3159,10 +3232,18 @@ static int build_draw(GfxDraw* d)
             d->fs.nmap = (uint8_t)normal_map_mode();
             d->samp[7] = d->samp[0];
             d->samp[7].mag = d->samp[7].min = d->samp[7].mip = 2, d->samp[7].max_level = 0, d->samp[7].lod_cap = 0;
+            if (n0->hgt && g_relief && (shaders || nst <= 6)) /* its height map rides in stage 6 (the parallax, gfx_hlsl.c emit_pom): the back
+                                                   * end's [graphics.effects] pom turns it on, pom_depth its depth */
+            {
+                d->tex[6] = n0->hgt;
+                d->fs.st[6].tex = 1;
+                d->fs.pom = 1;
+                d->samp[6] = d->samp[7];
+            }
             if (shaders) /* the shader's own constants stay; these the draw's functions don't read otherwise */
             {
                 memcpy(d->u.tfactor, g_sun_view, sizeof g_sun_view);
-                d->u.params2[2] = 1.0f / proj[0], d->u.params2[3] = 1.0f / proj[5];
+                d->u.params2[2] = 1.0f / proj[0], d->u.params2[3] = 1.0f / proj[5], d->u.tfactor[3] = proj[11] < 0.0f ? -1.0f : 1.0f;
             }
         }
         else if (n0 && n0->kind == O_TEXTURE && n0->nrm)
@@ -3209,6 +3290,7 @@ static int build_draw(GfxDraw* d)
         d->zbias += fwd->fwd;
     /* (the zone's decals are also drawn nearer the camera: decal_pull, once the draw's vertices are known) */
     moon_adjust(d, s);
+    sundisc_glow(d, s);
     return 1;
 }
 
@@ -3349,6 +3431,51 @@ int d3d8_mover_box(int slot, float* box)
     return 1;
 }
 
+/* A plugin's drawing in parts (d3d8_set_mover_parts: XIUI+'s elements, each where its layout puts it): a draw goes with the
+ * part whose place holds half or more of it; else with the part whose last frame's box it's in or within 24 px of (a list
+ * grown past its saved size takes a row a frame), unless its middle is in an editor's place (kind 1: XIUI+'s own config
+ * window); else with the place that holds the most of it. Held half or more by two places (a hidden element's place over a
+ * shown one's): the one whose place it covers half of (an element's own background, its first draw), else the one holding
+ * the most of it (XIUI+'s Experience bar, wholly in its own place, not its Player's over it), and held as much: the part
+ * the draw before went with (a plugin draws an element whole, then the next), else the place it fits best (the most of
+ * the two boxes shared). Never with a part it's more than a quarter again as
+ * big as (the editor's grid over the whole screen). Its box is noted for that part and it's moved by the part's move; a
+ * draw in none is the plugin's own, as before. */
+#define MOVER_PARTS 64
+#define PART_REACH 24.0f
+static struct
+{
+    int count;
+    float place[MOVER_PARTS][4]; /* x0, y0, x1, y1, unmoved */
+    float move[MOVER_PARTS][3];  /* ax, ay, scale */
+    int kind[MOVER_PARTS];       /* 0 a part, 1 an editor's place */
+    int current;                 /* the part the draw before went with this frame, or -1 */
+    float now[MOVER_PARTS][4], last[MOVER_PARTS][4];
+    unsigned char drawn_now[MOVER_PARTS], drawn_last[MOVER_PARTS];
+} g_parts[MOVERS];
+
+void d3d8_set_mover_parts(int slot, int count, const float* parts)
+{
+    if (slot < 0 || slot >= MOVERS)
+        return;
+    count = count < 0 ? 0 : count > MOVER_PARTS ? MOVER_PARTS : count;
+    for (int i = 0; i < count; ++i, parts += 8)
+    {
+        memcpy(g_parts[slot].place[i], parts, sizeof g_parts[slot].place[i]);
+        memcpy(g_parts[slot].move[i], parts + 4, sizeof g_parts[slot].move[i]);
+        g_parts[slot].kind[i] = (int)parts[7];
+    }
+    g_parts[slot].count = count;
+}
+
+int d3d8_mover_part_box(int slot, int part, float* box)
+{
+    if (slot < 0 || slot >= MOVERS || part < 0 || part >= g_parts[slot].count || !g_parts[slot].drawn_last[part])
+        return 0;
+    memcpy(box, g_parts[slot].last[part], sizeof g_parts[slot].last[part]);
+    return 1;
+}
+
 static void movers_present(void)
 {
     for (int i = 0; i < MOVERS; ++i)
@@ -3356,7 +3483,95 @@ static void movers_present(void)
         memcpy(g_movers[i].last, g_movers[i].now, sizeof g_movers[i].now);
         g_movers[i].drawn_last = g_movers[i].drawn_now;
         g_movers[i].drawn_now = 0;
+        memcpy(g_parts[i].last, g_parts[i].now, sizeof g_parts[i].now);
+        memcpy(g_parts[i].drawn_last, g_parts[i].drawn_now, sizeof g_parts[i].drawn_now);
+        memset(g_parts[i].drawn_now, 0, sizeof g_parts[i].drawn_now);
+        g_parts[i].current = -1;
     }
+}
+
+/* How far (x, y) is outside box b: 0 inside */
+static float box_gap(const float* b, float x, float y)
+{
+    const float dx = x < b[0] ? b[0] - x : x > b[2] ? x - b[2] : 0.0f;
+    const float dy = y < b[1] ? b[1] - y : y > b[3] ? y - b[3] : 0.0f;
+    return dx > dy ? dx : dy;
+}
+
+/* The area of box a inside box b */
+static float box_overlap(const float* a, const float* b)
+{
+    const float w = (a[2] < b[2] ? a[2] : b[2]) - (a[0] > b[0] ? a[0] : b[0]);
+    const float h = (a[3] < b[3] ? a[3] : b[3]) - (a[1] > b[1] ? a[1] : b[1]);
+    return w > 0.0f && h > 0.0f ? w * h : 0.0f;
+}
+
+/* Of the parts holding half or more of a draw (with `top` under a half, those holding the most): the one whose place it
+ * covers the most of, half or more; else of those holding the most of it (within a thousandth of `top`), the part the
+ * draw before went with, else the best fit (the shared area over the two boxes' whole, its intersection over union), the
+ * smaller place on a tie (a line or a point, which fits none) */
+static int part_of_tied(int slot, const float drawn[4], const float* share, float top)
+{
+    const float floor = top >= 0.5f ? 0.5f : top - 0.001f;
+    const float da = (drawn[2] - drawn[0]) * (drawn[3] - drawn[1]);
+    int covered = -1, pick = -1, current = 0;
+    float cover = 0.5f, fit = 0.0f, area = 0.0f;
+    for (int i = 0; i < g_parts[slot].count; ++i)
+    {
+        if (share[i] <= 0.0f || share[i] < floor)
+            continue;
+        const float* p = g_parts[slot].place[i];
+        const float pa = (p[2] - p[0]) * (p[3] - p[1]);
+        const float o = box_overlap(drawn, p);
+        const float c = pa > 0.0f ? o / pa : 0.0f, f = da + pa - o > 0.0f ? o / (da + pa - o) : 0.0f;
+        if (c >= cover)
+            covered = i, cover = c;
+        if (share[i] < top - 0.001f)
+            continue;
+        current |= i == g_parts[slot].current;
+        if (pick < 0 || f > fit + 0.0001f || (f >= fit - 0.0001f && pa < area))
+            pick = i, fit = f, area = pa;
+    }
+    return covered >= 0 ? covered : current ? g_parts[slot].current : pick;
+}
+
+/* The part of slot's drawing a draw (its box) is in, or -1 */
+static int mover_part(int slot, const float drawn[4])
+{
+    const float x = (drawn[0] + drawn[2]) * 0.5f, y = (drawn[1] + drawn[3]) * 0.5f;
+    const float w = drawn[2] - drawn[0], h = drawn[3] - drawn[1];
+    float share[MOVER_PARTS];
+    int near = -1, editor = 0;
+    float top = 0.0f, near_gap = PART_REACH;
+    for (int i = 0; i < g_parts[slot].count; ++i)
+    {
+        const float* p = g_parts[slot].place[i];
+        share[i] = 0.0f;
+        if (g_parts[slot].kind[i] != 0)
+        {
+            editor |= box_gap(p, x, y) == 0.0f;
+            continue;
+        }
+        const float* l = g_parts[slot].last[i];
+        const int seen = g_parts[slot].drawn_last[i];
+        const float pw = p[2] - p[0], ph = p[3] - p[1];
+        const float lw = seen ? l[2] - l[0] : 0.0f, lh = seen ? l[3] - l[1] : 0.0f;
+        if (w > (pw > lw ? pw : lw) * 1.25f + 48.0f || h > (ph > lh ? ph : lh) * 1.25f + 48.0f)
+            continue;
+        /* (a line or a point: in or out by its middle) */
+        share[i] = w * h > 0.0f ? box_overlap(drawn, p) / (w * h) : box_gap(p, x, y) == 0.0f ? 1.0f : 0.0f;
+        top = share[i] > top ? share[i] : top;
+        const float gap = seen ? box_gap(l, x, y) : box_gap(p, x, y);
+        if (gap <= near_gap && (near < 0 || gap < near_gap))
+            near = i, near_gap = gap;
+    }
+    int part = -1;
+    if (top >= 0.5f || ((near < 0 || editor) && top > 0.0f))
+        part = part_of_tied(slot, drawn, share, top);
+    else if (near >= 0 && !editor)
+        part = near;
+    g_parts[slot].current = part;
+    return part;
 }
 
 static float g_focus[4]; /* where the player stands (d3d8_set_focus), into each scene */
@@ -3561,7 +3776,7 @@ void d3d8_device_lost(void)
         water_kept_drop(o->gpu, o->gbuf);
         gfx_tex_destroy(o->gpu), o->gpu = NULL;
         gfx_buf_destroy(o->gbuf), o->gbuf = NULL;
-        o->repl = o->nrm = NULL, o->repl_entry = NULL, o->repl_pad = o->repl_pad_min = 0; /* the packs', below */
+        o->repl = o->nrm = o->hgt = NULL, o->repl_entry = NULL, o->repl_pad = o->repl_pad_min = 0; /* the packs', below */
         o->gpu_locked = 0; /* a GPU-owned surface locked across the loss: nothing left to write back to */
     }
     /* the packs' textures: read from disk again at the next upload of a texture they replace (texture_replacement) */
@@ -3582,9 +3797,13 @@ void d3d8_device_lost(void)
     grass_device_lost();
     water_device_lost();
     rain_mask_lost();
+    grab_lost();
     floors_device_lost();
     snow_device_lost();
+    snowprints_lost();
+    birds_device_lost();
     zonemesh_device_lost();
+    kerb_lost();
     rt_log("[recomp] d3d8: the device lost: %u objects' textures and buffers let go, made again on the new device\n", objects);
 }
 
@@ -3694,28 +3913,37 @@ static void ui_present(void)
  * XYZRHW mapping (u.vp, the viewport in the game's pixels) stays, so the draw keeps its clip */
 static void ui_target_size(float* w, float* h);
 
+/* The target's pixels per game pixel as the draw came (draw_packet clears it for each draw; the first ui_map_axis notes it),
+ * so a second mapping (a window's scale over the aspect's squeeze: d3d8_winscale.h) keeps the target's edge where it is */
+static float g_ui_k0[2];
+
 static void ui_map_axis(GfxDraw* d, int i, float a, float b)
 {
     float x0 = d->u.vp[i], w = d->u.vp[i + 2];
-    if (!(w > 0))
+    if (!(w > 0) || !(b > 0))
         return;
-    float k = (float)d->vp[i + 2] / w; /* the target's pixels per game pixel */
-    float l = (a + b * x0) * k, r = (a + b * (x0 + w)) * k;
+    float k = (float)d->vp[i + 2] / w; /* the target's pixels per game pixel, as mapped so far */
+    if (!(g_ui_k0[i] > 0))
+        g_ui_k0[i] = k;
+    const float c = (float)d->vp[i] - k * x0; /* where game pixel 0 lands (0 until a mapping moved it) */
+    float l = c + (a + b * x0) * k, r = c + (a + b * (x0 + w)) * k;
     /* kept within the target: the back ends clip a viewport to it, which shrank the mapping (a bar's edge line, widened past
      * the screen's edge, stopped short of its corner) (from XI on Anything, rubymatrix/xi-on-anything ecf6cf7) */
     float tw, th;
     ui_target_size(&tw, &th);
-    const float edge = (i ? th : tw) * k;
+    const float edge = (i ? th : tw) * g_ui_k0[i];
     l = l < 0 ? 0 : l;
     r = r > edge ? edge : r;
     d->vp[i] = (uint32_t)(l + 0.5f);
     d->vp[i + 2] = r > l ? (uint32_t)(r - l + 0.5f) : 0;
     /* what rounding the clip took off, given back to the mapping so the draw lands where asked */
-    d->u.vp[i] = x0 + ((float)d->vp[i] / k - (a + b * x0)) / b;
+    d->u.vp[i] = ((float)d->vp[i] - c - k * a) / (k * b);
     d->u.vp[i + 2] = (float)d->vp[i + 2] / k / b;
 }
 
 static void ui_map(GfxDraw* d, float a, float b) { ui_map_axis(d, 0, a, b); }
+
+#include "d3d8_winscale.h" /* ws_apply, ws_box: each game window drawn at a scale of its own ([client] <id>.scale) */
 
 /* The game's size of the target the draw goes to: the back buffer's, or the menu target's */
 static void ui_target_size(float* w, float* h)
@@ -3796,21 +4024,29 @@ static void plugin_draw(GfxDraw* d, uint32_t first, uint32_t nverts, uint32_t up
  * owner's move asks. 1 when it was moved. */
 static int mover_draw(GfxDraw* d, const float drawn[4])
 {
-    float* box = g_movers[g_mover].now;
-    if (!g_movers[g_mover].drawn_now)
+    const int part = mover_part(g_mover, drawn);
+    float* box = part >= 0 ? g_parts[g_mover].now[part] : g_movers[g_mover].now;
+    unsigned char* noted = part >= 0 ? &g_parts[g_mover].drawn_now[part] : NULL;
+    const float ax = part >= 0 ? g_parts[g_mover].move[part][0] : g_mover_ax;
+    const float ay = part >= 0 ? g_parts[g_mover].move[part][1] : g_mover_ay;
+    const float scale = part >= 0 ? g_parts[g_mover].move[part][2] : g_mover_scale;
+    if (part >= 0 ? !*noted : !g_movers[g_mover].drawn_now)
     {
-        memcpy(box, drawn, sizeof g_movers[g_mover].now);
-        g_movers[g_mover].drawn_now = 1;
+        memcpy(box, drawn, 4 * sizeof(float));
+        if (noted != NULL)
+            *noted = 1;
+        else
+            g_movers[g_mover].drawn_now = 1;
     }
     else
     {
         box[0] = drawn[0] < box[0] ? drawn[0] : box[0], box[1] = drawn[1] < box[1] ? drawn[1] : box[1];
         box[2] = drawn[2] > box[2] ? drawn[2] : box[2], box[3] = drawn[3] > box[3] ? drawn[3] : box[3];
     }
-    if (g_mover_scale == 1.0f && g_mover_ax == 0.0f && g_mover_ay == 0.0f)
+    if (scale == 1.0f && ax == 0.0f && ay == 0.0f)
         return 0;
-    ui_map_axis(d, 0, g_mover_ax, g_mover_scale);
-    ui_map_axis(d, 1, g_mover_ay, g_mover_scale);
+    ui_map_axis(d, 0, ax, scale);
+    ui_map_axis(d, 1, ay, scale);
     return 1;
 }
 
@@ -3832,6 +4068,7 @@ static void ui_squeeze(GfxDraw* d, uint32_t first, uint32_t n, uint32_t up_data,
     float box[4];
     if (!rhw_bounds(d, first, n, up_data, up_stride, box))
         return;
+    ws_box(box); /* a scaled window's draw: where it's drawn (ws_apply maps it after this) */
     float lo = box[0], ylo = box[1], hi = box[2], yhi = box[3];
     /* everything is squeezed toward the target's middle, whatever viewport the draw has (the chat
      * log's text and the menus' titles are clipped to their windows); "the whole width" with some
@@ -3908,8 +4145,15 @@ static void ui_squeeze(GfxDraw* d, uint32_t first, uint32_t n, uint32_t up_data,
 /* FFXI_DRAWLOG=<path>: while <path>.go exists, the next frame's draws are written to <path> (then
  * .go is removed): the game's return addresses on the guest stack, the texture, and the vertices'
  * box. For finding which of the game's code draws what. */
+#ifdef VANACORE
+static int fw_cap_once(void); /* d3d8_fightwatch.h */
+#endif
 static void cap_present(void)
 {
+#ifdef VANACORE
+    if (fw_cap_once()) /* (the fight watch's frame, and its draw log of one frame) */
+        return;
+#endif
     static int init;
     if (!init)
     {
@@ -4060,6 +4304,7 @@ void d3d8_set_characters(const float* xyzr, unsigned count)
     if (g_nchars)
         memcpy(g_chars, xyzr, sizeof(float) * 4 * g_nchars);
     snow_set_characters(xyzr, g_nchars); /* (the snow's footprints follow them) */
+    gfx_lamp_chars_set(xyzr, g_nchars); /* (and the lamp lights' shadows are cast from them: gfx_shared.h) */
 }
 #endif
 
@@ -4088,6 +4333,7 @@ static struct
     /* where this frame's camera and sun came from: the draw's number, and for the camera 2 when that
      * draw was fogged (the world), 1 when not; 0 before one is found */
     uint32_t cam_draw, sun_draw, cam_rank;
+    uint32_t view_rank; /* ... and how good its view and projection are (scene_view), which can be another draw's than its light */
     GfxScene s;
     /* the profile (FFXI_PROFILE): scenes by how they ended and where the camera came from, 3D draws
      * after the effects ran, and screen-space or undepth-tested draws onto the scene before them
@@ -4105,6 +4351,8 @@ static struct
     char end_desc[256], comp_desc[256];
     uint32_t composites;
 } g_scene;
+#include "d3d8_fightwatch.h" /* fw_draw, fw_scene, fw_cap_once: the fight watch's record of each frame's lighting */
+#include "d3d8_env.h" /* env_vote, env_pick: the scene's ambient and fog, voted for by its draws */
 
 static uint32_t g_scene_shown[2]; /* d3d8_scene_shown */
 
@@ -4214,6 +4462,8 @@ static void scene_finish(const char* why)
         !g_scene.world_done)
     {
         g_wf.slots = d3d8_sun_pick(&g_scene.s, g_scene.frame);
+        env_pick(&g_scene.s, g_scene.frame); /* the ambient and fog its draws voted for (d3d8_env.h) */
+        fw_scene(&g_scene.s);
         memcpy(g_scene.s.focus, g_focus, sizeof g_focus);
         memcpy(g_scene.s.zonelines, g_zonelines, sizeof(float) * 8 * g_nzonelines);
         g_scene.s.nzonelines = g_nzonelines;
@@ -4230,14 +4480,39 @@ static void scene_finish(const char* why)
         g_scene.s.nground_marks = g_nground_marks;
         drawn_size(&g_scene.s.present_w, &g_scene.s.present_h);
         g_scene_shown[0] = g_scene.s.present_w, g_scene_shown[1] = g_scene.s.present_h;
+        /* (each timed apart from the game's draws for /vana stats while it's open: gfx_work) */
         /* the zone's floors as a layer for the reflections (floors.c), into targets of its own, the scene's set back after */
+        gfx_work(GFX_WORK_FLOORS);
         floors_scene(g_scene.rt, g_grass_depth, &g_scene.s);
+        gfx_work(GFX_WORK_ZONEMESH);
         zonemesh_scene(&g_scene.s); /* the zone's own meshes to the sun's maps (zonemesh.c) */
+        gfx_work(GFX_WORK_TRAILS);
         snow_scene(g_scene.rt, g_grass_depth, &g_scene.s); /* footprints on the snow (snow.c) */
+        gfx_work(GFX_WORK_GRASS);
         grass_scene(g_scene.rt, g_grass_depth, &g_scene.s);
+        gfx_work(GFX_WORK_WATER);
         water_pass(g_scene.rt, g_grass_depth, &g_scene.s); /* VanaCore's water over the world, the grass under it (d3d8_water.h) */
+        gfx_work(GFX_WORK_BIRDS);
+        birds_scene(g_scene.rt, g_grass_depth, &g_scene.s); /* MassBirds over the water, under the rain (birds.c) */
+        gfx_work(GFX_WORK_RAIN);
         rain_pass(g_scene.rt, g_grass_depth, &g_scene.s);  /* VanaCore's rain over it all (d3d8_rain.h) */
+        /* ... and its other weathers (d3d8_weather.h): drawn after the scene's effects while frame generation makes frames, for
+         * the back end to draw them over DLSS's or FSR's output, out of what frame generation moves (GfxDraw.fg_late): with the
+         * scene, a flake was moved with the ground behind it, and the snow smeared and doubled in the frames it made */
+        gfx_work(GFX_WORK_WEATHER);
+        const int wx = weather_pass(&g_scene.s), wx_late = wx && gfx_dlss_framegen_state(NULL, 0) == 2;
+        if (wx && !wx_late)
+            weather_draw(g_scene.rt, g_grass_depth, &g_scene.s, 0);
+        gfx_work(GFX_WORK_SETTLE);
+        snowfall_pass(&g_scene.s); /* ... the snow settled on the world and the characters, for the effects to lay (d3d8_snowfall.h) */
+        gfx_work(-1);
         gfx_scene_done(g_scene.rt, &g_scene.s);
+        if (wx_late)
+        {
+            gfx_work(GFX_WORK_WEATHER); /* (its GPU time is in the interface held for DLSS: it's drawn there) */
+            weather_draw(g_scene.rt, g_grass_depth, &g_scene.s, 1);
+            gfx_work(-1);
+        }
         g_scene.world_done = 1;
         g_scene.tr_why = why[0] == 's' && why[1] == 'w' ? 'w' : why[0], g_scene.tr_draws = g_scene.draws;
     }
@@ -4343,52 +4618,23 @@ static int camera_near(void)
 #endif
 
 #ifdef VANACORE
+#include "d3d8_lamps.h" /* effect_world; the zone's light sources for the lamp lights (lamp_note) */
 /* An effect drawn on a character - a spell, an ability, a weapon skill - and not the zone's (a lamp, a crystal, a fire):
  * where the effect is (the middle of its vertices through its world and view matrices, then back out of the scene's view:
  * an effect drawn round the camera, as FFXI draws its effects, has an identity view and its world matrix places it in view
  * space) within 3 yalms of where one stands, and 4 above or below. Protect's shell wrapped
  * the caster in light and the glow effects lighting lit them up till they washed out; [graphics.effects] elight_actor
  * lights from these at a strength of its own. Not when a fixture stands nearer it, within 3 yalms and 6 above or below: a
- * home point's crystal glow is the zone's, with the player standing beside it. */
-static int character_effect(const GfxDraw* d, uint32_t nverts)
+ * home point's crystal glow is the zone's, with the player standing beside it.
+ * `where`, when the draw is one of them: where the effect is in the world, for the spell lights (gfx_shared.h
+ * gfx_spell_light_add). */
+static int character_effect(const GfxDraw* d, uint32_t nverts, float where[3])
 {
     if (!g_nchars)
         return 0;
-    const float* W = g_dev.cur.xf[24];
-    const float* V = g_dev.cur.xf[2];
-    /* the middle of the vertices (up to 32 of them, spread over the draw), in the effect's own space */
-    float m[3] = { 0.0f, 0.0f, 0.0f };
-    const GfxElem* e = &d->vs.el[GFX_R_POSITION];
-    const uint32_t st = e->stream;
-    const uint32_t stride = e->used && st < GFX_NSTREAMS ? (uint32_t)d->u.stride[st] : 0;
-    if (nverts && stride >= 12 && d->cpu[st] && d->cpu_size[st] >= (nverts - 1) * stride + 12u)
-    {
-        const uint8_t* p0 = (const uint8_t*)d->cpu[st] + d->u.offset[GFX_R_POSITION];
-        const uint32_t step = nverts > 32 ? nverts / 32 : 1;
-        uint32_t n = 0;
-        for (uint32_t i = 0; i < nverts; i += step, ++n)
-        {
-            float v[3];
-            memcpy(v, p0 + (size_t)i * stride, 12);
-            m[0] += v[0], m[1] += v[1], m[2] += v[2];
-        }
-        m[0] /= (float)n, m[1] /= (float)n, m[2] /= (float)n;
-    }
-    else if (W[12] == 0.0f && W[13] == 0.0f && W[14] == 0.0f)
+    float p[3];
+    if (!effect_world(d, nverts, p, NULL))
         return 0;
-    /* through the world and the view as the draw has them: into view space (an effect drawn round the camera has an
-     * identity view, so its world matrix puts it straight into view space: -z ahead of the camera, -y below it); then back
-     * out through the scene's own view (its inverse: less its translation, times its rotation's transpose) */
-    float q[3], pv[3], p[3];
-    const float* S = g_scene.s.view;
-    if (S[15] == 0.0f)
-        return 0;
-    for (int j = 0; j < 3; ++j)
-        q[j] = m[0] * W[j] + m[1] * W[4 + j] + m[2] * W[8 + j] + W[12 + j];
-    for (int j = 0; j < 3; ++j)
-        pv[j] = q[0] * V[j] + q[1] * V[4 + j] + q[2] * V[8 + j] + V[12 + j];
-    for (int j = 0; j < 3; ++j)
-        p[j] = (pv[0] - S[12]) * S[j * 4] + (pv[1] - S[13]) * S[j * 4 + 1] + (pv[2] - S[14]) * S[j * 4 + 2];
     float character = 1e30f, fixture = 1e30f; /* the nearest of each it's on (squared, across the ground) */
     for (unsigned i = 0; i < g_nchars; ++i)
     {
@@ -4406,9 +4652,75 @@ static int character_effect(const GfxDraw* d, uint32_t nverts)
                 character = d2;
         }
     }
-    return character < fixture;
+    if (character < fixture)
+    {
+        if (where)
+            memcpy(where, p, 3 * sizeof(float));
+        return 1;
+    }
+    return 0;
 }
 #endif
+
+/* How wide one of the game's blended draws is, for the reflections' effects (GfxDraw.fx_wide; gfx_d3d12_rtfx.h). They are traced
+ * through a layer drawn from the camera, each effect a depth and a colour on the screen: true of a thing a ray meets whole - a
+ * lamp's flame, a spell, a home point's crystal. A sheet as wide as the view is a screen in front of every ray instead, with
+ * every other effect's light painted on it: the sky's layers round the camera (its cloud domes, a dish 220 yalms across that
+ * adds light) lay 8 to 25 yalms off over the whole layer, so each lamp's flame came out a second time 200 pixels from its
+ * reflection and the sky's colour in bands over the floor (2026-11-28); a zone's light shafts are as wide. So by its size
+ * alone, whatever it is: its vertices (64 of them at most) through its world matrix, the box round them from corner to
+ * corner. 0 a thing a ray meets whole; 1 over FX_WIDE_COVER yalms, too wide to lay its cover (a body blended over the
+ * world); 2 over FX_WIDE_LIGHT, too wide for its light too. (Till then the cloud domes alone were left out, told by their
+ * shape - the camera under a dish, all of it above: not the layers that add light, nor a dome whose rim dips under a
+ * camera on a walkway.) */
+#define FX_WIDE_COVER 12.0f
+#define FX_WIDE_LIGHT 32.0f
+#define SKY_SHEET_WIDE 100.0f
+/* a blended draw's width squared: the box round its vertices (64 of them at most) through its world matrix, corner to corner */
+static float blend_across2(const GfxDraw* d, uint32_t nverts)
+{
+    const float* W = g_dev.cur.xf[24];
+    if (!d->pipe.blend || d->vs.rhw || d->vs.prog || d->depth.zwrite)
+        return 0.0f;
+    const GfxElem* e = &d->vs.el[GFX_R_POSITION];
+    const uint32_t st = e->stream;
+    const uint32_t stride = e->used && st < GFX_NSTREAMS ? (uint32_t)d->u.stride[st] : 0;
+    if (nverts < 3 || stride < 12 || !d->cpu[st] || d->cpu_size[st] < (nverts - 1) * stride + 12u)
+        return 0.0f;
+    const uint8_t* p0 = (const uint8_t*)d->cpu[st] + d->u.offset[GFX_R_POSITION];
+    const uint32_t step = nverts > 64 ? nverts / 64 : 1;
+    float lo[3] = { 1e30f, 1e30f, 1e30f }, hi[3] = { -1e30f, -1e30f, -1e30f };
+    for (uint32_t i = 0; i < nverts; i += step)
+    {
+        float v[3];
+        memcpy(v, p0 + (size_t)i * stride, 12);
+        for (int j = 0; j < 3; ++j)
+        {
+            const float w = v[0] * W[j] + v[1] * W[4 + j] + v[2] * W[8 + j];
+            /* (not fminf/fmaxf: MSVC calls them, each with its NaN tests, for every vertex of every effect drawn; a NaN is
+             * passed over here as there) */
+            lo[j] = w < lo[j] ? w : lo[j], hi[j] = w > hi[j] ? w : hi[j];
+        }
+    }
+    return (hi[0] - lo[0]) * (hi[0] - lo[0]) + (hi[1] - lo[1]) * (hi[1] - lo[1]) + (hi[2] - lo[2]) * (hi[2] - lo[2]);
+}
+
+static int fx_wide(const GfxDraw* d, uint32_t nverts)
+{
+    const float across2 = blend_across2(d, nverts);
+    return across2 > FX_WIDE_LIGHT * FX_WIDE_LIGHT ? 2 : across2 > FX_WIDE_COVER * FX_WIDE_COVER ? 1 : 0;
+}
+
+/* One of the sky's sheets round the camera, by its width (SKY_SHEET_WIDE yalms and more from corner to corner): its cloud
+ * domes and the dish that adds light are some 220 across, and no effect is. The game builds the cloud domes each frame and
+ * draws them 30 yalms off, first after its world, so scene_note took the first of them for an effect's particle (camera_effect)
+ * and ended the world's scene at it - before the zone's own see-through pieces the game draws next, which then went over the
+ * composite: a light patch on Whitegate's gate floor with no shadow and no reflection on it, a bright strip across the wet
+ * floor whenever there were clouds (2026-11-29). The sky's layers don't end the scene (scene_note); nor do these */
+static int sky_sheet(const GfxDraw* d, uint32_t nverts)
+{
+    return blend_across2(d, nverts) > SKY_SHEET_WIDE * SKY_SHEET_WIDE;
+}
 
 /* 3D drawn into the scene after its world that is fixed to the screen, not placed in the world (GfxDraw.screen_fx): the
  * Records of Eminence's "New Challenge" banner is drawn a quarter of a yalm in front of the camera, with a projection of its
@@ -4461,6 +4773,15 @@ static void scene_char(const GfxDraw* d, uint32_t was)
         g_scene.chars++;
 }
 #endif
+
+/* d3d8_addon_scene: plugins and addons are drawing at a scene's begin or end (vanacore_gfx_addon_scene). Their 3D into the world's
+ * target is none of the world's scene: LibraPlates draws its plates as the scene begins, before the game's dome, and counted as the
+ * world's first draws they kept VanaCore's sky from taking it (sky_scene_draw: the dome is the first), the game's sky and clouds
+ * drawn instead whenever a plate was shown (2026-11-30); the second of them, blended and writing no depth, would have ended the
+ * scene as an effect before there was a world */
+static int g_addon_scene;
+
+void d3d8_addon_scene(int on) { g_addon_scene += on ? 1 : (g_addon_scene > 0 ? -1 : 0); } /* (nested: an addon's own scene in a handler) */
 
 static void scene_note(GfxDraw* d, uint32_t nverts)
 {
@@ -4524,7 +4845,7 @@ static void scene_note(GfxDraw* d, uint32_t nverts)
          * ran before the sun was drawn and the god rays had none to start from (from XI on Anything,
          * rubymatrix/xi-on-anything da004ab). The game's own effects are drawn round the camera too: one of them ends the
          * scene, fogged or not (camera_effect). [graphics] effects.aftersky=0 ends them at the sky again. */
-        else if (!d->vs.rhw && c == g_scene.rt && d->depth.zenable && !d->depth.zwrite && d->pipe.blend)
+        else if (!g_addon_scene && !d->vs.rhw && c == g_scene.rt && d->depth.zenable && !d->depth.zwrite && d->pipe.blend)
         {
             const int round_camera = g_dev.cur.xf[2][12] == 0.0f && g_dev.cur.xf[2][13] == 0.0f && g_dev.cur.xf[2][14] == 0.0f;
             /* ... or an effect's own model near the camera, added (Hu'Xzoi's door glow), once most of the world is drawn
@@ -4536,7 +4857,7 @@ static void scene_note(GfxDraw* d, uint32_t nverts)
             uint32_t before;
             own_model = round_camera && d->pipe.dst == 2 && d->pipe.op == 1 && camera_near() && scene_far_along(&before);
 #endif
-            if (effects_after_sky() && round_camera ? camera_effect(d) || own_model : !d->fs.fog && !d->vs.fog_vertex)
+            if (effects_after_sky() && round_camera ? (camera_effect(d) || own_model) && !sky_sheet(d, nverts) : !d->fs.fog && !d->vs.fog_vertex)
                 scene_finish("effects");
         }
     }
@@ -4555,14 +4876,23 @@ static void scene_note(GfxDraw* d, uint32_t nverts)
     {
         if (g_lantern_n || g_dim_n)
             d->el_lantern = (uint8_t)lantern_texture(obj(g_dev.cur.tex[0]));
-        if (!d->el_lantern && c == g_scene.rt && g_scene.done && character_effect(d, nverts))
+        float at[3] = { 0.0f, 0.0f, 0.0f };
+        if (!d->el_lantern && c == g_scene.rt && g_scene.done && character_effect(d, nverts, at))
+        {
             d->el_lantern = 3;
+            /* ... and a light of its own where it is cast (gfx_spell_light_add): the back end reads the places once a
+             * frame (el_run) and lights the world from them, in the colour the effect is drawn in */
+            gfx_spell_light_add(at);
+        }
         /* ... and an effect's own model drawn before the world's scene ended (it ends at the first particle, camera_effect):
          * which of them came after that particle changed from frame to frame, and Hu'Xzoi's door glow lit the room one frame
          * in thirty */
         if (c == g_scene.rt && g_scene.draws && !g_scene.done && (!g_scene.world || c == g_scene.world) &&
             d->depth.zenable && !d->depth.zwrite && camera_near())
             d->el_early = 1;
+        /* ... and the game's sun or moon under VanaCore's clouds: dimmed by them (sky.c sky_object) */
+        if (c == g_scene.rt && g_scene.draws && !g_scene.done)
+            d->sky_obj = (uint8_t)sky_object(d, g_dev.cur.xf[2], g_dev.cur.xf[24]);
         /* ... and one DLSS 5 isn't to take as a light (dlss5_skip_tex) */
         d->dlss5_skip = (uint8_t)dlss5_skip_texture(obj(g_dev.cur.tex[0]));
     }
@@ -4576,6 +4906,13 @@ static void scene_note(GfxDraw* d, uint32_t nverts)
     if (d->vs.rhw || !d->depth.zenable || !obj(g_dev.ds) || face || level ||
         (!bg_sized && (uint64_t)rt->width * rt->height * 2 < (uint64_t)g_dev.pp[0] * g_dev.pp[1]))
         return;
+#ifdef VANACORE
+    if (g_addon_scene)
+    {
+        sky_addon_draw();
+        return;
+    }
+#endif
     for (int i = 0; i < 4; ++i)
         if (g_scene.tally[i].t == c || !g_scene.tally[i].t || i == 3)
         {
@@ -4595,7 +4932,7 @@ static void scene_note(GfxDraw* d, uint32_t nverts)
     if (c != g_scene.rt) /* a new scene: the one before is done; the new one's camera and sun are its own */
     {
         scene_finish("switch");
-        g_scene.rt = c, g_scene.draws = 0, g_scene.chars = 0, g_scene.done = 0, g_scene.cam_rank = 0, g_scene.sun_draw = 0;
+        g_scene.rt = c, g_scene.draws = 0, g_scene.chars = 0, g_scene.done = 0, g_scene.cam_rank = g_scene.view_rank = 0, g_scene.sun_draw = 0;
         g_scene.s.cam_draw = g_scene.s.sun_draw = 0, g_scene.s.sun_dir[3] = 0.0f;
     }
     const State* s = &g_dev.cur;
@@ -4627,20 +4964,17 @@ static void scene_note(GfxDraw* d, uint32_t nverts)
         late_count(d, c, s, sc);
         return;
     }
-    /* the camera and fog from the frame's first depth-writing fixed-function draw, a fogged one
-     * (the world) over any other: the sun, its flare and the sky come later with their own views
-     * and no fog, and taking theirs made the effects' fog come and go with the camera's angle */
+    scene_view(d, s, sc); /* (d3d8_casters.h) */
+    /* the fog and ambient from the frame's depth-writing fixed-function draws, a fogged one's (the world) over any other's:
+     * the sun, its flare and the sky come later with no fog, and taking theirs made the effects' fog come and go with the
+     * camera's angle. Each such draw votes, and the scene ends with the pair most drawn with (env_pick, d3d8_env.h): the
+     * first one's alone changed with the game's draw order as the camera turned */
     uint32_t rank = d->fs.fog ? 2u : 1u;
-    if (!d->vs.prog && s->xf[3][11] != 0.0f && d->depth.zwrite && rank > g_scene.cam_rank)
+    if (!d->vs.prog && s->xf[3][11] != 0.0f && d->depth.zwrite)
     {
-        g_scene.cam_rank = rank, g_scene.cam_draw = sc->cam_draw = g_scene.draws;
-        memcpy(sc->proj, s->xf[3], 64);
-        memcpy(sc->view, s->xf[2], 64);
-        memcpy(sc->vp, d->vp, sizeof sc->vp);
-        memcpy(sc->ambient, d->u.ambient, 16);
-        memcpy(sc->fogcolor, d->u.fogcolor, 16);
-        sc->fog[0] = d->u.params[2], sc->fog[1] = d->u.params[3], sc->fog[2] = d->fs.fog ? 1.0f : 0.0f;
-        g_scene.cam = 1;
+        if (rank > g_scene.cam_rank)
+            g_scene.cam_rank = rank;
+        env_vote(sc, d->u.ambient, d->u.fogcolor, d->u.params[2], d->u.params[3], d->fs.fog);
     }
     /* the sun: the directional light the world's lit draws use most (sun_vote, d3d8_sun_pick) */
     if (d->vs.nlights && d->depth.zwrite && !d->vs.rhw && !water_layer_made) /* (a water layer's lights are borrowed) */
@@ -4825,7 +5159,7 @@ static void scene_present(void)
         g_scene.st_frames = g_scene.st_late = g_scene.st_late_cast = g_scene.st_over = g_scene.st_over_rhw = 0;
     }
     g_scene.done = 0, g_scene.chars = 0;
-    g_scene.cam_draw = g_scene.sun_draw = g_scene.cam_rank = 0;
+    g_scene.cam_draw = g_scene.sun_draw = g_scene.cam_rank = g_scene.view_rank = 0;
     /* the next frame's sun is its own: one in view space kept from this frame would be turned by the next
      * frame's camera (gfx_scene_done takes it into the world through it), and the shadows and god rays with
      * it, whenever no lit draw came before the effects. The camera is kept (cam_draw 0 says so). */
@@ -5526,8 +5860,10 @@ void d3d8_set_grass(const GrassSettings* settings)
 void d3d8_set_grass_zone(int zone)
 {
     grass_set_zone(zone);
+    kerb_set_zone(zone); /* the zone's kerbs (d3d8_kerb.h) */
     rain_set_zone(zone); /* the thunder weathers' dry zones (d3d8_rain.h) */
     water_set_zone(zone); /* ... and a ferry's sea (d3d8_water_level.h) */
+    sky_zone(zone);       /* ... and the clouds under the camera in the Sky zones (sky.c) */
 }
 
 /* The characters - players, NPCs, monsters and what they wear: FFXI skins them on the CPU each frame, into dynamic
@@ -5543,9 +5879,10 @@ static int world_character(const GfxDraw* d, uint32_t up_data)
     return d->vs.lighting && !d->water && !d->fs.water && is_character(d, up_data);
 }
 
+static int kerb_drawing(void); /* (VanaCore's kerbs: the zone's ground, under the identity too - d3d8_kerb.h) */
 static int is_character(const GfxDraw* d, uint32_t up_data)
 {
-    if (d->vs.rhw || d->vs.prog)
+    if (d->vs.rhw || d->vs.prog || kerb_drawing())
         return 0;
     const float* W = g_dev.cur.xf[24];
     if (W[12] != 0.0f || W[13] != 0.0f || W[14] != 0.0f)
@@ -5696,6 +6033,9 @@ static void grass_hook(const GfxDraw* d, uint32_t prim, uint32_t count, uint32_t
 
 #include "d3d8_water.h" /* VanaCore's water: what it is (water_tile_shape, water_model), its draws (water_draw, water_shade) and its pass (water_pass) */
 #include "d3d8_rain.h" /* VanaCore's rain: the streaks, splashes and shelter (rain_pass) */
+#include "d3d8_weather.h" /* VanaCore's other weathers: snow, dust, leaves, embers, motes, ash (weather_pass) */
+#include "d3d8_snowfall.h" /* ... and the snow settling on the world and the characters (snowfall_pass) */
+#include "d3d8_weather_look.h" /* a weather's sky, fog and light borrowed from another zone's files (look_fog, look_light) */
 
 /* The game's own character shadow (Config > Shadows): the character drawn into a render target of the game's, then that
  * texture projected onto the ground round it - a blended 3D draw sampling, through projected coordinates, a texture the game
@@ -5711,10 +6051,11 @@ void d3d8_set_hide_game_shadows(int on) { g_hide_game_shadows = on; }
 void d3d8_set_fill_mode(int mode) { g_fill_mode = mode == 1 || mode == 2 ? mode : 0; }
 
 void d3d8_set_untextured(int on) { g_untextured = on != 0; }
+void d3d8_set_relief(int on) { g_relief = on != 0; }
 
 static uint32_t g_seek;   /* the piece the caster pass is drawing (d3d8_set_seek), 0 none */
 static uint16_t g_seek_n; /* ... the draws of it so far */
-void d3d8_set_seek(uint32_t piece)
+void d3d8_set_seek(uint32_t piece, int moves)
 {
     if (piece != g_seek)
     {
@@ -5722,7 +6063,7 @@ void d3d8_set_seek(uint32_t piece)
             seek_piece_done(g_seek, g_seek_n); /* (the flicker watch: d3d8_casters.h) */
         g_seek_n = 0, g_seek_took = 0, g_seek_why = 0;
     }
-    g_seek = piece;
+    g_seek = piece, g_seek_moves = (uint8_t)(piece && moves);
 }
 
 static int game_shadow_hidden(const GfxDraw* d)
@@ -5781,6 +6122,8 @@ static void window_look(GfxDraw* d, int window_scaled, int window_tinted)
 }
 
 #include "d3d8_chatfont.h" /* chatfont_keep, _cover, _laid: [client] chat.font's glyphs, at the screen's own pixels */
+#include "d3d8_kerb.h"     /* kerb_after: VanaCore's kerbs where the paving changes, drawn after the frame's first relief paving */
+#include "d3d8_sundisc.h"  /* sundisc_after: [graphics.effects] sun_disc, a disc drawn after the game's sun glow */
 
 /* d3d8_drop_draws: how deep in windows drawn into nothing (gamewin.cpp) the game is */
 static int g_drop_draws;
@@ -5807,14 +6150,36 @@ static int drop_draw(void)
  * no translation). 1: one of the dome's strips, skipped; 2: the sky to be drawn before it (sky_flush); 0 nothing */
 static int sky_hook(const GfxDraw* d, uint32_t prim, uint32_t nverts, uint32_t was, const GfxTex* rt_was)
 {
-    if (g_scene.done || !(g_scene.draws == was + 1 || (g_scene.draws == 1 && g_scene.rt != rt_was)))
-        return 0;
     const float* V = g_dev.cur.xf[2];
     const float* W = g_dev.cur.xf[24];
+    if (sky_hides(d, nverts, V, W)) /* the game's clouds, over the sky's pictures */
+        return 1;
+    if (g_scene.done || !(g_scene.draws == was + 1 || (g_scene.draws == 1 && g_scene.rt != rt_was)))
+        return 0;
     const int round = V[12] == 0.0f && V[13] == 0.0f && V[14] == 0.0f && W[12] == 0.0f && W[13] == 0.0f && W[14] == 0.0f;
     return sky_scene_draw(d, prim, nverts, g_scene.draws, round);
 }
 #endif
+
+/* centered (a render target copied at another size, build_draw) is for quads on whole pixels, as the glow's copies and
+ * the interface's are. One on half pixels is laid out for D3D8's pixel centres already: the 3D scene's copy onto the
+ * screen (-0.5 to 3839.5 from the 4096 background) drawn with today's stopped a pixel short of the right and bottom
+ * edges, black there but for the interface's pixels. draw_packet's */
+static void uncentre_half_pixels(GfxDraw* d)
+{
+    if (!d->vs.centered)
+        return;
+    const GfxElem* e = &d->vs.el[GFX_R_POSITION];
+    if (e->used && e->stream < GFX_NSTREAMS && d->cpu[e->stream])
+    {
+        float x;
+        memcpy(&x, (const uint8_t*)d->cpu[e->stream] + d->u.offset[GFX_R_POSITION], 4);
+        if (fabsf(x - floorf(x) - 0.5f) < 0.01f)
+            d->vs.centered = 0;
+    }
+}
+
+#include "d3d8_grab.h" /* the game's screen-grab particles drawn from one copy of the scene (grab_draw) */
 
 static void draw_packet(uint32_t prim, uint32_t count, uint32_t start, uint32_t indices, uint32_t index_size,
     uint32_t up_data, uint32_t up_stride, uint32_t n)
@@ -5822,9 +6187,11 @@ static void draw_packet(uint32_t prim, uint32_t count, uint32_t start, uint32_t 
     if (drop_draw())
         return;
     GfxDraw* d = &g_draw;
-    if (!build_draw(d))
+    if (!relief_build_draw(d)) /* build_draw, with a texture pack's paving laid by the world (d3d8_kerb.h) */
         return;
     if (game_shadow_hidden(d))
+        return;
+    if (!tall_keep(d, &prim, &count, start, &indices, &index_size, up_data, &n)) /* a giant tree's copy: its band alone */
         return;
     uint32_t first = start, nverts = n;
     if (indices)
@@ -5845,6 +6212,7 @@ static void draw_packet(uint32_t prim, uint32_t count, uint32_t start, uint32_t 
         return;
     int window_scaled = 0, window_tinted = 0;
     g_wc.kind = 0;
+    g_ui_k0[0] = g_ui_k0[1] = 0.0f;
     up_data = window_alpha(d, prim, count, up_data, up_stride, n, &window_scaled, &window_tinted);
     window_look(d, window_scaled, window_tinted);
     up_data = wc_apply(d, &prim, &count, &nverts, up_data, up_stride); /* [client] window.corners (d3d8_corners.h) */
@@ -5865,29 +6233,25 @@ static void draw_packet(uint32_t prim, uint32_t count, uint32_t start, uint32_t 
     const int water_kept = water_draw(d, prim, count, nverts, up_data, d->water, water_lo, water_hi);
     if (water_kept == 1)
         return;
-    /* centered (a render target copied at another size, build_draw) is for quads on whole pixels, as the glow's copies and
-     * the interface's are. One on half pixels is laid out for D3D8's pixel centres already: the 3D scene's copy onto the
-     * screen (-0.5 to 3839.5 from the 4096 background) drawn with today's stopped a pixel short of the right and bottom
-     * edges, black there but for the interface's pixels */
-    if (d->vs.centered)
-    {
-        const GfxElem* e = &d->vs.el[GFX_R_POSITION];
-        if (e->used && e->stream < GFX_NSTREAMS && d->cpu[e->stream])
-        {
-            float x;
-            memcpy(&x, (const uint8_t*)d->cpu[e->stream] + d->u.offset[GFX_R_POSITION], 4);
-            if (fabsf(x - floorf(x) - 0.5f) < 0.01f)
-                d->vs.centered = 0;
-        }
-    }
+    d->game_water = d->water != 0; /* no settling snow under it (gfx.h) */
+    uncentre_half_pixels(d);
 #ifdef VANACORE
     const uint32_t scene_was = g_scene.draws;
     const GfxTex* scene_rt_was = g_scene.rt;
 #endif
+    look_fog(d); /* a borrowed weather's fog, before the scene takes its fog from the draw (d3d8_weather_look.h) */
     scene_note(d, nverts);
     d->is_char = (uint8_t)world_character(d, up_data);
+    look_light(d);
     night_light(d);
+    baked_light(d);
     character_light(d, up_data);
+    fw_draw(d);
+    d->rain_fx = (uint8_t)rain_game_tex(d, g_dev.cur.tex[0]); /* (the game's own rain: rain_fx) */
+    d->fx_wide = (uint8_t)(gfx_scene_floors_wanted() & 8 ? fx_wide(d, nverts) : 0); /* (read by the mirrored effects alone) */
+#ifdef VANACORE
+    lamp_note(d, nverts); /* one of the zone's light sources: a lamp light (d3d8_lamps.h) */
+#endif
     if (rain_game_skip(d, g_dev.cur.tex[0])) /* the game's own rain left out under VanaCore's (rain.game) */
         return;
     if (water_keep(d, prim, count, water_kept)) /* VanaCore's water to keep: lit as the world is by now; drawn at the scene's end (water_pass) */
@@ -5928,6 +6292,7 @@ static void draw_packet(uint32_t prim, uint32_t count, uint32_t start, uint32_t 
             fprintf(g_cap, "  ui vp %.1f %.1f %.1f %.1f clip %u %u %u %u\n", d->u.vp[0], d->u.vp[1], d->u.vp[2], d->u.vp[3],
                 d->vp[0], d->vp[1], d->vp[2], d->vp[3]);
     }
+    ws_apply(d); /* a game window drawn at its own scale (d3d8_winscale.h): over the aspect's squeeze, under True Font's take */
     d->prim = prim, d->count = count;
     /* a point fill (/fillmode point): Direct3D 11 and 12 have none, so a triangle draw goes as its vertices, a point list
      * (a list's 3 a triangle, a strip's or a fan's each once, from the draw's own indices or vertex range) */
@@ -5940,6 +6305,8 @@ static void draw_packet(uint32_t prim, uint32_t count, uint32_t start, uint32_t 
         return;
 #endif
     wc_cut_draw(d, g_chat_drawing); /* [client] window.corners: a window's contents kept inside them (d3d8_corners.h) */
+    if (grab_draw(d, nverts)) /* a screen-grab particle's copy, held, or its fan, drawn from the scene's copy (d3d8_grab.h) */
+        return;
     apply_targets();
 #ifdef VANACORE
     if (sky == 2)
@@ -5949,9 +6316,14 @@ static void draw_packet(uint32_t prim, uint32_t count, uint32_t start, uint32_t 
     glow_watch(d);
     if (!glow_draw(d))
         return;
-    gfx_draw(d);
+    if (d->fs.water && g_water_mode == 1) /* VanaCore's water drawn in its place, or after the scene (water_keep): the triangles view */
+        water_tris_draw(d);
+    else
+        gfx_draw(d);
     chatfont_laid(d);
     tips_gradient(d, prim, n, up_data, up_stride); /* [client] tips.rarity.gradient: over an item's details' background */
+    kerb_after(d); /* last: it draws again, through g_draw */
+    sundisc_after(d); /* ... as this does, after the game's sun: by then d is whatever was drawn last (d3d8_sundisc.h) */
 }
 
 /* --- resources: IDirect3DResource8, textures, buffers, surfaces ------------------------------------------ */
@@ -6049,10 +6421,17 @@ static void Texture_GetSurfaceLevel(Guest* g)
 #define LOCK_READONLY 0x10u
 
 /* D3DLOCKED_RECT for a surface and an optional RECT. A surface the GPU owns is read back first
- * and written again at unlock; one the game owns is uploaded before its next draw. */
-static void lock_rect(Obj* s, uint32_t locked, uint32_t rect, uint32_t flags)
+ * and written again at unlock; one the game owns is uploaded before its next draw. 0 if the surface has no memory
+ * to lock (pitch and bits written as 0). */
+static int lock_rect(Obj* s, uint32_t locked, uint32_t rect, uint32_t flags)
 {
-    uint32_t pitch = fmt_pitch(s->format, s->width), bits = obj_mem(s);
+    uint32_t pitch = fmt_pitch(s->format, s->width), bits = obj_mem_or_log(s, "LockRect");
+    if (!bits)
+    {
+        wr32(locked, 0);
+        wr32(locked + 4, 0);
+        return 0;
+    }
     if (gpu_owned(s) && surface_scaled(s))
     {
         /* drawn at another size: read at the game's; what the game writes isn't drawn back */
@@ -6106,6 +6485,7 @@ static void lock_rect(Obj* s, uint32_t locked, uint32_t rect, uint32_t flags)
     }
     wr32(locked, pitch);
     wr32(locked + 4, bits);
+    return 1;
 }
 
 static void unlock_rect(Obj* s)
@@ -6124,8 +6504,7 @@ static void Texture_LockRect(Guest* g)
     Obj* s = sub(ARG(0), 0, ARG(1));
     if (!s)
         RET(D3DERR_INVALIDCALL, 5);
-    lock_rect(s, ARG(2), ARG(3), ARG(4));
-    RET(D3D_OK, 5);
+    RET(lock_rect(s, ARG(2), ARG(3), ARG(4)) ? D3D_OK : E_OUTOFMEMORY, 5);
 }
 
 static void Texture_UnlockRect(Guest* g)
@@ -6164,8 +6543,7 @@ static void Cube_LockRect(Guest* g)
     Obj* s = sub(ARG(0), ARG(1), ARG(2));
     if (!s)
         RET(D3DERR_INVALIDCALL, 6);
-    lock_rect(s, ARG(3), ARG(4), ARG(5));
-    RET(D3D_OK, 6);
+    RET(lock_rect(s, ARG(3), ARG(4), ARG(5)) ? D3D_OK : E_OUTOFMEMORY, 6);
 }
 
 static void Cube_UnlockRect(Guest* g)
@@ -6184,9 +6562,15 @@ static void Buffer_Lock(Guest* g)
     Obj* b = obj(ARG(0));
     if (!b || ARG(1) > b->size)
         RET(D3DERR_INVALIDCALL, 5);
+    const uint32_t mem = obj_mem_or_log(b, "Lock");
+    if (!mem)
+    {
+        wr32(ARG(3), 0);
+        RET(E_OUTOFMEMORY, 5);
+    }
     if (!(ARG(4) & LOCK_READONLY))
         b->gbuf_dirty = 1;
-    wr32(ARG(3), obj_mem(b) + ARG(1));
+    wr32(ARG(3), mem + ARG(1));
     RET(D3D_OK, 5);
 }
 
@@ -6236,8 +6620,7 @@ static void Surface_LockRect(Guest* g)
     Obj* s = obj(ARG(0));
     if (!s)
         RET(D3DERR_INVALIDCALL, 4);
-    lock_rect(s, ARG(1), ARG(2), ARG(3));
-    RET(D3D_OK, 4);
+    RET(lock_rect(s, ARG(1), ARG(2), ARG(3)) ? D3D_OK : E_OUTOFMEMORY, 4);
 }
 
 static void Surface_UnlockRect(Guest* g)
@@ -6383,7 +6766,12 @@ static void IDirect3DDevice8_GetFrontBuffer(Guest* g)
     int32_t ox = 0, oy = 0;
     if (g_dev.pp[7] && (d->width != w || d->height != h))
         user32_client_origin(g_dev.hwnd, &ox, &oy);
-    uint8_t* dm = GUEST_PTR(obj_mem(d));
+    uint8_t* dm = GUEST_PTR(obj_mem_or_log(d, "GetFrontBuffer"));
+    if (!dm)
+    {
+        free(frame);
+        RET(E_OUTOFMEMORY, 2);
+    }
     uint32_t dp = fmt_pitch(d->format, d->width);
     for (uint32_t y = 0; y < h; ++y)
     {
@@ -6432,7 +6820,9 @@ static void IDirect3DDevice8_UpdateTexture(Guest* g)
             Obj* ds = sub(dst, f, l);
             if (!ss || !ds || !ss->mem || ss->width != ds->width || ss->height != ds->height)
                 continue;
-            memcpy(GUEST_PTR(obj_mem(ds)), GUEST_PTR(ss->mem), ds->size < ss->size ? ds->size : ss->size);
+            if (!obj_mem_or_log(ds, "UpdateTexture"))
+                RET(E_OUTOFMEMORY, 3);
+            memcpy(GUEST_PTR(ds->mem), GUEST_PTR(ss->mem), ds->size < ss->size ? ds->size : ss->size);
             if (gpu_owned(ds))
             {
                 uint32_t face, level;

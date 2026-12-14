@@ -7,7 +7,8 @@ the /vana window open or not, in the same look (draw.lua).
                      settings file, so every game starts with none (ini.cpp session_only). Reflections (17), Reflection
                      ground (18, the zone's floors by kind) and Rain (31) have their colours under it. Shadow Layers beside
                      it (a part of the sun's shadows off, M.SUN_GATE), and Freeze rain under them ([graphics] rain.freeze,
-                     d3d8_rain.h rain_tick, never saved)
+                     d3d8_rain.h rain_tick, never saved). Normals under them is how a texture pack's normal maps are
+                     drawn (M.NMAP_VIEW), never saved either
   Collision          the zone's whole collision drawn over the world, see-through ([graphics] collision.show, floors.c):
                      walls red, floors by their kind of ground in Reflection ground's colours. Never saved either
   Grass              Mass Grass's view of the tufts a floor covers ([graphics] grass.cover.show, grass.c), with its
@@ -17,9 +18,8 @@ the /vana window open or not, in the same look (draw.lua).
                      a real crash leaves: the chat's line, its report in logs\vanacore.log, the dump. Picked from a
                      list; Trigger asks twice.
                      vana.graphics.dlss_crash_test; DirectX 12 with DLSS or FSR running.
-  Shadow & AO rings  where the shadows' and the occlusion's rings fall (sun_rings, ao_rings: fewer taps past each one out
-                     from the camera) and the taps each takes: Show rings tints the picture by ring (the Debug view's 15 and
-                     16), with each one's switch and spacing beside it, the Graphics page's own settings; then Mass
+  Shadow rings       where the shadows' rings fall (sun_rings: fewer taps past each one out
+                     from the camera) and the taps each takes: Show rings tints the picture by ring (the Debug view's 15), with each one's switch and spacing beside it, the Graphics page's own settings; then Mass
                      Grass's rings (grass.rings.show: circles on the ground, never saved) with where they fall
   Frame recording    /vana debug <seconds> and /vana debug stop (debugrec.cpp): each frame's time and where it went, into
                      logs\frames-*.csv and logs\debug-*.log
@@ -192,7 +192,7 @@ local function views_extra(view)
 end
 
 local function views_height()
-    return S(ROW_H) * 2 + views_extra(M.read(M.DEBUG_VIEW)) + S(4)
+    return S(ROW_H) * 3 + views_extra(M.read(M.DEBUG_VIEW)) + S(4)
 end
 
 -- the rain held still: its drops, splashes, streaks, ripples and lens beads stop where they are; never saved (ini.cpp session_only)
@@ -211,6 +211,13 @@ local function renderer_ready(now)
     return renderer.active
 end
 
+-- a debug pick written (the view, Shadow Layers, Normals, the rings' Show buttons), its switch on with it: [graphics.effects]
+-- <key>.enabled taken out. A debug.enabled=0 left in vanacore.ini kept every view off whatever was picked (2026-12-07)
+local function debug_pick(row, value)
+    vana.config.set(row.section, row.key .. '.enabled', nil)
+    M.write(row, value, true)
+end
+
 local function views_draw(dl, x, y, w, now)
     local row = M.DEBUG_VIEW
     local ry = y + S(ROW_H) / 2
@@ -225,7 +232,7 @@ local function views_draw(dl, x, y, w, now)
     local view, moved = M.dropdown('##debug.view', x + label_w, ry, half - label_w, row.options, current, M.effects_available(), nil,
                                    true, true)
     if moved then
-        M.write(row, view, true)
+        debug_pick(row, view)
     end
     local gx = x + half + S(16)
     local gate_label = 'Shadow Layers'
@@ -237,7 +244,23 @@ local function views_draw(dl, x, y, w, now)
     local gate, gate_moved = M.dropdown('##debug.sungate', gx + gate_w, ry, x + w - gx - gate_w, M.SUN_GATE.options,
                                         M.read(M.SUN_GATE), M.effects_available(), nil, true, true)
     if gate_moved then
-        M.write(M.SUN_GATE, gate, true)
+        debug_pick(M.SUN_GATE, gate)
+    end
+
+    -- texture packs' normal maps as they're drawn (M.NMAP_VIEW), under them: the Effects page's Normals row till
+    -- 2026-11-30, where a "Normals as colour" left on drew Stone Relief's paving in its normals with Normals off
+    y = y + S(ROW_H)
+    ry = y + S(ROW_H) / 2
+    local nm_label = 'Normals'
+    local nm_w = M.measure(nm_label, fonts.text, BODY - 0.5) + S(10)
+    M.text_mid(dl, x, ry, nm_label, P.text, fonts.text, BODY - 0.5)
+    if M.over(x, ry - S(12), half, S(24)) then
+        M.tooltip(M.TIPS.rows['graphics.effects.normalmap_view'])
+    end
+    local nmap, nmap_moved = M.dropdown('##debug.normalmap', x + nm_w, ry, half - nm_w, M.NMAP_VIEW.options,
+                                        M.read(M.NMAP_VIEW), M.effects_available(), nil, true, true)
+    if nmap_moved then
+        debug_pick(M.NMAP_VIEW, nmap)
     end
 
     -- the rain held still, under them
@@ -285,13 +308,10 @@ local function views_draw(dl, x, y, w, now)
 end
 
 -------------------------------------------------------------------------------
--- Shadow and AO rings (sun_rings, ao_rings)
+-- Shadow rings (sun_rings)
 -------------------------------------------------------------------------------
 
 local FX = M.FX
-local AO_TAPS = { 6, 10, 16, 24, 32 } -- the occlusion's taps by ao_quality (gfx_d3d12.c AO_TAPS)
-local AO_KEEP = { 1, 0.75, 0.5, 0.3 } -- ... the share kept past each ring (fx_ao)
-local AO_QUALITY = { 'Low', 'Medium', 'High', 'Max', 'above Max' }
 -- the view's colours, as ring_tint draws them (gfx_d3d12.c)
 local RING_COLOURS = { { P.green, 'every tap' }, { '#E8D45C', 'past ring 1' }, { '#E8945C', 'past ring 2' }, { P.rose, 'past ring 3' } }
 
@@ -301,22 +321,11 @@ local RINGS = {
     { name = 'Shadow rings', what = 'Shadows', view = '15',
       on = { kind = 'toggle', section = FX, key = 'sun_rings', default = true },
       spacing = { kind = 'slider', section = FX, key = 'sun_ring_spacing', default = 15, min = 5, max = 60, step = 1 } },
-    { name = 'AO rings', what = 'AO', view = '16',
-      on = { kind = 'toggle', section = FX, key = 'ao_rings', default = true },
-      spacing = { kind = 'slider', section = FX, key = 'ao_ring_spacing', default = 15, min = 5, max = 60, step = 1 } },
 }
 
--- the taps a pixel takes in each ring, "16 / 12 / 8 / 6 taps" ("... taps (Max)" for the occlusion's, by its quality)
+-- the taps a pixel takes in each ring
 local function taps_text(i)
-    if i == 1 then
-        return '16 / 12 / 8 / 6 taps'
-    end
-    local q = math.max(0, math.min(4, math.floor((tonumber(vana.config.get(FX, 'ao_quality') or '') or 0) + 0.5)))
-    local n, taps = AO_TAPS[q + 1], {}
-    for k, keep in ipairs(AO_KEEP) do
-        taps[k] = math.max(math.floor(n * keep + 0.5), math.min(n, 4))
-    end
-    return table.concat(taps, ' / ') .. ' taps (' .. AO_QUALITY[q + 1] .. ')'
+    return '16 / 12 / 8 / 6 taps'
 end
 
 -- the rain's (the Debug view's 32, gfx_hlsl_rain.h dbg 6): its 100-yalm bands, and its lines
@@ -330,7 +339,7 @@ local GRASS_RING_COLOURS = { { '#40FF40', 'ring 1' }, { '#FFE040', 'ring 2' }, {
                              { '#FF3030', 'range' } }
 
 local function rings_height()
-    return S(NOTE_H) * 2 + S(ROW_H) * 3 + S(NOTE_H) * 2 + S(ROW_H) + S(NOTE_H) + S(4)
+    return S(NOTE_H) + S(ROW_H) * 2 + S(NOTE_H) * 2 + S(ROW_H) + S(NOTE_H) + S(4)
 end
 
 local function rings_draw(dl, x, y, w, now)
@@ -355,7 +364,7 @@ local function rings_draw(dl, x, y, w, now)
             M.tooltip('Tints the picture by ring, as the colours below (Debug views). DirectX 11 or 12, effects on')
         end
         if clicked then
-            M.write(M.DEBUG_VIEW, showing and '0' or r.view, true)
+            debug_pick(M.DEBUG_VIEW, showing and '0' or r.view)
         end
         bx = bx + bw + S(8)
     end
@@ -367,7 +376,7 @@ local function rings_draw(dl, x, y, w, now)
                   .. 'While it rains, or with Preview rain')
     end
     if rclicked then
-        M.write(M.DEBUG_VIEW, rain_showing and '0' or '32', true)
+        debug_pick(M.DEBUG_VIEW, rain_showing and '0' or '32')
     end
     y = y + S(ROW_H)
 
@@ -396,7 +405,7 @@ local function rings_draw(dl, x, y, w, now)
         y = y + S(ROW_H)
     end
 
-    -- the views' colours: the shadows' and occlusion's, then the rain's
+    -- the views' colours: the shadows', then the rain's
     for row, colours in ipairs({ RING_COLOURS, RAIN_RING_COLOURS }) do
         local lx, cy2 = x, y + S(NOTE_H) * (row - 0.5)
         for _, c in ipairs(colours) do
@@ -564,7 +573,7 @@ local TABS = {
     { id = 'collision', tab = 'Collision', title = 'Collision', height = collision_height, draw = collision_draw },
     { id = 'grass', tab = 'Grass', title = 'Mass Grass', height = grass_height, draw = grass_draw },
     { id = 'crash', tab = 'DLSS / FSR', title = 'DLSS / FSR', height = crash_height, draw = crash_draw },
-    { id = 'rings', tab = 'Rings', title = 'Shadow, AO, rain & grass rings', height = rings_height, draw = rings_draw },
+    { id = 'rings', tab = 'Rings', title = 'Shadow, rain & grass rings', height = rings_height, draw = rings_draw },
     { id = 'record', tab = 'Recording', title = 'Frame recording', height = record_height, draw = record_draw },
 }
 local TAB_LABELS = {}
@@ -598,7 +607,12 @@ function M.draw_debug(now)
             tab, index = t, i
         end
     end
-    local pw = S(WIN_W)
+    -- wide enough for the tabs' bar (each name and 12 either side, the bar's 3 round them, the window's margins)
+    local bar_w = S(6 + PAD * 2)
+    for _, label in ipairs(TAB_LABELS) do
+        bar_w = bar_w + M.measure(label, fonts.semi, BODY) + S(24)
+    end
+    local pw = math.max(S(WIN_W), bar_w)
     local ph = S(TITLE_H) + S(TABS_H) + tab.height() + S(PAD)
 
     local dw, _, k = M.display(screen_w, screen_h) -- ImGui's pixels, where it's drawn k times its size
@@ -626,10 +640,9 @@ function M.draw_debug(now)
         M.hline(dl, x, x + pw, y + S(TITLE_H), P.line)
 
         -- the tabs, each one's full name its tooltip; the one picked shows from the next frame, the window sized for it
-        local picked, moved, over = M.segments('##debug.tabs', lx, y + S(TITLE_H) + S(TABS_H) / 2, TAB_LABELS, index, true)
-        if over ~= nil and TABS[over].title ~= TABS[over].tab then
-            M.tooltip(TABS[over].title)
-        end
+        -- (the bar of Game Options > Buttons': M.tabs, its bar standing at lx, centred in the tabs' strip)
+        local picked, moved = M.tabs('##debug.tabs', lx - S(M.TAB_PAD) + S(4), y + S(TITLE_H) + (S(TABS_H) - S(M.TABS_H)) / 2,
+                                     x + pw, TAB_LABELS, index)
         if moved then
             dbg.tab = TABS[picked].id
         end

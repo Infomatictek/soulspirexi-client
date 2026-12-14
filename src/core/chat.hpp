@@ -57,7 +57,14 @@ void write(int mode, std::string_view text, std::string_view source = "Chat");
 // sees it either. What VanaCore tells the player itself (/vana debug, /vana abtest) goes through this, never /say.
 void echo(std::string_view text, std::string_view source = "VanaCore");
 
-// Runs `line` as if it were typed (mode 1), on the next frame.
+// Runs `line` as if it were typed (mode 1), on the next frame. As injected (a script's, an addon's), unless `mode` has
+// kTyped: then as typed into the chat line (the console's command line, a typed //lua), as the player's own.
+inline constexpr int kTyped = 0x40000000;
+// In `mode` too (run or execute): a line an addon or plugin hands the game on its own account (Windower's input,
+// windower.chat.input, Ashita's QueueCommand, a Windower plugin's SendCommand). An alias whose command runs its own
+// trigger doesn't run again for one (aliases::expand): with /alias /dismount /all /dismount, Send's input /dismount
+// here and on the other characters is the game's /dismount.
+inline constexpr int kFromAddon = 0x20000000;
 void run(int mode, std::string line);
 
 // Runs `line` now, as injected (see set_command_handler), or on the next frame when a command is
@@ -71,6 +78,9 @@ void on_frame();
 
 // True once the command line is hooked (commands can be typed).
 bool ready();
+
+// The chat log's row spacing in the UI's units ([client] chat.lineheight; 16, the game's, until it's applied)
+int line_height();
 
 // For menulog.cpp: the selection menu's window VanaCore keeps ([client] menu.rows; null before one opens; kept after the
 // menu closes), the rows it last gave a menu, the setting, and how long ago that window was last drawn as one (ms)
@@ -99,6 +109,10 @@ bool log_window(const void* ctrl);
 // wasn't found.
 bool input_line(bool& open, std::string& text);
 
+// Puts `text` (Shift-JIS, as the game keeps it) in the chat line, the caret at its end: the text the game edits, its
+// parsed copy and what it shows, up to the line's room. False if the chat manager isn't found.
+bool set_input_line(std::string_view text);
+
 // The chat line's state as the game keeps it (the chat manager's +0xF108): 4 while the chat line is open, 5 while
 // another text field is (a bazaar or search comment), 1 to 3 closed; 0 if the chat manager isn't found.
 std::uint32_t input_state();
@@ -116,6 +130,9 @@ bool input_bar_addon();
 // True while fancychat keeps the game's chat windows closed (its own chat is up and not shown beside the legacy one), as
 // asked twice a second. Not [client] chat.hide, which is the player's own.
 bool chat_addon_pinned();
+// True while the XIUI+ plugin is loaded (not crashed): the game's chat windows are kept closed for it, as asked twice a
+// second
+bool chat_plugin_pinned();
 // True while the game's windows are laid over fancychat's chat and the windows of addons and plugins that ask
 // ([client] menus.ontop on, the window draw hooked and the interface's area known), as of the last half second.
 bool raising();

@@ -123,6 +123,7 @@ struct Part {
     bool blended = false;
     std::vector<float> tris;
     std::vector<float> nrm; // 4 floats a corner beside tris': the vertex's normal (the mesh's space), and its curve (curve_of)
+    std::vector<std::uint32_t> col; // the corner's vertex colour, 0xAARRGGBB, beside tris'
 };
 struct MeshDef {
     bool cutout = false; // its name starts with '_': the game alpha-tests it
@@ -166,6 +167,7 @@ void curve_of(MeshDef& m)
     };
     std::unordered_map<Key, At, Hash> least;
     std::size_t total = 0, curved = 0;          // the mesh's corners, and those curved
+    std::size_t flat = 0, gentle = 0;           // ... those flat, and those a few degrees (5 to 15) off a face
     for (int pass = 0; pass < 2; ++pass)
         for (Part& part : m.parts)
             for (std::size_t t = 0; t + 15 <= part.tris.size() && (t / 5 + 3) * 4 <= part.nrm.size(); t += 15) {
@@ -201,6 +203,7 @@ void curve_of(MeshDef& m)
                         float& curve = part.nrm[(t / 5 + static_cast<std::size_t>(c)) * 4 + 3]; // (n[c][3])
                         curve = it == least.end() ? 0.0f : step(1.5f, 5.0f, off) * (1.0f - step(36.0f, 44.0f, off));
                         total++, curved += curve > 0.5f;
+                        flat += it != least.end() && off < 1.5f, gentle += it != least.end() && off >= 5.0f && off < 15.0f;
                         if (it != least.end() && off < 5.0f)
                             curve = -1.0f - curve; // (flat: settled below)
                         // the bulge's height there (Place::normal's `lift`): the mean edge's length by the mean slope its
@@ -224,6 +227,17 @@ void curve_of(MeshDef& m)
     // over whole faces), and shaded by them a wall under a high sun went dark in bands where the maps and sun_map's edge-on fade
     // had it lit (Southern San d'Oria, 2026-11-11)
     const bool rock = total > 0 && curved * 10 >= total * 6;
+    // Between the two, a mesh half rock and half not (the Crag of Holla's arm and its pillared base are one, 45% curved): its gently
+    // curved corners 15% of them and its flat ones a fifth at most (San d'Oria's houses: 9 and 26). There a triangle counts only
+    // where all three of its corners are curved; a wall's, between flat corners or averaged ones, stays as the maps have it
+    const bool mixed = !rock && total > 0 && curved * 10 >= total * 4 && gentle * 20 >= total * 3 && flat * 5 <= total;
+    if (mixed)
+        for (Part& part : m.parts)
+            for (std::size_t i = 0; i + 12 <= part.nrm.size(); i += 12) {
+                float* n = &part.nrm[i];
+                if (n[3] < 0.5f || n[7] < 0.5f || n[11] < 0.5f)
+                    n[3] = n[7] = n[11] = 0.0f;
+            }
     for (Part& part : m.parts)
         for (std::size_t i = 3; i < part.nrm.size(); i += 4) {
             float* n = &part.nrm[i - 3];
@@ -232,6 +246,8 @@ void curve_of(MeshDef& m)
                     n[3] = 1.0f;
                 continue;
             }
+            if (mixed && n[3] > 0.0f)
+                continue;
             const float l = std::sqrt(n[0] * n[0] + n[1] * n[1] + n[2] * n[2]);
             for (int k = 0; k < 3; ++k)
                 n[k] = l > 1e-6f ? n[k] / l : 0.0f; // (no bulge's height either)
@@ -273,12 +289,13 @@ bool parse_mesh(const std::vector<std::uint8_t>& s, std::string& name, MeshDef& 
             const std::size_t v = verts + i * stride, n = v + stride - 24; // (position [, a second], normal, colour, uv)
             part.tris.insert(part.tris.end(), {b.f32(v), b.f32(v + 4), b.f32(v + 8), b.f32(v + stride - 8), b.f32(v + stride - 4)});
             part.nrm.insert(part.nrm.end(), {b.f32(n), b.f32(n + 4), b.f32(n + 8), 0.0f});
+            part.col.push_back(b.u32(v + stride - 12)); // (position [, a second], normal, colour, uv)
             return true;
         };
         auto triangle = [&](unsigned a, unsigned c, unsigned d) {
-            const std::size_t was = part.tris.size(), was_n = part.nrm.size();
+            const std::size_t was = part.tris.size(), was_n = part.nrm.size(), was_c = part.col.size();
             if (!(corner(a) && corner(c) && corner(d)))
-                part.tris.resize(was), part.nrm.resize(was_n);
+                part.tris.resize(was), part.nrm.resize(was_n), part.col.resize(was_c);
         };
         if (strip) {
             // degenerate triangles restart the strip; the winding doesn't matter to a shadow (drawn both sides)
@@ -362,15 +379,24 @@ const MeshDef* resolve(const std::unordered_map<std::string, MeshDef>& meshes, c
 struct Bucket {
     std::vector<float> v; // 5 floats a corner: x, y, z, u, v
     std::vector<float> n; // 4 floats a corner, solid buckets: its normal in the world and its curve
+    std::vector<std::uint32_t> c; // a corner's vertex colour (shade)
+    std::vector<std::int32_t> t;  // a corner's texture, solid buckets (shade): the triangle's, in Mesh::textures
     float lo[3] = {1e30f, 1e30f, 1e30f}, hi[3] = {-1e30f, -1e30f, -1e30f};
 };
 
-std::uint64_t bucket_key(const float* o, std::int32_t texture)
+constexpr std::uint64_t kRtOnly = 1ull << 62; // (a bucket's key: the part is for the ray-traced reflections alone)
+
+std::int32_t texture_of_key(std::uint64_t key)
+{
+    return static_cast<std::int32_t>((key >> 32) & 0x3FFFFFFF) - 1;
+}
+
+std::uint64_t bucket_key(const float* o, std::int32_t texture, bool rt_only)
 {
     const auto cx = static_cast<std::int32_t>(std::floor(o[0] / kCell)) & 0xFFFF;
     const auto cz = static_cast<std::int32_t>(std::floor(o[2] / kCell)) & 0xFFFF;
     return static_cast<std::uint64_t>(static_cast<std::uint32_t>(texture + 1)) << 32 | static_cast<std::uint32_t>(cx) << 16 |
-           static_cast<std::uint32_t>(cz);
+           static_cast<std::uint32_t>(cz) | (rt_only ? kRtOnly : 0);
 }
 
 // the meshes' sections, decrypted and parsed; a name had twice keeps the one with more vertices
@@ -420,21 +446,32 @@ int left_out(const Buf& b, std::size_t r)
 }
 
 void lay(const MeshDef& m, const Place& pl, const std::vector<std::uint8_t>& dat, Mesh& out,
-         std::unordered_map<std::uint64_t, Bucket>& buckets, std::unordered_map<std::string, std::int32_t>& textures)
+         std::unordered_map<std::uint64_t, Bucket>& buckets, std::unordered_map<std::string, std::int32_t>& textures, bool shade,
+         bool moving)
 {
     for (const Part& part : m.parts) {
+        // (a blended part is left out of the reflections' tree too: the water's sheets, light shafts and the like laid as surfaces
+        // came out as panes of glass across the floor, 2026-11-25. A mover is in it where it stands at the start, for the
+        // reflections alone: the sun's shadows would keep it where it first stood)
         if (part.blended) {
             out.blended++;
             continue;
         }
+        const bool rt_only = moving;
         const std::int32_t texture = m.cutout ? texture_of(dat, part.texture, out, textures) : -1;
-        Bucket& bk = buckets[bucket_key(pl.o, texture)];
+        const std::int32_t own = shade && texture < 0 ? texture_of(dat, part.texture, out, textures) : -1;
+        Bucket& bk = buckets[bucket_key(pl.o, texture, rt_only)];
         for (std::size_t i = 0; i + 5 <= part.tris.size(); i += 5) {
             float w[3];
             pl.at(&part.tris[i], w);
             for (int k = 0; k < 3; ++k)
                 bk.lo[k] = std::min(bk.lo[k], w[k]), bk.hi[k] = std::max(bk.hi[k], w[k]);
             bk.v.insert(bk.v.end(), {w[0], w[1], w[2], part.tris[i + 3], part.tris[i + 4]});
+            if (shade) {
+                bk.c.push_back(i / 5 < part.col.size() ? part.col[i / 5] : 0xFF808080u);
+                if (texture < 0)
+                    bk.t.push_back(own);
+            }
             if (texture < 0) { // (the solid ones': Mesh::nrm goes beside Mesh::pos)
                 const std::size_t c = i / 5 * 4;
                 float n[3] = {0, 0, 0};
@@ -456,13 +493,14 @@ void flatten(std::unordered_map<std::uint64_t, Bucket>& buckets, Mesh& out)
     // (each one's room taken once: grown as it filled, Zi'Tah's 90 MB of cut-outs wanted a block half as big again beside it)
     std::size_t solid = 0, cut = 0;
     for (const auto& [key, bk] : order)
-        (static_cast<std::int32_t>(key >> 32) - 1 < 0 ? solid : cut) += bk->v.size() / 5;
+        (texture_of_key(key) < 0 ? solid : cut) += bk->v.size() / 5;
     out.pos.reserve(solid * 3), out.nrm.reserve(solid * 4), out.cut.reserve(cut * 5);
     for (const auto& [key, bk] : order) {
         if (bk->v.empty())
             continue;
         Range r;
-        r.texture = static_cast<std::int32_t>(key >> 32) - 1;
+        r.texture = texture_of_key(key);
+        r.rt_only = (key & kRtOnly) != 0;
         std::memcpy(r.lo, bk->lo, sizeof r.lo), std::memcpy(r.hi, bk->hi, sizeof r.hi);
         const auto corners = static_cast<std::uint32_t>(bk->v.size() / 5);
         r.count = corners;
@@ -470,20 +508,68 @@ void flatten(std::unordered_map<std::uint64_t, Bucket>& buckets, Mesh& out)
             r.first = static_cast<std::uint32_t>(out.pos.size() / 3);
             for (std::size_t i = 0; i < bk->v.size(); i += 5)
                 out.pos.insert(out.pos.end(), {bk->v[i], bk->v[i + 1], bk->v[i + 2]});
+            if (bk->c.size() == corners && bk->t.size() == corners) { // (shade: the solid corners' uv, colour and texture)
+                for (std::size_t i = 0; i < bk->v.size(); i += 5)
+                    out.uv.insert(out.uv.end(), {bk->v[i + 3], bk->v[i + 4]});
+                out.col.insert(out.col.end(), bk->c.begin(), bk->c.end());
+                for (std::size_t i = 0; i < corners; i += 3)
+                    out.tex.push_back(bk->t[i]);
+            }
             bk->n.resize(bk->v.size() / 5 * 4, 0.0f);
             out.nrm.insert(out.nrm.end(), bk->n.begin(), bk->n.end());
         } else {
             r.first = static_cast<std::uint32_t>(out.cut.size() / 5);
             out.cut.insert(out.cut.end(), bk->v.begin(), bk->v.end());
+            if (bk->c.size() == corners)
+                out.cut_col.insert(out.cut_col.end(), bk->c.begin(), bk->c.end());
         }
         out.ranges.push_back(r);
         std::vector<float>().swap(bk->v), std::vector<float>().swap(bk->n);
+        std::vector<std::uint32_t>().swap(bk->c), std::vector<std::int32_t>().swap(bk->t);
     }
 }
 
 } // namespace
 
-bool read(const std::vector<std::uint8_t>& dat, const std::uint8_t* table1, const std::uint8_t* table2, Mesh& out, std::string& why)
+bool drawn_with(const std::vector<std::uint8_t>& dat, const std::uint8_t* table1, const std::uint8_t* table2,
+                const std::vector<std::string>& textures, std::vector<float>& tris)
+{
+    const std::vector<Section> all = sections(dat);
+    const auto def = std::find_if(all.begin(), all.end(), [](const Section& s) { return s.type == kZoneDef; });
+    if (def == all.end())
+        return false;
+    std::vector<std::uint8_t> zd = copy(dat, *def);
+    if (!decrypt_def(zd, table1))
+        return false;
+    std::unordered_map<std::string, MeshDef> meshes;
+    read_meshes(dat, all, table1, table2, meshes);
+    const auto wanted = [&](const Part& part) {
+        return !part.blended && std::any_of(textures.begin(), textures.end(),
+                                            [&](const std::string& t) { return part.texture.find(t) != std::string::npos; });
+    };
+    const Buf b{zd.data(), zd.size()};
+    const std::size_t nodes = b.u32(16 + 4) & 0xFFFFFF;
+    for (std::size_t i = 0; i < nodes && b.in(16 + 0x20 + i * kRecord, kRecord); ++i) {
+        const std::size_t r = 16 + 0x20 + i * kRecord;
+        const MeshDef* m = left_out(b, r) == 0 ? resolve(meshes, b.name(r)) : nullptr;
+        if (m == nullptr)
+            continue;
+        const Place pl = place_of(b, r);
+        for (const Part& part : m->parts) {
+            if (!wanted(part))
+                continue;
+            for (std::size_t c = 0; c + 5 <= part.tris.size(); c += 5) {
+                float w[3];
+                pl.at(&part.tris[c], w);
+                tris.insert(tris.end(), w, w + 3);
+            }
+        }
+    }
+    return true;
+}
+
+bool read(const std::vector<std::uint8_t>& dat, const std::uint8_t* table1, const std::uint8_t* table2, Mesh& out, std::string& why,
+          bool shade)
 {
     out = Mesh{};
     const std::vector<Section> all = sections(dat);
@@ -509,10 +595,11 @@ bool read(const std::vector<std::uint8_t>& dat, const std::uint8_t* table1, cons
         if (!b.in(r, kRecord))
             break;
         out.placements++;
-        if (const int why_out = left_out(b, r)) {
+        const int why_out = left_out(b, r);
+        if (why_out != 0)
             (why_out == 1 ? out.stand_ins : out.moving)++;
+        if (why_out == 1 || (why_out == 2 && !shade))
             continue;
-        }
         const MeshDef* m = resolve(meshes, b.name(r));
         if (m == nullptr) {
             if (out.unfound++ < 8)
@@ -520,7 +607,7 @@ bool read(const std::vector<std::uint8_t>& dat, const std::uint8_t* table1, cons
             continue;
         }
         out.placed++;
-        lay(*m, place_of(b, r), dat, out, buckets, textures);
+        lay(*m, place_of(b, r), dat, out, buckets, textures, shade, why_out == 2);
     }
     flatten(buckets, out);
     if (out.ranges.empty()) {
@@ -528,6 +615,29 @@ bool read(const std::vector<std::uint8_t>& dat, const std::uint8_t* table1, cons
         return false;
     }
     return true;
+}
+
+// The 0x36 section: from 16, "RID", the table's offset (from 16) at +0x10; there, a count, 12 bytes and the volumes, 0x40 bytes
+// each: what it is at +0x24 ('m' a sub-area, 'z' a zone line, '_' a door...), its parameter at +0x2C (a sub-area's id; 0 out of
+// every sub-area)
+std::vector<int> sub_areas(const std::vector<std::uint8_t>& dat)
+{
+    constexpr std::uint32_t kInteraction = 0x36;
+    constexpr std::size_t ds = 16, kVolume = 0x40;
+    std::vector<int> out;
+    for (const Section& s : sections(dat)) {
+        const Buf b{dat.data() + s.at, s.length};
+        if (s.type != kInteraction || !b.in(ds, 0x14) || std::memcmp(b.p + ds, "RID", 3) != 0)
+            continue;
+        const std::size_t table = ds + b.u32(ds + 0x10), n = b.u32(table);
+        for (std::size_t i = 0; i < n && b.in(table + 16 + i * kVolume, kVolume); ++i) {
+            const std::size_t v = table + 16 + i * kVolume;
+            const auto id = static_cast<int>(b.u32(v + 0x2C));
+            if (b.p[v + 0x24] == 'm' && id > 0 && std::find(out.begin(), out.end(), id) == out.end())
+                out.push_back(id);
+        }
+    }
+    return out;
 }
 
 bool key_table2(const std::vector<std::uint8_t>& dll, std::uint8_t out[256])

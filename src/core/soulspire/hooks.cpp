@@ -41,8 +41,11 @@ constexpr char kPatAbilityIcon[]      = "E8 ?? ?? ?? ?? 83 C4 1C 85 C0 74 12 6A 
 constexpr char kPatMagicFilterCall[]  = "E8 ?? ?? ?? ?? 83 C4 04 84 C0 0F 84 C0 00 00 00 81 FE 00 02 00 00 7C 64";
 constexpr char kPatAbilityFilterCall[] = "E8 ?? ?? ?? ?? 8B 44 24 1C C7 47 58 01 00 00 00 83 F8 FF 74 08 50 8B CF";
 constexpr char kPatCanUseSpell[]      = "A1 ?? ?? ?? ?? 56 8B C8 BA 01 00 00 00 81 E1 FF 00 00 00 57 8B 7C 24 0C";
-constexpr char kPatMissingSpellBit[]  = "BD FE FF FF FF 57 E8 ?? ?? ?? ?? 83 C4 04 84 C0 75 0B 5F 5E 5D B8 FE FF";
-constexpr char kPatMenuSpellElig[]    = "E8 ?? ?? ?? ?? 83 C4 28 84 C0 75 09 5F 5E B8 02 00 00 00 5B C3 6A 00 E8";
+constexpr char kPatSpellNameLookup[]  = "51 8B 4C 24 08 53 55 83 C8 FF 56 57 85 C9 0F 84 ?? ?? ?? ?? 80 39 00 0F 84 ?? ?? ?? ?? 8B 0D ?? ?? ?? ?? 85 C9";
+constexpr std::ptrdiff_t kSpellLookupTableOperand = 0x1F;
+constexpr char kPatMenuSpellReject[]  = "E8 ?? ?? ?? ?? 83 C4 28 84 C0 75 09 5F 5E B8 02 00 00 00 5B C3";
+constexpr char kPatMenuSpellRange[]   = "81 FF 00 02 00 00 7C 5C 81 FF E0 02 00 00 7D 5C 66 83 3D ?? ?? ?? ?? 00 7E 09 5F 5E B8 06 00 00 00 5B C3";
+constexpr char kPatMenuSpellSuccess[] = "81 FF 00 03 00 00 7D 11 68 E5 01 00 00 E8 ?? ?? ?? ?? 83 C4 04 3C 01 75 06 5F 5E 33 C0 5B C3";
 constexpr char kPatItemJobLabel[]     = "E8 ?? ?? ?? ?? 50 8D 4C 24 1C 68 ?? ?? ?? ?? 51 E8 ?? ?? ?? ?? 83 C4 14";
 constexpr char kPatFullJob1[]         = "E8 ?? ?? ?? ?? 83 C4 08 8D 54 24 1C 83 C6 04 50 52 56 8D 44 24 38 68 20";
 constexpr char kPatFullJob2[]         = "E8 ?? ?? ?? ?? 50 8D 44 24 20 83 C6 04 50 56 8D 4C 24 38 68 ?? ?? ?? ??";
@@ -130,8 +133,49 @@ struct CallPatch {
     }
 };
 
-using ActionIconFn   = void*(__cdecl*)(std::uint32_t, std::uint32_t);
-using CanShowSpellFn = std::uint8_t(__cdecl*)(const std::uint8_t*);
+// imports::jump / imports::detour overwrites the first 5 bytes of a site; restore them on teardown.
+struct JumpPatch {
+    std::uint8_t* site = nullptr;
+    std::uint8_t original[5]{};
+    std::uint8_t installed[5]{};
+
+    bool install(std::uintptr_t address, void* replacement, std::size_t prologue = 0,
+                 void** trampoline = nullptr) noexcept
+    {
+        if (address == 0 || replacement == nullptr)
+            return false;
+        auto* code = reinterpret_cast<std::uint8_t*>(address);
+        std::memcpy(original, code, sizeof(original));
+        if (trampoline != nullptr) {
+            *trampoline = imports::detour(code, prologue, replacement);
+            if (*trampoline == nullptr)
+                return false;
+        } else if (!imports::jump(code, replacement)) {
+            return false;
+        }
+        std::memcpy(installed, code, sizeof(installed));
+        site = code;
+        return true;
+    }
+
+    void uninstall() noexcept
+    {
+        if (site == nullptr || std::memcmp(site, installed, sizeof(installed)) != 0)
+            return;
+        DWORD protect = 0;
+        if (!VirtualProtect(site, sizeof(original), PAGE_EXECUTE_READWRITE, &protect))
+            return;
+        std::memcpy(site, original, sizeof(original));
+        FlushInstructionCache(GetCurrentProcess(), site, sizeof(original));
+        DWORD ignored = 0;
+        VirtualProtect(site, sizeof(original), protect, &ignored);
+        site = nullptr;
+    }
+};
+
+using ActionIconFn      = void*(__cdecl*)(std::uint32_t, std::uint32_t);
+using SpellNameLookupFn = int(__cdecl*)(const char*, int, int);
+using CanShowSpellFn    = std::uint8_t(__cdecl*)(const std::uint8_t*);
 using JobLookupFn    = const char*(__cdecl*)(int, int);
 using FfxiOpNewFn            = void*(__cdecl*)(std::uint32_t);
 using FfxiOpDeleteFn         = void(__cdecl*)(void*);
@@ -163,9 +207,9 @@ CallPatch g_ability_row_patch{};
 CallPatch g_ability_desc_patch{};
 CallPatch g_ability_target_patch{};
 CallPatch g_ability_icon_patch{};
-CallPatch g_magic_filter_call_patch{};
+JumpPatch g_magic_list_blu_bypass_patch{};
 CallPatch g_ability_filter_call_patch{};
-CallPatch g_menu_spell_elig_patch{};
+JumpPatch g_menu_spell_elig_patch{};
 CallPatch g_item_job_patch{};
 CallPatch g_compare_equipment_patch{};
 CallPatch g_tooltip_jobs_patch{};
@@ -177,6 +221,15 @@ CallPatch g_menuwind_next_button_patch{};
 CallPatch g_can_equip_in_slot_patch{};
 CallPatch g_model_part_add_mesh_patch{};
 CallPatch g_model_part_mark_sub_bone_patch{};
+JumpPatch g_can_use_spell_patch{};
+JumpPatch g_missing_spell_bit_patch{};
+JumpPatch g_menuwind_key_item_patch{};
+JumpPatch g_sub_weapon_equip_patch{};
+JumpPatch g_sub_menu_filter_patch{};
+JumpPatch g_sub_2h_main_equip_patch{};
+JumpPatch g_pc_sub_model_resolve_patch{};
+JumpPatch g_attach_equip_model_patch{};
+JumpPatch g_model_mesh_draw_patch{};
 
 std::uintptr_t g_orig_magic_name = 0;
 std::uintptr_t g_orig_magic_desc = 0;
@@ -189,8 +242,13 @@ ActionIconFn   g_orig_ability_icon = nullptr;
 CanShowSpellFn g_orig_can_use_spell = nullptr;
 std::uintptr_t g_orig_set_list_count = 0;
 std::uint8_t** g_ability_list_slot = nullptr;
-std::uintptr_t g_orig_menu_spell_elig = 0;
-std::uintptr_t g_missing_spell_resume = 0;
+SpellNameLookupFn g_orig_spell_name_lookup = nullptr;
+std::uint8_t** g_spell_lookup_table_slot = nullptr;
+std::uintptr_t g_menu_spell_range_resume = 0;
+std::uintptr_t g_menu_spell_success_resume = 0;
+std::uintptr_t g_menu_spell_reject_resume = 0;
+std::uintptr_t g_magic_list_blu_check_resume = 0;
+std::uintptr_t g_magic_list_add_row_resume = 0;
 JobLookupFn    g_orig_item_job = nullptr;
 using CompareEquipmentFn = std::uint8_t(__fastcall*)(void*, void*, const std::uint8_t*);
 using TooltipJobsFn = void(__fastcall*)(const std::uint8_t*, void*, char*, unsigned, std::uint32_t);
@@ -507,6 +565,7 @@ void sync_dynamic_spell_res_table(const std::uint8_t* observed_spell_res, std::u
         // Retail FFXI spell_res stores 24 uint16_t job unlock levels at +14..+61 (48 bytes).
         // Set all job levels to 0xFFFF except the owning Soul's jobId at uint16_t(unlock_level).
         std::memset(entry + 14, 0xFF, 48);
+        std::memset(entry + 92, 0, 4); // No inherited retail job/level rule.
         if (sp.job_id >= 1 && sp.job_id <= 22) {
             const std::uint16_t ulvl = static_cast<std::uint16_t>(sp.unlock_level);
             std::memcpy(entry + 14u + static_cast<std::size_t>(sp.job_id) * 2u, &ulvl, sizeof(ulvl));
@@ -516,8 +575,32 @@ void sync_dynamic_spell_res_table(const std::uint8_t* observed_spell_res, std::u
         const std::uint16_t dsb_icon_v2 = 240u;
         std::memcpy(entry + 64u, &dsb_icon_v1, sizeof(dsb_icon_v1));
         std::memcpy(entry + 66u, &dsb_icon_v2, sizeof(dsb_icon_v2));
+        // Clear BLU-inherited requirements/range/AoE/cursor fields (SOUL-ACTION-002):
+        // Self spells (0x01) use range=0, cursor=0x01; enemy/ally spells use range=12 (20y), cursor=0x0D/0x00.
+        entry[68] = 0u;
+        entry[69] = (sp.client_valid_targets == 0x01u) ? 0u : 12u;
+        entry[70] = 0u;
+        entry[71] = 0u;
+        entry[72] = (sp.client_valid_targets == 0x01u)
+            ? 0x01u
+            : ((sp.client_valid_targets & 0x20u) != 0u ? 0x0Du : 0x00u);
     }
     g_spell_res_applied_gen = gen;
+}
+
+// SOUL-ACTION-002: Consolidates magic_list_filter (0x22DAB9 -> 0x22DAC9: `cmp esi, 0x200; jl +0x64`).
+// Retail Magic::Populate gates all spell IDs >= 512 through Blue Magic set-spell checks even when
+// CanShowSpell (0x22CDE0) returns 1 and spell_res->Type is Black Magic. For active non-BLU dynamic
+// spells in the retail BLU range (512..735), jump to the add-row path (0x22DB35).
+// Otherwise the thunk replays the comparison and resumes at the original branch.
+std::uint8_t __stdcall should_bypass_magic_list_blu_check(std::uint32_t spell_id) noexcept
+{
+    if (spell_id >= 0x200u && spell_id < 0x2E0u &&
+        engine().is_dynamic_non_blu_spell_allowed(static_cast<std::uint16_t>(spell_id))) {
+        engine().increment_hook_hit("magic_list_filter");
+        return 1;
+    }
+    return 0;
 }
 
 std::uint8_t __cdecl hook_magic_filter(const std::uint8_t* spell_res)
@@ -541,41 +624,49 @@ std::uint8_t __cdecl hook_magic_filter(const std::uint8_t* spell_res)
     return g_orig_can_use_spell(spell_res);
 }
 
-std::uint8_t __stdcall hook_knows_missing_spell(const std::uint8_t* spell_res) noexcept
+int __cdecl hook_spell_name_lookup(const char* name, int magic_type, int check_eligibility)
 {
-    if (spell_res == nullptr)
-        return 0;
-    std::uint16_t spell_id = 0;
-    std::memcpy(&spell_id, spell_res, sizeof(spell_id));
-    if (spell_id == 0 || spell_id > 1023)
-        return 0;
-    sync_dynamic_spell_res_table(spell_res, spell_id);
-    if (engine().decide_visibility(ActionKind::Spell, spell_id) == VisibilityDecision::Show) {
+    auto* table = (g_spell_lookup_table_slot != nullptr) ? *g_spell_lookup_table_slot : nullptr;
+    if (name != nullptr && *name != '\0' && table != nullptr) {
+        sync_dynamic_spell_res_table(table + 100u, 1);
+        if (const int spell_id = engine().resolve_dynamic_spell_name(name, magic_type); spell_id != 0) {
+            if (check_eligibility != 0)
+                engine().increment_hook_hit("missing_spell_bit");
+            return spell_id;
+        }
+    }
+
+    const int result = g_orig_spell_name_lookup(name, magic_type, check_eligibility);
+    if (result != -2 || table == nullptr)
+        return result;
+
+    // The original missing-bit hook let explicitly shown spells through when the
+    // learned bit was absent. Retry only that retail failure with the check disabled.
+    const int spell_id = g_orig_spell_name_lookup(name, magic_type, 0);
+    if (spell_id > 0 && spell_id <= 1023 &&
+        engine().decide_visibility(ActionKind::Spell, static_cast<std::uint16_t>(spell_id)) ==
+            VisibilityDecision::Show) {
         engine().increment_hook_hit("missing_spell_bit");
+        return spell_id;
+    }
+    return result;
+}
+
+std::uint8_t __stdcall decide_menu_spell_range(std::uint32_t spell_id) noexcept
+{
+    if (spell_id > 1023u)
+        return 0;
+
+    const auto id = static_cast<std::uint16_t>(spell_id);
+    if (engine().decide_visibility(ActionKind::Spell, id) == VisibilityDecision::Hide) {
+        engine().increment_hook_hit("menu_spell_elig");
+        return 2;
+    }
+    if (spell_id >= 0x200u && spell_id < 0x300u && engine().is_dynamic_non_blu_spell_allowed(id)) {
+        engine().increment_hook_hit("menu_spell_elig");
         return 1;
     }
     return 0;
-}
-
-std::int32_t __stdcall decide_menu_spell_elig(const std::uint8_t* spell_res) noexcept
-{
-    if (spell_res == nullptr)
-        return -1;
-    std::uint16_t spell_id = 0;
-    std::memcpy(&spell_id, spell_res, sizeof(spell_id));
-    if (spell_id == 0 || spell_id > 1023)
-        return -1;
-    sync_dynamic_spell_res_table(spell_res, spell_id);
-    const VisibilityDecision d = engine().decide_visibility(ActionKind::Spell, spell_id);
-    if (d == VisibilityDecision::Show) {
-        engine().increment_hook_hit("menu_spell_elig");
-        return 1;
-    }
-    if (d == VisibilityDecision::Hide) {
-        engine().increment_hook_hit("menu_spell_elig");
-        return 0;
-    }
-    return -1;
 }
 
 // Phase B.2 Hook #20 (ability_list_filter @ 0x22562F):
@@ -899,40 +990,49 @@ __declspec(naked) void thunk_ability_target()
     }
 }
 
-__declspec(naked) void thunk_missing_spell_bit()
+__declspec(naked) void thunk_magic_list_blu_bypass()
+{
+    __asm {
+        pushfd
+        pushad
+        push esi
+        call should_bypass_magic_list_blu_check
+        test al, al
+        jnz add_row
+        popad
+        popfd
+        cmp esi, 200h
+        jmp dword ptr [g_magic_list_blu_check_resume]
+    add_row:
+        popad
+        popfd
+        jmp dword ptr [g_magic_list_add_row_resume]
+    }
+}
+
+__declspec(naked) void thunk_menu_spell_range()
 {
     __asm {
         pushfd
         pushad
         push edi
-        call hook_knows_missing_spell
+        call decide_menu_spell_range
+        cmp al, 2
+        je rejected
         test al, al
-        jz stock
+        jnz allowed
         popad
         popfd
-        jmp dword ptr [g_missing_spell_resume]
-    stock:
+        cmp edi, 200h
+        jmp dword ptr [g_menu_spell_range_resume]
+    allowed:
         popad
         popfd
-        mov ebp, 0FFFFFFFEh
-        jmp dword ptr [g_missing_spell_resume]
-    }
-}
-
-__declspec(naked) void thunk_menu_spell_elig()
-{
-    __asm {
-        pushad
-        push esi
-        call decide_menu_spell_elig
-        test eax, eax
-        js stock
-        mov [esp + 28], eax
+        jmp dword ptr [g_menu_spell_success_resume]
+    rejected:
         popad
-        ret
-    stock:
-        popad
-        jmp dword ptr [g_orig_menu_spell_elig]
+        popfd
+        jmp dword ptr [g_menu_spell_reject_resume]
     }
 }
 
@@ -2340,7 +2440,9 @@ void install_if_ready()
         st.disposition = "migrated";
         if (can_use_at != 0) {
             st.rva = static_cast<std::uint32_t>(can_use_at - base);
-            if (imports::detour<CanShowSpellFn>(reinterpret_cast<CanShowSpellFn>(can_use_at), 5, &hook_magic_filter, g_orig_can_use_spell)) {
+            void* trampoline = nullptr;
+            if (g_can_use_spell_patch.install(can_use_at, reinterpret_cast<void*>(&hook_magic_filter), 5, &trampoline)) {
+                g_orig_can_use_spell = reinterpret_cast<CanShowSpellFn>(trampoline);
                 st.installed = true;
                 st.detail = "detour installed (5B)";
                 caps |= kCapMagicVisibility;
@@ -2353,32 +2455,25 @@ void install_if_ready()
         statuses.push_back(std::move(st));
     }
 
-    if (g_orig_can_use_spell != nullptr) {
-        CanShowSpellFn dummy_orig = nullptr;
-        install_call("magic_list_filter", "visibility", scan::find(ffxi, kPatMagicFilterCall),
-                     g_magic_filter_call_patch, reinterpret_cast<void*>(&hook_magic_filter),
-                     kCapMagicVisibility, dummy_orig);
-    }
-
-    // Hook #20 (Phase B.2): Ability/WeaponSkill list filter & compaction.
-    install_call("ability_list_filter", "visibility", scan::find(ffxi, kPatAbilityFilterCall),
-                 g_ability_filter_call_patch, reinterpret_cast<void*>(&thunk_ability_list_filter),
-                 kCapAbilityVisibility, g_orig_set_list_count);
-
-    const std::uintptr_t missing_bit_at = scan::find(ffxi, kPatMissingSpellBit);
+    // Consolidated magic_list_filter (0x22DAB9 + 0x10 = 0x22DAC9: `81 FE 00 02 00 00 7C 64`).
+    // `can_use_spell` (0x22CDE0) already detours the call at 0x22DAB9; patching 0x22DAC9 lets active
+    // non-BLU dynamic spells on >=512 IDs skip the Blue Magic equipped-slot filter (zero new hooks).
     {
         HookStatus st{};
-        st.id = "missing_spell_bit";
+        st.id = "magic_list_filter";
         st.group = "visibility";
         st.owner = "soulspire";
         st.disposition = "migrated";
-        if (missing_bit_at != 0) {
-            st.rva = static_cast<std::uint32_t>(missing_bit_at - base);
-            g_missing_spell_resume = missing_bit_at + 5;
-            if (imports::jump(reinterpret_cast<void*>(missing_bit_at), reinterpret_cast<void*>(&thunk_missing_spell_bit))) {
+        const std::uintptr_t magic_filter_at = scan::find(ffxi, kPatMagicFilterCall);
+        if (magic_filter_at != 0) {
+            const std::uintptr_t blu_cmp_at = magic_filter_at + 0x10u; // 0x22DAC9: cmp esi, 0x200; jl +0x64
+            st.rva = static_cast<std::uint32_t>(blu_cmp_at - base);
+            g_magic_list_blu_check_resume = blu_cmp_at + 6u;             // 0x22DACF (original JL)
+            g_magic_list_add_row_resume   = magic_filter_at + 0x18u + 0x64u; // 0x22DB35 (add row to Magic List)
+            if (g_magic_list_blu_bypass_patch.install(blu_cmp_at, reinterpret_cast<void*>(&thunk_magic_list_blu_bypass))) {
                 st.installed = true;
-                st.detail = "prologue jump installed (5B)";
-                caps |= kCapSpellEligibility;
+                st.detail = "consolidated BLU-range bypass jump installed (5B)";
+                caps |= kCapMagicVisibility;
             } else {
                 st.detail = "jump patch failed";
             }
@@ -2388,9 +2483,68 @@ void install_if_ready()
         statuses.push_back(std::move(st));
     }
 
-    install_call("menu_spell_elig", "visibility", scan::find(ffxi, kPatMenuSpellElig),
-                 g_menu_spell_elig_patch, reinterpret_cast<void*>(&thunk_menu_spell_elig),
-                 kCapSpellEligibility, g_orig_menu_spell_elig);
+    // Hook #20 (Phase B.2): Ability/WeaponSkill list filter & compaction.
+    install_call("ability_list_filter", "visibility", scan::find(ffxi, kPatAbilityFilterCall),
+                 g_ability_filter_call_patch, reinterpret_cast<void*>(&thunk_ability_list_filter),
+                 kCapAbilityVisibility, g_orig_set_list_count);
+
+    {
+        HookStatus st{};
+        st.id = "missing_spell_bit";
+        st.group = "visibility";
+        st.owner = "soulspire";
+        st.disposition = "migrated";
+        const std::uintptr_t lookup_at = scan::find(ffxi, kPatSpellNameLookup);
+        if (lookup_at != 0) {
+            st.rva = static_cast<std::uint32_t>(lookup_at - base);
+            g_spell_lookup_table_slot = reinterpret_cast<std::uint8_t**>(
+                scan::operand(lookup_at, kSpellLookupTableOperand));
+            void* trampoline = nullptr;
+            if (g_missing_spell_bit_patch.install(lookup_at, reinterpret_cast<void*>(&hook_spell_name_lookup),
+                                                  5, &trampoline)) {
+                g_orig_spell_name_lookup = reinterpret_cast<SpellNameLookupFn>(trampoline);
+                st.installed = true;
+                st.detail = "spell name lookup detour installed (5B)";
+                caps |= kCapSpellEligibility;
+            } else {
+                st.detail = "detour install failed";
+            }
+        } else {
+            st.detail = "signature not found";
+        }
+        statuses.push_back(std::move(st));
+    }
+
+    {
+        HookStatus st{};
+        st.id = "menu_spell_elig";
+        st.group = "visibility";
+        st.owner = "soulspire";
+        st.disposition = "migrated";
+        // The range gate follows retail action state, recast, job/level and MP checks.
+        // Verify the original upper-range branch lands beside the expected success epilogue.
+        const std::uintptr_t range_at = scan::find(ffxi, kPatMenuSpellRange);
+        const std::uintptr_t success_at = range_at == 0 ? 0 :
+            scan::find(range_at + 0x6Cu, 0x1Fu, kPatMenuSpellSuccess);
+        const std::uintptr_t reject_at = range_at == 0 ? 0 :
+            scan::find(range_at - 0x54u, 0x15u, kPatMenuSpellReject);
+        if (success_at != 0 && reject_at != 0) {
+            st.rva = static_cast<std::uint32_t>(range_at - base);
+            g_menu_spell_range_resume = range_at + 6u;       // original JL
+            g_menu_spell_success_resume = success_at + 0x19u; // return 0
+            g_menu_spell_reject_resume = reject_at + 0x0Cu;   // return 2
+            if (g_menu_spell_elig_patch.install(range_at, reinterpret_cast<void*>(&thunk_menu_spell_range))) {
+                st.installed = true;
+                st.detail = "menu spell range gate installed (5B)";
+                caps |= kCapSpellEligibility;
+            } else {
+                st.detail = "jump patch failed";
+            }
+        } else {
+            st.detail = "range or continuation signature not found";
+        }
+        statuses.push_back(std::move(st));
+    }
 
     // Job Identity label hooks (item tooltips + full Soul name)
     // The tooltip call is preceded by reads of the retail parsed item's job
@@ -2467,7 +2621,7 @@ void install_if_ready()
         if (mw_key_at != 0) {
             st.rva = static_cast<std::uint32_t>(mw_key_at - base);
             g_menuwind_key_item_resume = mw_key_at + 5;
-            if (imports::jump(reinterpret_cast<void*>(mw_key_at), reinterpret_cast<void*>(&thunk_menuwind_key_item))) {
+            if (g_menuwind_key_item_patch.install(mw_key_at, reinterpret_cast<void*>(&thunk_menuwind_key_item))) {
                 st.installed = true;
                 st.detail = "prologue jump installed (5B)";
                 mw_k = true;
@@ -2495,8 +2649,8 @@ void install_if_ready()
                                           g_can_equip_in_slot_patch, reinterpret_cast<void*>(&hook_can_equip_in_slot),
                                           0u, g_orig_can_equip_in_slot);
 
-    auto install_jump = [&](const char* id, const char* group, const char* pat, void* repl,
-                            std::uintptr_t& out_at) {
+    auto install_jump = [&](const char* id, const char* group, const char* pat, JumpPatch& patch,
+                            void* repl, std::uintptr_t& out_at) {
         HookStatus st{};
         st.id = id;
         st.group = group;
@@ -2505,7 +2659,7 @@ void install_if_ready()
         out_at = scan::find(ffxi, pat);
         if (out_at != 0) {
             st.rva = static_cast<std::uint32_t>(out_at - base);
-            if (imports::jump(reinterpret_cast<void*>(out_at), repl)) {
+            if (patch.install(out_at, repl)) {
                 st.installed = true;
                 st.detail = "prologue jump installed (5B)";
             } else {
@@ -2524,7 +2678,7 @@ void install_if_ready()
         g_sub_weapon_deny_resume  = sub_weap_at + 5u;
         g_sub_weapon_allow_resume = sub_weap_at + 0x0Fu;
     }
-    const bool w_sub_equip = install_jump("sub_weapon_equip", "weapons", kPatSubWeaponEquip,
+    const bool w_sub_equip = install_jump("sub_weapon_equip", "weapons", kPatSubWeaponEquip, g_sub_weapon_equip_patch,
                                           reinterpret_cast<void*>(&thunk_sub_weapon_equip), sub_weap_at);
 
     std::uintptr_t sub_menu_at = scan::find(ffxi, kPatSubMenuFilter);
@@ -2532,7 +2686,7 @@ void install_if_ready()
         g_sub_menu_allow_resume = sub_menu_at + 5u;
         g_sub_menu_skip_resume  = sub_menu_at + 0x64u;
     }
-    const bool w_sub_menu = install_jump("sub_menu_filter", "weapons", kPatSubMenuFilter,
+    const bool w_sub_menu = install_jump("sub_menu_filter", "weapons", kPatSubMenuFilter, g_sub_menu_filter_patch,
                                          reinterpret_cast<void*>(&thunk_sub_menu_filter), sub_menu_at);
 
     std::uintptr_t sub_2h_at = scan::find(ffxi, kPatSub2HMainEquip);
@@ -2540,7 +2694,7 @@ void install_if_ready()
         g_sub_2h_main_deny_resume  = sub_2h_at + 5u;
         g_sub_2h_main_allow_resume = sub_2h_at + 0x32u;
     }
-    const bool w_sub_2h = install_jump("sub_2h_main_equip", "weapons", kPatSub2HMainEquip,
+    const bool w_sub_2h = install_jump("sub_2h_main_equip", "weapons", kPatSub2HMainEquip, g_sub_2h_main_equip_patch,
                                        reinterpret_cast<void*>(&thunk_sub_2h_main_equip), sub_2h_at);
 
     if (w_sub_equip)
@@ -2556,7 +2710,7 @@ void install_if_ready()
         g_flintlock_pair_assets = dats::rom_path(first) == L"ROM\\448\\1.DAT" &&
                                   GetFileAttributesW(dats::path(first).c_str()) != INVALID_FILE_ATTRIBUTES;
     }
-    const bool w_pc_sub = install_jump("pc_sub_model_resolve", "weapons", kPatPcSubModelResolve,
+    const bool w_pc_sub = install_jump("pc_sub_model_resolve", "weapons", kPatPcSubModelResolve, g_pc_sub_model_resolve_patch,
                                        reinterpret_cast<void*>(&thunk_pc_sub_model_resolve), pc_sub_at);
     if (w_pc_sub)
         caps |= kCapWeaponModelResolve;
@@ -2572,8 +2726,10 @@ void install_if_ready()
         st.disposition = "migrated";
         if (attach_at != 0) {
             st.rva = static_cast<std::uint32_t>(attach_at - base);
-            if (imports::detour<AttachEquipModelFn>(reinterpret_cast<AttachEquipModelFn>(attach_at), 5,
-                                                    &hook_attach_equip_model, g_orig_attach_equip_model)) {
+            void* trampoline = nullptr;
+            if (g_attach_equip_model_patch.install(attach_at, reinterpret_cast<void*>(&hook_attach_equip_model),
+                                                   5, &trampoline)) {
+                g_orig_attach_equip_model = reinterpret_cast<AttachEquipModelFn>(trampoline);
                 st.installed = true;
                 st.detail = "detour installed (5B)";
                 w_attach = true;
@@ -2619,7 +2775,7 @@ void install_if_ready()
     std::uintptr_t mesh_draw_at = scan::find(ffxi, kPatModelMeshDraw);
     if (mesh_draw_at != 0)
         g_model_mesh_draw_resume = mesh_draw_at + 15u;
-    const bool w_mesh_draw = install_jump("model_mesh_draw", "weapons", kPatModelMeshDraw,
+    const bool w_mesh_draw = install_jump("model_mesh_draw", "weapons", kPatModelMeshDraw, g_model_mesh_draw_patch,
                                           reinterpret_cast<void*>(&thunk_model_mesh_draw), mesh_draw_at);
 
     if (w_attach && w_add_mesh && w_mesh_draw)
@@ -2648,7 +2804,7 @@ void uninstall()
     g_ability_desc_patch.uninstall();
     g_ability_target_patch.uninstall();
     g_ability_icon_patch.uninstall();
-    g_magic_filter_call_patch.uninstall();
+    g_magic_list_blu_bypass_patch.uninstall();
     g_ability_filter_call_patch.uninstall();
     g_menu_spell_elig_patch.uninstall();
     g_item_job_patch.uninstall();
@@ -2667,6 +2823,15 @@ void uninstall()
     g_can_equip_in_slot_patch.uninstall();
     g_model_part_add_mesh_patch.uninstall();
     g_model_part_mark_sub_bone_patch.uninstall();
+    g_can_use_spell_patch.uninstall();
+    g_missing_spell_bit_patch.uninstall();
+    g_menuwind_key_item_patch.uninstall();
+    g_sub_weapon_equip_patch.uninstall();
+    g_sub_menu_filter_patch.uninstall();
+    g_sub_2h_main_equip_patch.uninstall();
+    g_pc_sub_model_resolve_patch.uninstall();
+    g_attach_equip_model_patch.uninstall();
+    g_model_mesh_draw_patch.uninstall();
     g_res_mgr_slot = nullptr;
     g_orig_resolve_resource = nullptr;
     g_berserker_sub_swap_log_count.store(0u, std::memory_order_relaxed);

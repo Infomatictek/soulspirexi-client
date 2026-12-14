@@ -30,13 +30,13 @@ if not exist "%OUT%" mkdir "%OUT%"
 cl /nologo /MT /O1 /I "%LUAJIT%\src" "%HERE%luarun.c" /Fo"%OUT%\luarun.obj" /link "%LUAJIT%\lua51.lib" /OUT:"%OUT%\luarun.exe" >nul || exit /b 1
 
 if defined LIBS (
-    "%OUT%\luarun.exe" "%HERE%pack_test.lua" "%ROOT%src\core\lua\compat\windower.lua" "%LIBS%"
+    "%OUT%\luarun.exe" "%HERE%pack_test.lua" "%ROOT%src\core\lua\compat\windower.lua" "%LIBS%" || exit /b 1
 ) else (
-    "%OUT%\luarun.exe" "%HERE%pack_test.lua" "%ROOT%src\core\lua\compat\windower.lua"
+    "%OUT%\luarun.exe" "%HERE%pack_test.lua" "%ROOT%src\core\lua\compat\windower.lua" || exit /b 1
 )
 
-"%OUT%\luarun.exe" "%HERE%https_test.lua" "%ROOT%src\core\lua\compat\ashita.lua"
+"%OUT%\luarun.exe" "%HERE%https_test.lua" "%ROOT%src\core\lua\compat\ashita.lua" || exit /b 1
 
-"%OUT%\luarun.exe" "%HERE%require_test.lua" "%ROOT%src\core\lua_api.cpp" "%ROOT%src\core\lua\compat\ashita.lua"
+"%OUT%\luarun.exe" "%HERE%require_test.lua" "%ROOT%src\core\lua_api.cpp" "%ROOT%src\core\lua\compat\ashita.lua" || exit /b 1
 
-"%OUT%\luarun.exe" "%HERE%settings_test.lua" "%ROOT%src\core\lua\vana.lua" "%ROOT%src\core\lua\settings.lua" "%OUT%\settings_test"
+"%OUT%\luarun.exe" "%HERE%settings_test.lua" "%ROOT%src\core\lua\vana.lua" "%ROOT%src\core\lua\settings.lua" "%OUT%\settings_test" || exit /b 1

@@ -61,7 +61,7 @@ local function put(path, text)
 end
 
 vana = {
-    paths = { install = scratch },
+    paths = { install = scratch, addons = scratch .. '\\addons' },
     time = { clock = function () return clock end },
     chat = { write = function (text) chat[#chat + 1] = text end },
     log = function (text) logged[#logged + 1] = text end,

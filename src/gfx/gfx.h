@@ -129,6 +129,11 @@ typedef struct GfxVsKey
 /* ... or, with this bit, the plants' mask for AMD's FSR (gfx_d3d12.c mask_draw): the draw again, past its alpha test, writes 1 and
  * its view z into the mask target, no motion (any draw's, a vertex shader's too) */
 #define GFX_MO_MASK 32
+/* ... and with GFX_MO_MASK, the depth of the game's effects for the ray-traced reflections (gfx_d3d12_rtfx.h): the draw again
+ * writes its weight times its view z, and its weight - the light it adds (GFX_MO_ADD, by its alpha with GFX_MO_ALPHA), or four
+ * times its alpha where it's blended over the world - added up over every effect, so their sum's quotient is where the light
+ * of a pixel is */
+#define GFX_MO_WEIGH 64
 
 typedef struct GfxStage
 {
@@ -150,7 +155,8 @@ typedef struct GfxFsKey
     uint8_t nmap; /* VanaCore's normal maps: stage 7's texture is the normal map of stage 0's (BC5, X and Y), the lit
                    * pixel function bends the surface normal by it: 1 as is, 2 shown as the colour, 3 with its Y turned over;
                    * the back end's: 4 and 5 its detail pass, 6 the smooth-normal pass (gfx_d3d12.c vn_replay): the draw's
-                   * interpolated normal out, no map */
+                   * interpolated normal out, no map; 7 the surface-colour pass (gfx_d3d12.c alb_replay): its stages' colour
+                   * with no light on it, for the lamp lights */
     uint8_t water; /* a zone's water tile drawn as VanaCore's water (gfx_hlsl_water.h) instead of the stage cascade: the tile's
                     * world position and the time ride in texture matrix 7, the settings after them and in matrix 6 (d3d8_water.h
                     * water_shade). 1 in its place in the world, opaque; 2 the water pass (water_pass): drawn after the world with
@@ -170,7 +176,16 @@ typedef struct GfxFsKey
     uint8_t rain; /* VanaCore's rain pass (d3d8_rain.h rain_pass): a screen-space draw after the world over copies of the scene's
                    * colour and depth (stages 6 and 7, as the water pass's) and the shelter map (stage 5): the streaks, the splashes,
                    * the wet ground (gfx_hlsl_rain.h emit_rain_fs) */
-    uint8_t pad[4]; /* (the Direct3D 12 back end's LibKey, this and GfxVsKey, is read in pairs of words: gfx_sun_cache.h lib_hash) */
+    uint8_t pom;  /* VanaCore's parallax (gfx_hlsl.c emit_pom), with a normal map (nmap 1 to 3; 4 and 5 for pom_refl): stage 6 holds stage 0's height map
+                   * (the height in its alpha, 1 the top) and stage 0's coordinates are walked into it along the view, so stones
+                   * stand up and hide what is behind them. d3d8.c sets 1 where there is a map; the back end makes it 0 with
+                   * [graphics.effects] pom off. The depth (pom_depth) is u.fogcolor.w (gfx_pom.h gfx_nmap_u) */
+    uint8_t pom_shadow; /* ... and the stones shade what is behind them from the sun (the game's own shaders: u.tfactor toward it) */
+    uint8_t uvrect; /* VanaCore's world-laid paving in one rectangle of an atlas (d3d8_kerb.h uvw_*): n, the first coordinate slot
+                     * the draw leaves unused - vin.t<n> the world's coordinates in repeats of the rectangle (xy) and its corner
+                     * (zw), vin.t<n+1>.xy its size. Where the game's coordinates (vin.t0) fall inside it, stage 0 reads the
+                     * world's instead, wrapped back into it at each sample (gfx_hlsl.c uvr_w); 0 none */
+    uint8_t pad[1]; /* (the Direct3D 12 back end's LibKey, this and GfxVsKey, is read in pairs of words: gfx_sun_cache.h lib_hash) */
 } GfxFsKey;
 
 /* The render pipeline beyond the functions: blending and the color write mask. */
@@ -212,7 +227,7 @@ typedef struct GfxU
     float params[4];  /* material power, alpha ref (0..255), fog start, fog end */
     float ambient[4]; /* D3DRS_AMBIENT */
     float tfactor[4];
-    float fogcolor[4];
+    float fogcolor[4]; /* (a normal-mapped draw's w: the parallax's depth, gfx_pom.h gfx_nmap_u) */
     float params2[4]; /* fog density */
     float vp[4];      /* viewport x, y, width, height: the XYZRHW mapping */
     int32_t vofs, pad0[3];
@@ -263,13 +278,28 @@ typedef struct GfxDraw
                          * spell, an ability: d3d8.c character_effect), at elight_actor's */
     uint8_t dlss5_skip; /* an additive draw DLSS 5 isn't to take as a light ([graphics.effects] dlss5_skip_tex: its texture's
                          * hash; Al'Taieu's portal pools): left out of its glow (gfx_d3d12.c el_emit, fx_dlssg) */
+    uint8_t sky_obj; /* the game's sun or moon while VanaCore's clouds are drawn (sky.c sky_object): laid on the scene less what
+                      * the clouds before it keep (gfx_d3d12_sky.h sky_obj_draw, sky_obj_lay) */
     uint8_t el_early; /* an additive effect's own model near the camera (a zone's door glow, made once, round the camera) drawn
                        * before the world's scene ended: the light from the effects takes it too (gfx_d3d12.c el_emit) */
+    uint8_t rain_fx; /* rain: VanaCore's drops and splashes (d3d8_rain.h particles_draw), the game's own rain (its texture,
+                      * rain_game_tex): left out of the reflections' effects while [graphics.effects] refl_no_rain (gfx_d3d12_rtfx.h) */
+    uint8_t fg_late; /* VanaCore's weathers' particles (d3d8_weather.h weather_draw) drawn after the scene's effects while frame
+                      * generation makes frames: held with the interface and drawn over DLSS's or FSR's output (gfx_d3d12.c
+                      * dlss_on_draw), out of frame generation's hudless, so it lays them on its frames as the real frame has
+                      * them, not moved with the ground behind them (snow smeared and doubled) */
+    uint8_t fx_wide; /* how wide a blended draw is, for the reflections' effects (d3d8.c fx_wide; gfx_d3d12_rtfx.h): 0 a thing a ray
+                      * meets whole, 1 too wide to lay its cover in them, 2 too wide for its light too (the sky's domes, a haze dish) */
     uint8_t is_char; /* a character's draw (players, NPCs, monsters and what they wear: d3d8.c is_character): the back end marks its
                       * pixels in the stencil while ao_chars needs them told from the world (gfx_d3d12.c cmask_usable) */
+    uint8_t game_water; /* a draw of the game's own water models (a pond's or a river's layers, a waterfall: d3d8.c water_model): the
+                         * back end marks its pixels in the stencil while the settling snow lies, and the snow lies on none of
+                         * them, nor on the bed seen through them (gfx_d3d12.c WATER_STENCIL, cmask_pass; gfx_d3d12_snow_hlsl.h) */
     uint8_t sought; /* a piece of the zone round the player, drawn by the game for the sun's maps alone whatever the camera sees
                      * (d3d8.c seek_note, VanaCore's caster pass): kept as a caster (gfx_d3d12.c caster_only), never drawn into
                      * the scene; 2 in world space (u.wvp its world matrix alone: a fixed-function draw), 1 through the camera */
+    uint8_t mover;  /* ... of a door or a lift (d3d8_set_seek's moves): drawn into the maps each frame with the moving casters,
+                     * never kept, so its shadow goes with it as it opens or rides (gfx_d3d12.c live_left_out) */
     uint16_t piece_draw; /* ... its place among its piece's draws, and the piece (the game's own: its address; vanacore_gfx_seek),
                           * 0 not the pass's: the sun's cache keeps each by these, once (gfx_sun_cache.h piece_see) */
     uint32_t piece;
@@ -307,6 +337,50 @@ typedef struct GfxDraw
     uint32_t ninst;
     const GfxInst* inst;
 } GfxDraw;
+
+/* isfinite for a float, inline: MSVC's isfinite is a call into the CRT (_fdtest), and the sun's casters run it some 25 times
+ * each a frame (sbox_basis, sbox_world, caster_at): at the outpost in the Sanctuary of Zi'Tah, about a millisecond a frame
+ * (2026-12-02). Finite: the exponent's bits not all set */
+static inline int gfx_finite(float x)
+{
+    union { float f; uint32_t u; } b;
+    b.f = x;
+    return (b.u & 0x7F800000u) != 0x7F800000u;
+}
+
+/* Texture Filtering ([graphics.effects] aniso: 0 the game's own, 1 trilinear, 2 to 16 anisotropic), laid over what the game
+ * asked for on the world's solid textures (not the interface's, not the sky's or effects' - which write no depth: the sky's
+ * clouds, mapped at steep angles near the horizon, flicker through an anisotropic filter as the camera turns), whatever filter
+ * it asked for; down a texture's chain only as far as it has been filled without a gap, so a level never uploaded isn't sampled
+ * (2026-11-27: it took only textures the game asked a linear filter for with every level filled). Texture Sharpness (tex_sharp,
+ * 0 to 10): the mips chosen up to 2 levels finer. Stage i of draw d; the scene's own target is left to the back end's scene
+ * filter. PROBE (2026-11-27, to come out): which of these the ground fails, five lines in the log. */
+void rt_log(const char* fmt, ...);
+static inline void gfx_world_filter(GfxSampler* sk, const GfxDraw* d, int i, int scene, uint32_t levels, uint32_t filled,
+                                    float aniso, float sharp)
+{
+    static uint32_t n[7], said; /* (PROBE) binds: not depth-writing, projected, scene, one level, gap at level 1, taken, all */
+    if (d->vs.rhw)
+        return;
+    const int why = !d->depth.zwrite ? 0 : d->fs.st[i].projected ? 1 : scene ? 2 : levels < 2 ? 3 : !(filled & 2u) ? 4 : 5;
+    ++n[why];
+    if (++n[6] % 200000 == 0 && said++ < 5)
+        rt_log("[recomp] Texture Filtering probe: of %u world binds, no depth write %u, projected %u, scene %u, one level %u, "
+               "level 1 never filled %u, filtered %u\n", n[6], n[0], n[1], n[2], n[3], n[4], n[5]);
+    if (why < 5)
+        return;
+    uint32_t ready = 0;
+    while (ready < levels && ready < 32 && ((filled >> ready) & 1u))
+        ++ready;
+    if (sharp > 0.0f)
+        sk->lod_bias = (int8_t)(-(sharp > 10.0f ? 10.0f : sharp) * 3.2f); /* (sixteenths of a level: 10 is 2 levels) */
+    if (!(aniso >= 1.0f))
+        return;
+    sk->mag = 2, sk->mip = 2, sk->min = aniso > 1.0f ? 3 : 2;
+    sk->max_aniso = (uint8_t)(aniso > 16.0f ? 16.0f : aniso);
+    if (ready < levels && (sk->lod_cap == 0 || sk->lod_cap > ready))
+        sk->lod_cap = (uint8_t)ready;
+}
 
 /* A piece's own part of a batched draw (GfxDraw.inst): GfxU's wvp, wv and wvit as they lie there (column after column, as
  * the HLSL reads a matrix), then GfxDraw.anchor. The vertex function reads the matrices by SV_InstanceID (gfx_hlsl.c), 208
@@ -378,9 +452,9 @@ int gfx_player_pool(float m[16]);
  * layers, drawn after them, had none and stood out unfogged against the fogged shore). The back ends keep it from the
  * composite's uniforms (fogc, fogp, up, sun, suncol: the same as FxU's), gfx_scene_done forgets it first (with the pool).
  * gfx_height_fog gives it as a draw's texture matrix 4 (GfxFsKey.hfog): fog colour and density at the camera's height;
- * falloff, most fog, scattering g, then the sun glow's colour (suncol times sun.w times fog_sun) in the 4th of each of the
+ * falloff, most fog, scattering g, then the sun glow's colour (suncol times sun.w times fog_sunlight / 5) in the 4th of each of the
  * last three rows; up; the sun's direction. 0 and nothing written when this frame's composite laid no fog. */
-void gfx_height_fog_keep(const float fogc[4], const float fogp[4], const float up[3], const float sun[4], const float suncol[3]);
+void gfx_height_fog_keep(const float fogc[4], const float fogp[4], const float up[4], const float sun[4], const float suncol[3]);
 int gfx_height_fog(float m[16]);
 /* The camera and light of a frame's 3D scene, as the scene effects need them. */
 /* the most zone lines a scene carries (the zone's; the effects draw the nearest) */
@@ -451,12 +525,14 @@ typedef struct GfxScene
      * whatever night is): [graphics.effects] day_night_warmth adds this times itself to the colour grade's warmth */
     float day_night;
     /* how far into the night the clock is, as night but whatever [graphics.effects] night is (0 indoors, and while the clock
-     * isn't known): the player's light darkens round its pool by day only (gfx_player_light), not at night with Night off */
+     * isn't known): the player's light lights its pool by this and darkens round it by day only (gfx_player_light), with Night
+     * on or off */
     float night_clock;
     /* the world's directional and ambient light raised by this share each, 0 none (d3d8_sun.c d3d8_brighten: night_bright,
      * night_bright_ambient, day_bright, indoor_bright): the shadows' sun_direct measures the light as it is drawn, so a moon made
      * as strong as the sun brings its shadows in as the sun's do */
     float brighten[2];
+    float inside; /* indoors, 0 to 1 (d3d8_sun.c d3d8_inside) */
     /* 1: VanaCore's water pass drew this frame over a copy of the depth taken before it (gfx_scene_snapshot) and the sun's shadows
      * are to leave it alone ([graphics] water.shadows 0, d3d8_water.h water_pass): fx_ao takes a pixel whose depth the pass
      * changed as lit, with no occlusion */
@@ -509,6 +585,14 @@ void gfx_scene_world_depth(GfxTex* depth);
  * the target itself. The back end keeps the two (made again at another size or format); w and h are the target's size. 0 when
  * there is nothing to copy (no device, a target not drawn with a depth of its own size): the water is then drawn without them. */
 int gfx_scene_snapshot(GfxTex* color, GfxTex** colour_copy, GfxTex** depth_copy, uint32_t* w, uint32_t* h);
+/* A screenshot of the scene without the game's interface (gfx_scene_shot.h; the MCP server's screenshot tool with ui false).
+ * gfx_scene_shot_want(1) asks for one: the back end copies the next frame's scene as the frame shows it - the game's own effects
+ * in it, made larger by the upscaler, graded - just before the game's interface goes into it or over it (the names over heads,
+ * then its windows on the back buffer); a frame without a scene takes none, and it stays asked for until gfx_scene_shot_want(0).
+ * gfx_scene_shot gives the copy: its size and D3D format (0 while none has been taken), and with pixels its rows in D3D's layout
+ * (as gfx_tex_read; waits for the GPU), after which it's let go. */
+void gfx_scene_shot_want(int on);
+int gfx_scene_shot(uint32_t* w, uint32_t* h, uint32_t* d3dfmt, void* pixels, uint32_t pitch);
 /* The world mirrored in a level of water, for VanaCore's water pass (d3d8_water_mirror.h): this frame's opaque world draws, as
  * the back end keeps them for the sun's maps (its casters), drawn again from the scene's camera mirrored about the level plane
  * y = level (the world's up is -y) into a target `scale` times the scene's viewport each way: what stands above the level alone
@@ -522,14 +606,32 @@ GfxTex* gfx_scene_mirror(const GfxTex* color, const GfxScene* s, float level, fl
  * 1 to 10 times 16; 0 no floor) and depth the floors' depth. The reflections keep to the kinds asked for ([graphics.effects]
  * refl_floors) where a floor lies at a pixel's depth. NULL: not drawn this frame; state says why the floors weren't: 0 not read
  * yet (the reflections wait), 2 the zone has none (any ground); 1 they're in id and depth. gfx_scene_floors_wanted: 1 while the
- * back end would use the floors (the reflections on, keeping to kinds of ground), so they're drawn only then. */
+ * back end would use the floors (the reflections on, keeping to kinds of ground), so they're drawn only then; 8 while it mirrors
+ * the game's effects into them (GfxDraw.fx_wide measured only then). */
 void gfx_scene_floors(GfxTex* id, GfxTex* depth, int state);
 /* the rain's wet ground this frame (d3d8_rain.h rain_mask_draw): its mask at the scene's size (red wet, green puddles, blue
  * open), how wet (0 to 1, eased), rain.reflect and rain.puddles; NULL none. Direct3D 12's floor reflections mirror the scene
  * there. _wanted: whether anything would read it */
 void gfx_scene_rain_mask(GfxTex* mask, float wet, float reflect, float puddles);
 int gfx_scene_rain_mask_wanted(void);
+/* the settling snow this frame (d3d8_snowfall.h): how far it has built on the world and on the characters (each 0 none to 1),
+ * and the rain's shelter map (NULL none) with at its corner's x, its reference height, its corner's z and its width in world
+ * units, then what the world's lit draws keep of the game's ambient and of its sun's or moon's light (Night: night_light)
+ * and weather.snow.relief, weather.snow.relief.scale and weather.snow.brightness (at[9] in all);
+ * ents the GFX_SNOW_ENTS characters nearest the camera, 4 floats each (NULL none): its x and z in the world, its own snow
+ * (what it shed while it moved is off it), its body's radius. A character that is none of them has the common `chars`. Direct3D
+ * 12's composite lays the coat (gfx_d3d12_snow_hlsl.h); called each scene, 0 and 0 with none */
+#define GFX_SNOW_ENTS 16
+void gfx_scene_snow(float world, float chars, GfxTex* shelter, const float* at, const float* ents);
+/* ... and the prints characters left in it and the paths they wore (d3d8_snowprints.h): the two maps (NULL none of that) with
+ * at[5] the shown middle's x and z in the world, the prints' clock and the paths' in ticks, and how much of the snow a bare
+ * path loses (0 to 1). Returns 1 where the back end lays them (Direct3D 12 with the effects on), else 0 and nobody keeps a
+ * map; called with NULLs to ask */
+int gfx_scene_snow_prints(GfxTex* prints, GfxTex* paths, const float* at);
 int gfx_scene_floors_wanted(void);
+/* The zone's collision as a bounding-volume tree (rtbvh.h; `bytes` of it, the triangles from `node_bytes`) for the ray-traced
+ * reflections (Direct3D 12, [graphics.effects] refl_rt): kept in a buffer the reflection shader walks. NULL or 0: let the last go */
+void gfx_scene_rt_geometry(const void* data, uint32_t bytes, uint32_t node_bytes, int scene, uint32_t attr_at, GfxTex* const* tex, uint32_t ntex);
 /* How far round the player VanaCore's caster pass (casters.cpp) has the game draw the zone's pieces for the sun's maps alone
  * (GfxDraw.sought), whatever the camera sees: the maps' reach; and in *stretch (when wanted) how far a piece's shadow reaches along
  * the ground for each unit of its height (the light's cosine over its sine, 3 at most), which the pass takes a tall piece from
@@ -559,14 +661,40 @@ typedef struct GfxSky
     float inv[16];  /* clip space to the dome's own: its world-view-projection inverted (D3D's row vectors, v * M) */
     float jitter[2]; /* DLSS's sub-pixel step its draws took (clip space, times w: GfxU.pad0's), taken back out */
     uint32_t vp[6]; /* the dome's viewport (D3DVIEWPORT8, as its draws had it) */
+    int behind;     /* 1: something is drawn already (an addon's, sky_addon_draw): the sky only where the depth is as cleared, as
+                     * the dome was tested against it */
     uint32_t nrings; /* 2 or more */
     float ring[GFX_SKY_RINGS];                    /* each ring's height, the sine of its elevation, from the lowest up */
     float color[GFX_SKY_RINGS][GFX_SKY_BEARINGS][4]; /* ... and its colour (rgba, 0..1) at each bearing: the first toward +z, then
                                                       * on toward +x (atan2(x, z)), in the dome's own space */
+    /* VanaCore's clouds ([graphics] sky.clouds, sky.c): a layer over the dome's colours. With them the whole view is drawn (below
+     * the horizon the dome's lowest ring carries on), not the dome's bands alone */
+    int clouds;           /* 1 drawn */
+    float cloud_cover;    /* how much of the sky they cover, 0 none to 1 all (the weather's, eased) */
+    float cloud_dark;     /* 0 white to 1 storm clouds */
+    float cloud_type;     /* what kind: 0 a flat deck, 0.5 heaps, 1 towers (the weather's, eased) */
+    float cloud_high;     /* the high wisps over them, 0 none to 2 many (the weather's times sky.clouds.streaks, eased) */
+    float cloud_phase;    /* ... and how far their slow change has come, 0 to 1 and round again (an hour a turn) */
+    float cloud_size;     /* their size, 1 as made */
+    float cloud_bright;   /* their brightness */
+    float cloud_wind[4];  /* how far the wind has carried them, in the layer's units (x, z), then the finer detail's own drift */
+    float cloud_height;   /* how high they are, 1 as made */
+    float cloud_below;    /* 1: the same shell of cloud under the camera too, seen looking down (the Sky zones: sky.clouds.below) */
+    float cloud_hide;     /* 1: none overhead (the Sky zones: sky.clouds.hide_upper) */
+    float cloud_below_sun; /* how much of the sun's light the clouds under the camera take with the sun overhead (sky.clouds.below.sun) */
+    float cloud_below_wisps; /* 1: the high wisps over the clouds under the camera too (sky.clouds.below.streaks) */
+    float sun_dir[3];     /* toward the game's sun (the moon by night), in the dome's space */
+    float sun_col[3];     /* ... and its light's colour */
 } GfxSky;
 /* 1 when drawn; 0 when it can't be (a back end without it: Direct3D 11; its shader not built yet). NULL: whether it could be now, the
  * shader's build started if it hasn't been - asked before the dome's first draw is skipped */
 int gfx_sky(const GfxSky* s);
+/* The sky alone, for VanaCore's water to mirror (gfx_hlsl_water_mirror.h): the scene's target copied just after gfx_sky drew
+ * into it, before the world, so nothing nearer covers it (the screen's own sky, found past what stands in front of it, drew the
+ * trees and statues over the sea turned about the horizon in the clouds' colour, and streaked the sea with the strip of sky at
+ * the screen's top when the camera looked down). want 1 asks for it over the next few seconds' frames; this frame's copy, or the
+ * frame before's, the size of the target it was taken from; NULL none (not asked for, no VanaCore sky: Direct3D 11, sky off) */
+GfxTex* gfx_sky_copy(int want);
 /* One scene-effect setting by its key in the settings file (fx, ao, fog, bloom, rays, ...). */
 void gfx_fx_set(const char* key, float v);
 /* The shadows' hours (gfx_dispatch.c): 1 while the clock is in the moon's hours, 18:00 to 06:00, outdoors (d3d8_sun.c, once a
@@ -630,13 +758,28 @@ int gfx_shutdown(void);
 /* the moon's size and brightness, a multiple each ([graphics.effects] moon_size, moon_brightness; 1 as the game draws it):
  * taken by d3d8.c's draw preparation, so with any renderer (gfx_fx_set, gfx_dispatch.c) */
 extern float g_gfx_moon_size, g_gfx_moon_bright;
+/* the sun's disc, drawn after the game's sun glow ([graphics.effects] sun_disc, its brightness, 0 off to 2; sun_disc_size, a
+ * multiple of the glow's radius; sun_disc_fade, how much of its radius the rim fades over, 0 to 1): d3d8_sundisc.h, any renderer */
+extern float g_gfx_sun_disc, g_gfx_sun_disc_size, g_gfx_sun_disc_fade;
+/* ... and how much of the game's own sun glow is left under it ([graphics.effects] sun_glow, 1 all of it to 0 none) */
+extern float g_gfx_sun_glow;
+/* ... and the haze round it and the line of it along the horizon at sunset ([graphics.effects] sun_haze, 0 to 2;
+ * sun_haze_size, times the disc's radius; sun_haze_line, 0 to 2; sun_haze_speed, how fast they move, 0 still) */
+extern float g_gfx_sun_haze, g_gfx_sun_haze_size, g_gfx_sun_haze_line, g_gfx_sun_haze_speed;
+/* ... and the heat shimmer: stripes through the disc's lower half and its edge swaying near the horizon ([graphics.effects]
+ * sun_shimmer, 0 none to 1) */
+extern float g_gfx_sun_shimmer;
 /* [graphics.effects] night, 0 to 1 (0 off): how dark the Vana'diel night makes the world's light (d3d8.c night_light), any
  * renderer (gfx_fx_set, gfx_dispatch.c); night_bright, 0 to 3 (0 off), how much brighter instead (the moon's light raised) */
 extern float g_gfx_night, g_gfx_night_bright;
-/* [graphics.effects] indoor_bright, 0 to 5 (0 off): how much brighter the world's light is indoors (the ambient and the zone's
- * fixed light raised: d3d8_night.h night_light); ambient_force, 0 to 1 (0 off): the least ambient light every lit draw of the
- * world has, day and night, indoors and out (Windower's game_forceambientlight, Ashita's /ambient) */
-extern float g_gfx_indoor_bright, g_gfx_ambient_force;
+/* [graphics.effects] indoor_light, -1 to 1 (0 as the game has it): the world's light indoors, 1 lower in a Mog House (d3d8_sun.c
+ * indoor_level). Over 0 brighter (d3d8_indoor_bright, 5 x it:
+ * the ambient and the zone's fixed light raised, d3d8_night.h night_light), under 0 darker (d3d8_indoor_dark: the same two
+ * lowered, so a cave or dungeon is lit by its lamps rather than by the zone's own glow). It was two settings, indoor_bright and
+ * indoor_dark, till 2026-12-01 (registry.cpp); their names are still the two ways' here and in the comments. ambient_force, 0 to
+ * 1 (0 off): the least ambient light every lit draw of the world has, day and night, indoors and out (Windower's
+ * game_forceambientlight, Ashita's /ambient) */
+extern float g_gfx_indoor_light, g_gfx_ambient_force;
 /* [graphics.effects] night_bright_ambient, 0 to 3 (0 off): Bright night's General lighting, the night's ambient raised (night_bright
  * itself raises the moon's light: d3d8_sun.c d3d8_brighten); with night_bright's switch (graphics.cpp) */
 extern float g_gfx_night_bright_ambient;
@@ -648,6 +791,8 @@ extern float g_gfx_day_bright;
 void gfx_quads_counts(uint32_t* quads, uint32_t* draws);
 /* [graphics.effects] batch: the zone's draws of one mesh sent together (gfx_batch), 0 or 1; off until it's proven in play */
 extern int g_gfx_batch;
+/* [graphics.effects] refl_walkable: only the floors one can walk on reflect (floors.c walk_scene), 0 or 1; on by default */
+extern int g_gfx_refl_walkable;
 /* The occlusion test ([graphics] occl; core/occlusion.cpp, gfx_d3d12_occl.h): each piece of the zone's first slot as a box in
  * the world, tested once a frame against the depth of the scene just drawn (Direct3D 12); what comes back, frames later, says which
  * were hidden behind what was drawn, and the core leaves those undrawn. The boxes are the core's (gfx_occl_boxes, a new set for a
@@ -676,6 +821,30 @@ extern int gfx_watching;
 extern uint32_t gfx_profile_epoch;
 uint64_t gfx_now_ns(void);
 void gfx_prof_front(uint64_t ns);
+/* VanaCore's own world, for the frame profile (/vana stats): what the CPU and the GPU do from gfx_work(w) on is w's, apart from
+ * the game's draws, till the next gfx_work (another one's from there) or gfx_work(-1). Nothing while the profile is off;
+ * no GPU time on Direct3D 11 (it has no profile). Named by vanacore_gfx_work_name; the GPU's parts (gfx_d3d12.c's GP_TRUESKY
+ * on) in this order */
+enum
+{
+    GFX_WORK_SKY,      /* True Sky (sky.c sky_flush; gfx_sky times its GPU part itself) */
+    GFX_WORK_GRASS,    /* Mass Grass (grass_scene) */
+    GFX_WORK_WATER,    /* VanaCore's water over the world (water_pass) */
+    GFX_WORK_RAIN,     /* the rain (rain_pass) */
+    GFX_WORK_WEATHER,  /* the weathers' particles (weather_pass, weather_draw) */
+    GFX_WORK_SETTLE,   /* the settling snow (snowfall_pass) */
+    GFX_WORK_TRAILS,   /* Snow Trails (snow_scene) */
+    GFX_WORK_BIRDS,    /* Mass Birds (birds_scene) */
+    GFX_WORK_FLOORS,  /* the zone's floors for the reflections (floors_scene) */
+    GFX_WORK_ZONEMESH, /* the zone's own meshes for the sun's maps (zonemesh_scene) */
+    GFX_WORK_N
+};
+void gfx_work(int work);
+/* ... the back end's half: from here the GPU's time is work's (a part of the scope it's in), and the part it was in is returned;
+ * work < 0: back to part `was` */
+int gfx_work_part(int work, int was);
+/* ... and each one's CPU time since the last take, in ns (the frame profile's, once a frame) */
+void gfx_work_take(uint64_t ns[GFX_WORK_N]);
 /* A draw dropped, and why (the profile line counts each reason). */
 enum
 {
@@ -692,3 +861,5 @@ enum
 void gfx_prof_skip(int reason);
 /* Time in a shim call (thunk_timer): counted for the thread that presents, the game's. */
 void gfx_prof_shim(uint64_t ns);
+
+#include "gfx_pom.h" /* the normal maps' and Stone Relief's keys and settings, both back ends' */

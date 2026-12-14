@@ -29,8 +29,10 @@
 #include "buttons.hpp"
 #include "buttonspace.hpp"
 #include "castbar.hpp"
+#include "console.hpp"
 #include "chatfont.hpp"
 #include "chatpages.hpp"
+#include "compat/ashita/xiuiplus.hpp"
 #include "hudwin.hpp"
 #include "gametext.hpp"
 #include "gameui.hpp"
@@ -52,6 +54,7 @@
 #include "outline.hpp"
 #include "phraselist.hpp"
 #include "pluginapi.hpp"
+#include "plugins.hpp"
 #include "profilewin.hpp"
 #include "raise.hpp"
 #include "scan.hpp"
@@ -115,6 +118,7 @@ bool g_in_text = false;   // a text handler running: lines it writes go straight
 bool g_writing = false;   // flush() writing VanaCore's own lines (injected)
 bool g_installed = false;
 bool g_injecting = false; // running a line from run()
+bool g_from_addon = false; // ... one an addon or plugin handed the game (kFromAddon)
 bool g_in_handler = false;
 bool g_lines_dropped = false;
 std::deque<std::pair<int, std::string>> g_waiting; // lines for the chat log, oldest first
@@ -130,7 +134,7 @@ bool is_shutdown(const char* line)
     return _strnicmp(line, kCommand, kLength) == 0 && (line[kLength] == '\0' || line[kLength] == ' ' || line[kLength] == '\t');
 }
 
-#include "chat_raw.h" // raw_command, handled_line: Ashita's /raw, and a plugin's /raw copy of a macro's line run in its place
+#include "chat_raw.h" // raw_command, handled_line, expand_alias: Ashita's /raw, a plugin's /raw copy of a macro's line, aliases
 
 int __cdecl parse_input(const char* line, int mode)
 {
@@ -138,8 +142,8 @@ int __cdecl parse_input(const char* line, int mode)
         return g_parse(raw, mode);
     // An alias (/alias /dt /lac fwd dt) is put in its command's place before anything else sees the line
     std::string expanded;
-    if (line != nullptr && aliases::expand(line, expanded))
-        line = expanded.c_str();
+    if (line != nullptr && expand_alias(line, expanded))
+        return 0;
     if (line != nullptr && is_shutdown(line))
         crash::shutting_down(); // its teardown faults every time: no crash dump for it
     if (line != nullptr && g_handler != nullptr && !g_in_handler) {
@@ -299,114 +303,13 @@ std::string timestamp()
     return stamp + " ";
 }
 
-// Whether the line starts with a stamp of ours already. The game hands a system line it was given back to its add-line method
-// (mode 190 copies for its other logs), by then with the stamp on; those aren't stamped again.
-bool has_stamp(const char* text)
-{
-    const char* at = text;
-    while ((at[0] == '\x1E' || at[0] == '\x1F') && at[1] != '\0')
-        at += 2;
-    const auto digits = [&](int least, int most) {
-        int count = 0;
-        while (count < most && at[count] >= '0' && at[count] <= '9')
-            ++count;
-        if (count < least)
-            return false;
-        at += count;
-        return true;
-    };
-    if (g_stamp_style != 2 && *at++ != (g_stamp_style == 1 ? '(' : '['))
-        return false;
-    if (!digits(1, 2) || *at++ != ':' || !digits(2, 2))
-        return false;
-    if (*at == ':' && (++at, !digits(2, 2)))
-        return false;
-    if (*at == ' ' && (at[1] == 'a' || at[1] == 'A' || at[1] == 'p' || at[1] == 'P'))
-        ++at;
-    if ((at[0] == 'a' || at[0] == 'A' || at[0] == 'p' || at[0] == 'P') && (at[1] == 'm' || at[1] == 'M'))
-        at += 2;
-    return g_stamp_style == 1 ? *at == ')' : g_stamp_style == 2 ? at[0] == ' ' && at[1] == '-' : *at == ']';
-}
+#include "chat_indent.h" // has_stamp, colour_hook, indent_hook (chat.noindent)
 ULONGLONG g_chatlog_checked = 0;
 std::string g_chatlog_name;
 std::wstring g_chatlog_path;
 FILE* g_chatlog_file = nullptr;
 
-// [client] chat.lineheight: the chat window's row spacing, 16 pixels in the game (FFXiMain's chat draw, 0x10160da0,
-// steps each row by an immediate 0x10: `add edi,-10h`, `sub edi,10h`, `add eax,-10h`, `sub edx,10h`). The four
-// immediates are patched in place, so the rows spread out (the window's own height stays: fewer rows show).
-constexpr int kLineHeightDefault = 16;
-constexpr int kLineHeightMax = 64;
-struct LineSite {
-    const char* pattern;
-    bool negative; // the immediate is the negated height (an `add`)
-    std::uintptr_t at = 0;
-};
-LineSite g_line_sites[4] = {
-    {"83 C7 F0 8B 4C 24 10 8D 54 24 14 8D 44 24 34 52 8B 49 18 50 E8", true},
-    {"83 EF 10 3B EB 7C ?? EB 08 8B 44 24 28 89 44 24 34 E8", false},
-    {"83 C0 F0 89 44 24 2C 8B 44 24 10 8D 4C 24 30 8D 54 24 34 51 8B 48 18 52", true},
-    {"83 EA 10 3B C1 89 44 24 14 89 54 24 2C 0F 8C ?? ?? ?? ?? E8", false},
-};
-bool g_line_found = false;
-int g_line_height = kLineHeightDefault;
-
-// The chat window's own sizing (0x10161490): its height is lines * 16 less 128 (8 rows' worth) over the base the window has
-// (`sub edi,8 ... shl edi,4` is (lines - 8) * 16). With another row spacing L the part per line is L: `imul edi,edi,L` and
-// `add edi,-128` take their places (the same bytes), so a full window is as tall as the lines in it.
-std::uintptr_t g_height_site = 0;
-void write_code(std::uintptr_t at, const void* bytes, size_t size);
-
-void apply_line_height(int height)
-{
-    if (!g_line_found || height == g_line_height)
-        return;
-    for (const LineSite& site : g_line_sites) {
-        auto* immediate = reinterpret_cast<std::uint8_t*>(site.at + 2);
-        DWORD old = 0;
-        if (!VirtualProtect(immediate, 1, PAGE_EXECUTE_READWRITE, &old))
-            continue;
-        *immediate = static_cast<std::uint8_t>(site.negative ? -height : height);
-        VirtualProtect(immediate, 1, old, &old);
-        FlushInstructionCache(GetCurrentProcess(), immediate, 1);
-    }
-    g_line_height = height;
-    if (g_height_site != 0) {
-        const bool game = height == kLineHeightDefault;
-        const std::uint8_t first[3] = {0x6B, 0xFF, static_cast<std::uint8_t>(height)}; // imul edi,edi,height
-        const std::uint8_t first_game[3] = {0x83, 0xEF, 0x08};                         // sub edi,8
-        const std::uint8_t second[3] = {0x83, 0xC7, 0x80};                             // add edi,-128
-        const std::uint8_t second_game[3] = {0xC1, 0xE7, 0x04};                        // shl edi,4
-        write_code(g_height_site, game ? first_game : first, 3);
-        write_code(g_height_site + 7, game ? second_game : second, 3);
-    }
-    log::write(L"Chat: row spacing %d px ([client] chat.lineheight)", height);
-}
-
-using ColourLookup = std::uint32_t(__cdecl*)(int id);
-ColourLookup g_colour_lookup = nullptr; // the game's own: the colour (four bytes) of text colour code `id`
-
-std::uint32_t __cdecl colour_hook(int id)
-{
-    if ((id & 0xFFFF) == kStampColourId)
-        return g_stamp_abgr;
-    return g_colour_lookup(id);
-}
-
-// chat.noindent: the hanging indent on the second line of a wrapped message isn't in the line's flags. The add-line method
-// (0x10127740) asks a table of message modes (0x1036c890: say, shout, tell, party, linkshell, system... the ones marked 1)
-// whether the mode indents, and hands that to the wrapper (0x10129f60, wrap mode 1: later lines get the indent string
-// 0x1036d128 and a narrower width). While add_line runs, that answer is no.
-using IndentLookup = std::uint32_t(__cdecl*)(std::uint32_t mode);
-IndentLookup g_indent_lookup = nullptr; // the game's own (also asked elsewhere, by 0x101361b0, which is left alone)
-int g_in_add_line = 0;                  // add_line is running: the game's add-line method is below us
-
-std::uint32_t __cdecl indent_hook(std::uint32_t mode)
-{
-    if (g_no_indent && g_in_add_line > 0)
-        return 0;
-    return g_indent_lookup(mode);
-}
+#include "chat_lineheight.h" // kLineHeightDefault, g_line_sites, g_height_site, g_expand_site, apply_line_height: row spacing
 
 // [client] menu.rows: how many options an NPC's selection menu shows at once (the game's is 3). FFXiMain's event choice
 // window (open 0x1014cb60, draw 0x1014cf70, cursor 0x1014ce40, keys 0x1014d1a0/0x1014d2a0) has the 3 in eight
@@ -559,6 +462,8 @@ short __fastcall on_button_hook(void* ctrl, void* edx, const int* point, char* e
     int mapped[2];
     if (buffwin::map_point(ctrl, point, mapped)) // buffs.scale: the status icons are drawn bigger or smaller than laid out
         return g_on_button(ctrl, edx, mapped, enabled);
+    if (hudwin::map_point(ctrl, point, mapped)) // <id>.scale: the window drawn bigger or smaller than laid out
+        point = mapped;
     const short found = g_on_button(ctrl, edx, point, enabled);
     if (found != -1 || point == nullptr || g_menu_want <= kMenuRowsDefault || !menu_window(ctrl))
         return found;
@@ -1221,6 +1126,10 @@ bool g_input_hide_addon = false;
 bool g_input_was_hidden = false; // input_hidden() as of the last frame: off again, the line goes back on the screen
 bool g_chat_pinned = false; // fancychat (not Show with legacy chat, not auto-hidden) keeps the game's chat windows closed
                             // (an addon's vana.gameui.hide('chat_log') is asked in chat_calc_hook)
+// The XIUI+ Ashita plugin (its file XIUIplus.dll) loaded and not crashed: it draws its own chat, so both logs are kept
+// closed the same way, as for fancychat. It skips the logs' draw itself, but under VanaCore a new line still opened them
+// over its chat (issue 33). Asked twice a second; with its own chat turned off the logs stay closed while it's loaded.
+bool g_chat_plugin = false;
 // [client] chat.hide=1, chat2.hide=1: log 1's or log 2's window kept closed the same way (the pin below) with no addon,
 // so it isn't seen: its lines never show, the chat line opening or Escape included. The chat line itself stays.
 bool g_chat_hide[2] = {};
@@ -1314,10 +1223,11 @@ int chat_log_of(const char* window)
     return -1;
 }
 
-// Whether log `which` (chat_log_of) is kept closed: by fancychat, [client] chat.hide / chat2.hide, or an addon's vana.gameui.hide
+// Whether log `which` (chat_log_of) is kept closed: by fancychat, XIUI+, [client] chat.hide / chat2.hide, or an addon's
+// vana.gameui.hide
 bool chat_log_pinned(int which)
 {
-    return which >= 0 && (g_chat_pinned || g_chat_hide[which] || gameui::hidden("chat_log"));
+    return which >= 0 && (g_chat_pinned || g_chat_plugin || g_chat_hide[which] || gameui::hidden("chat_log"));
 }
 
 void __fastcall chat_calc_hook(char* window, void* edx, char open)
@@ -1642,7 +1552,7 @@ void __fastcall ctrl_draw_hook(void* ctrl, void* edx)
     const char* layout = layout_of(ctrl);
     const chatfont::Area area(layout); // True Font: the text in it in its area's font (items.font, help.font, input.font)
     const macrotext::Window macro_bar(layout); // ... the macro bar's names and keys' labels VanaCore's own text, drawn whole
-    const labeltext::Window whole_labels(ctrl, layout); // ... and the Config windows' titles, settings' names and options
+    const labeltext::Window whole_labels(ctrl, layout); // ... and the Config and main menu windows' labels
     const listtext::Window whole_names(ctrl, layout);   // ... and the item lists' names (windows noted as they're drawn)
     const itemrarity::Details details(chatfont::details_window(layout) ? ctrl : nullptr); // tips.rarity: its item's colour
     // [client] window.corners: what the window draws inside its background (text, rows, item squares) kept inside its cut or
@@ -1653,6 +1563,7 @@ void __fastcall ctrl_draw_hook(void* ctrl, void* edx)
         CornerScope(const CornerScope&) = delete;
         CornerScope& operator=(const CornerScope&) = delete;
     } const corners;
+    const hudwin::Scaled scaled(ctrl); // [client] <id>.scale: drawn bigger or smaller about its anchor point
     left_out.drawn = true; // (the game's draw runs its calc itself)
     g_ctrl_draw(ctrl, edx);
     buffwin::leave_window(buff_outer);
@@ -1851,6 +1762,8 @@ void chatlog_refresh()
     if (!g_chatlog_ini.empty()) {
         int height = static_cast<int>(GetPrivateProfileIntW(L"client", L"chat.lineheight", kLineHeightDefault, g_chatlog_ini.c_str()));
         apply_line_height(height < 8 ? 8 : height > kLineHeightMax ? kLineHeightMax : height);
+        const int hold = static_cast<int>(GetPrivateProfileIntW(L"client", L"chat.hold", kHoldSecondsDefault, g_chatlog_ini.c_str()));
+        apply_hold_time(hold < 1 ? 1 : hold > kHoldSecondsMax ? kHoldSecondsMax : hold);
         const int rows = static_cast<int>(GetPrivateProfileIntW(L"client", L"menu.rows", kMenuRowsDefault, g_chatlog_ini.c_str()));
         apply_menu_rows(rows < kMenuRowsDefault ? kMenuRowsDefault : rows > kMenuRowsMax ? kMenuRowsMax : rows);
         const auto number = [](const wchar_t* key, double fallback, double low, double high) {
@@ -1948,7 +1861,7 @@ void chatlog_refresh()
         const int shadow = static_cast<int>(GetPrivateProfileIntW(L"client", L"chat.shadow.opacity", 80, g_chatlog_ini.c_str()));
         g_chat_shadow_opacity = (shadow < 0 ? 0 : shadow > 100 ? 100 : shadow) / 100.0f;
     }
-    g_no_indent = !g_chatlog_ini.empty() && GetPrivateProfileIntW(L"client", L"chat.noindent", 0, g_chatlog_ini.c_str()) != 0;
+    read_indents(); // (chat.noindent)
     const int history = g_chatlog_ini.empty() ? kHistoryDefault
                                               : static_cast<int>(GetPrivateProfileIntW(L"client", L"chat.history", kHistoryDefault, g_chatlog_ini.c_str()));
     g_history_limit = history < kHistoryRetail ? kHistoryRetail : history > kHistoryMax ? kHistoryMax : history;
@@ -2557,9 +2470,7 @@ void install()
     if (colours == 0 || !imports::detour(reinterpret_cast<ColourLookup>(colours), 9, &colour_hook, g_colour_lookup))
         log::write(L"Chat: FFXI's text colours weren't found in FFXiMain.dll: [client] chat.timestamps.color does nothing");
 
-    const std::uintptr_t indent = scan::find(game, "A1 ?? ?? ?? ?? 33 C9 66 85 C0 74 ?? 8B 54 24 04 81 E2 FF 00 00 00 0F BF C0 3B C2");
-    if (indent == 0 || !imports::detour(reinterpret_cast<IndentLookup>(indent), 7, &indent_hook, g_indent_lookup))
-        log::write(L"Chat: FFXI's wrapped line indent wasn't found in FFXiMain.dll: [client] chat.noindent does nothing");
+    install_indents(game);
 
     const std::uintptr_t draw_chat = scan::find(game, "83 EC 0C A1 ?? ?? ?? ?? 89 4C 24 00 53 55 8A 48 08 56 84 C9 57");
     if (draw_chat != 0)
@@ -2568,6 +2479,21 @@ void install()
     g_height_site = scan::find(game, "83 EF 08 8D 4C 24 28 C1 E7 04 66 2B 7E 26");
     if (g_height_site == 0)
         log::write(L"Chat: FFXI's chat window height wasn't found in FFXiMain.dll: it won't follow [client] chat.lineheight");
+    // the expanded log's rows: cdq; and edx,0Fh; mov [esi+5Ch],ecx; add eax,edx; mov dx,cx; [sar eax,4; add eax,17h]; push edx;
+    // mov edx,[esp+..]; mov [esi+58h],eax
+    const std::uintptr_t expand = scan::find(game, "99 83 E2 0F 89 4E 5C 03 C2 66 8B D1 C1 F8 04 83 C0 17 52 8B 54 24 ?? 89 46 58");
+    g_expand_site = expand != 0 ? expand + 12 : 0;
+    if (g_expand_site == 0)
+        log::write(L"Chat: FFXI's expanded log rows weren't found in FFXiMain.dll: expanded, its top rows go above it with [client] chat.lineheight");
+    // the expanded log's line selector: drawn (... sub dx,[esi+58h]; push ebp; lea ecx,[eax+3]; push edi; [shl edx,4]) and
+    // from the mouse (movsx eax,[esi+1Ah]; sub eax,[esp+1Ch]; [cdq ... sar ecx,4]; sub eax,ecx; cmp eax,1; mov [esi+1Ch],eax)
+    const std::uintptr_t selector = scan::find(game, "66 8B 56 1C 66 8B 46 14 66 2B 56 58 55 8D 48 03 57 C1 E2 04 66 03 56 1A 66 89 4C 24 18 66 8B 4E 18 6A 01 83 EA 0F 66 2B C8 66 89 54 24 1E 8B 54 24 1C 8D 44 11 F0 66 89 44 24 20 8B 4C 24 1E 83 C1 10");
+    g_selector_draw = selector != 0 ? selector + 17 : 0;
+    const std::uintptr_t pick = scan::find(game, "0F BF 46 1A 2B 44 24 1C 99 83 E2 0F 03 C2 8B C8 8B 46 58 C1 F9 04 2B C1 83 F8 01 89 46 1C");
+    g_selector_mouse = pick != 0 ? pick + 8 : 0;
+    if (g_selector_draw == 0 || g_selector_mouse == 0)
+        log::write(L"Chat: FFXI's log line selector wasn't found in FFXiMain.dll: with [client] chat.lineheight it steps 16 pixels");
+    find_row_sites(game);
 
     // the chat's layout (mov eax,[UI right/bottom]; push esi; push edi; mov edi,[UI left/top] ... its width at +0x32; the
     // resize call at +0x5a), and Config log settings' calls of it, after `mov ecx,[log 1]` and `mov ecx,[log 2]`
@@ -2794,7 +2720,9 @@ void set_text_handler(TextHandler handler)
 
 void write(int mode, std::string_view text, std::string_view source)
 {
-    log::write(L"%hs: %hs", std::string(source).c_str(), plain(text).c_str());
+    const std::string flat = plain(text);
+    log::write(L"%hs: %hs", std::string(source).c_str(), flat.c_str());
+    console::from_chat(mode, text, flat, source); // the /console window's line
     size_t start = 0;
     while (start <= text.size()) {
         size_t end = text.find('\n', start);
@@ -2846,6 +2774,23 @@ void run(int mode, std::string line)
     g_commands.emplace_back(mode, std::move(line));
 }
 
+// Ashita's and Windower's timestamp addons stamp the same lines (two times on each with both): held off while
+// chat.timestamps is on. From on_frame, outside any addon's Lua (chatlog_refresh also runs as an addon prints)
+namespace {
+void hold_timestamp()
+{
+    static int held = -1;
+    if (held == (g_stamps ? 1 : 0))
+        return;
+    held = g_stamps ? 1 : 0;
+    if (g_stamps)
+        addons::hold("timestamp", "VanaCore is adding timestamps to the chat log (/vana > Interface > Chat > Timestamps); "
+                                  "it loads again when they're off");
+    else
+        addons::release("timestamp");
+}
+} // namespace
+
 void on_frame()
 {
     if (!g_installed) {
@@ -2854,6 +2799,7 @@ void on_frame()
     }
     watch_logs_before(); // (before anything of VanaCore's moves a log)
     chatlog_refresh();
+    hold_timestamp();
     for (int index = 0; index < 2; ++index)
         if (log_moved(index))
             place_chat(index); // a new chat window (logging in, log 2 turned on) or UI area: put in place again
@@ -2866,6 +2812,8 @@ void on_frame()
         const int bits = addons::ask("fancychat", kFancyChatAsk);
         g_input_hide_addon = (bits & 1) != 0;
         g_chat_pinned = (bits & 2) != 0 && g_chat_calc != nullptr;
+        plugins::Details xiui;
+        g_chat_plugin = g_chat_calc != nullptr && plugins::details("XIUIplus", xiui) && !xiui.crashed;
         unlatch_legacy();
         set_place_rests((bits & 8) != 0);
         int left = 0, top = 0, right = 0, bottom = 0;
@@ -2880,11 +2828,19 @@ void on_frame()
     find_over();
     if (g_input_move && !input_hidden())
         place_input(false); // it's made again at the game's place each time it opens (hidden, the draw hook keeps it off the screen)
+    keep_line_room();
     g_menu_anchor = g_menu_patched && g_logs[0].global != nullptr ? *g_logs[0].global : nullptr;
     g_menu_anchor2 = g_menu_patched && g_logs[1].global != nullptr ? *g_logs[1].global : nullptr;
     int menu_x = 0, menu_bottom = 0;
-    if (g_menu_custom && ui_point(g_menu_px, g_menu_py, menu_x, menu_bottom))
+    if (g_menu_custom && ui_point(g_menu_px, g_menu_py, menu_x, menu_bottom)) {
+        // over the XIUI+ plugin's chat, where its "Keep menus above chat" would lift them (as hudwin's windows are,
+        // above_plugin_chat): it does every frame from wherever they're put, so they came up a frame here first. By the
+        // last one's size (their bottoms are put here, and the lift goes by the bottom)
+        menu_bottom -= xiuiplus::chat_lift(static_cast<unsigned>(std::max<short>(g_ui_end[0], 0)),
+                                           static_cast<unsigned>(std::max<short>(g_ui_end[1], 0)), menu_x, menu_bottom - g_menu_seen_h,
+                                           menu_x + g_menu_seen_w, menu_bottom);
         g_menu_x = menu_x, g_menu_bottom = menu_bottom;
+    }
     replace_menus(); // an open menu goes where the settings now put it
     publish_window_opacity();
     flush();
@@ -2911,9 +2867,11 @@ void on_frame()
             log::write(L"Chat: can't run \"%hs\": FFXI's command line isn't hooked", plain(line).c_str());
             continue;
         }
-        g_injecting = true;
-        parse_input(line.c_str(), mode);
+        g_injecting = (mode & kTyped) == 0;
+        g_from_addon = (mode & kFromAddon) != 0;
+        parse_input(line.c_str(), mode & ~(kTyped | kFromAddon));
         g_injecting = false;
+        g_from_addon = false;
     }
 }
 
@@ -2923,15 +2881,22 @@ void execute(int mode, const std::string& line)
         run(mode, line);
         return;
     }
-    const bool injecting = g_injecting;
+    const bool injecting = g_injecting, from_addon = g_from_addon;
     g_injecting = true;
-    parse_input(line.c_str(), mode);
+    g_from_addon = (mode & kFromAddon) != 0;
+    parse_input(line.c_str(), mode & ~kFromAddon);
     g_injecting = injecting;
+    g_from_addon = from_addon;
 }
 
 bool ready()
 {
     return g_parse != nullptr;
+}
+
+int line_height()
+{
+    return g_line_height;
 }
 
 void preview(const std::string& key, double value)
@@ -2966,6 +2931,7 @@ void preview(const std::string& key, double value)
         g_input_x = within(0, 100);
     else if (key == "input.y")
         g_input_y = within(0, 100);
+    hudwin::preview(key, value); // <id>.scale
 }
 
 namespace {
@@ -3244,6 +3210,11 @@ bool chat_addon_pinned()
     return g_chat_pinned;
 }
 
+bool chat_plugin_pinned()
+{
+    return g_chat_plugin;
+}
+
 bool raising()
 {
     return g_raise_over;
@@ -3273,6 +3244,29 @@ bool input_line(bool& open, std::string& text)
     if (length > kInputCapacity || !read(buffer, manager + kInputText, length))
         return true;
     text.assign(buffer, strnlen(buffer, length));
+    return true;
+}
+
+bool set_input_line(std::string_view text)
+{
+    // in the chat manager, after the line's text (Ashita's ashita.offsets.ini [chat.inputtext]): each buffer has
+    // kInputCapacity bytes
+    constexpr size_t kCaret = 0x7E30 + 0xA58;
+    constexpr size_t kParsed = 0x7E30 + 0x88C;
+    constexpr size_t kParsedLength = 0x7E30 + 0xA50;
+    constexpr size_t kDisplay = 0x7E30 + 0x6E04;
+    const std::uintptr_t manager = input_object();
+    if (manager == 0)
+        return false;
+    const size_t length = std::min(strnlen(text.data(), text.size()), kInputCapacity - 1);
+    const std::uint32_t stored = static_cast<std::uint32_t>(length);
+    for (const size_t at : {kInputText, kParsed, kDisplay}) {
+        auto* to = reinterpret_cast<char*>(manager + at);
+        std::memcpy(to, text.data(), length);
+        to[length] = 0;
+    }
+    for (const size_t at : {kInputLength, kCaret, kParsedLength})
+        std::memcpy(reinterpret_cast<void*>(manager + at), &stored, 4);
     return true;
 }
 

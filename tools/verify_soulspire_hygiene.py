@@ -3,8 +3,11 @@
 from __future__ import annotations
 
 import argparse
+import re
 import sys
 from pathlib import Path
+
+LEGACY_NAMESPACE_RE = re.compile(r"\b(overlords?xi|overlords|overlords_[a-z0-9_]+|ox_combat_session)\b", re.IGNORECASE)
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -19,25 +22,43 @@ REPLACED_BRANDING_ASSETS = {
 
 # Upstream proprietary Vekien artwork that must be deleted (not distributed).
 FORBIDDEN_UPSTREAM_ARTWORK = [
+    "assets/appbg.png",
     "assets/banner.png",
+    "assets/discord_cover.png",
     "assets/download.png",
+    "assets/download_retail.png",
     "assets/logo_text.png",
     "assets/logo_text_transparent.png",
+    "assets/play.png",
+    "assets/pol.png",
     "addons/vanacore/vana/banner.png",
+    "app/res/VanaCore.ico",
+    "app/res/background.jpg",
+    "app/res/logo.png",
+    "app/res/pol.png",
+    "app/res/server_catseyexi.png",
+    "installer/background.png",
+    "installer/logo.png",
+    "installer/wizard.png",
 ]
 
 FORBIDDEN_FILES = [
+    ".github/workflows/app.yaml",
+    ".github/workflows/installer.yaml",
     ".github/workflows/release.yaml",
     ".github/workflows/promote.yaml",
+    ".github/scripts/bundle_app.ps1",
     ".github/scripts/push_build.py",
 ]
 
 BASE_FORBIDDEN_STRINGS = [
     ("src/launcher/settings.hpp", "server.catseyexi.com"),
     ("src/launcher/main.cpp", "CatsEyeXI"),
+    ("src/core/dllmain.cpp", " - CatsEyeXI"),
     ("src/core/pivot.cpp", 'L"catseyexi"'),
     ("src/core/discord.cpp", "1560327334966337547"),
     ("src/core/discord.cpp", '"CatsEyeXI"'),
+    ("src/core/discord.cpp", "App::CatsEyeXI"),
     ("src/core/gmicons_staff.h", "server.catseyexi.com"),
     ("src/core/gmicons_staff.h", "kCatsEyeXI"),
     ("addons/vanacore/vana/data.lua", "'catseyexi'"),
@@ -59,10 +80,21 @@ BASE_REQUIRED_MARKERS = [
     ("src/launcher/main.cpp", "--password-stdin"),
     ("src/launcher/main.cpp", "read_password_stdin"),
     ("src/launcher/main.cpp", "SecureZeroMemory"),
+    ("src/launcher/main.cpp", "plaintext_password_in_ini"),
     ("src/core/pivot.cpp", 'L"soulspirexi"'),
+    ("src/core/VanaCore.Core.rc", '"CompanyName", "SoulspireXI"'),
+    ("src/core/VanaCore.Core.rc", "SoulspireXI Client"),
+    ("README-SOULSPIRE-EXPERIMENTAL.txt", "79a4c6f668fbe9260bf9c5e55f22192b70adaead"),
     ("LICENSING.md", "https://github.com/Infomatictek/soulspirexi-client"),
-    ("LICENSING.md", "04545ec52120c2df527ac3c0c4ab32392cfc10c5"),
+    ("LICENSING.md", "79a4c6f668fbe9260bf9c5e55f22192b70adaead"),
+    ("src/core/loader_lobby.h", "verify_lobby_peer_key"),
+    ("src/launcher/settings.hpp", "key_check = true"),
 ]
+
+BASE_FORBIDDEN_STRINGS.extend([
+    ("src/core/loader_lobby.h", "going on"),
+    ("src/launcher/settings.hpp", "key_check = false"),
+])
 
 COMPAT_REQUIRED_MARKERS = [
     ("src/core/lua_api.hpp", "ashita_interface = 4.30"),
@@ -143,12 +175,32 @@ def main() -> int:
         elif rel.endswith(".png") and p.stat().st_size > 500_000:
             errors.append(f"Suspiciously large PNG ({p.stat().st_size}B) at {rel} — verify Vekien logo was replaced")
 
+    # BRAND-001 / DEC-033 permanent SoulspireXI namespace hygiene across Soulspire-owned client sources
+    for scan_dir in ("src/core/soulspire", "src/launcher"):
+        base = ROOT / scan_dir
+        if not base.is_dir():
+            continue
+        for p in sorted(base.rglob("*")):
+            if not p.is_file() or p.suffix.lower() not in (".h", ".hpp", ".c", ".cpp", ".ini", ".txt"):
+                continue
+            txt = p.read_text(encoding="utf-8", errors="replace")
+            hits = sorted({m.group(0) for m in LEGACY_NAMESPACE_RE.finditer(txt)})
+            if hits:
+                errors.append(
+                    f"BRAND-001 legacy namespace identifier(s) {', '.join(hits)} found in {p.relative_to(ROOT).as_posix()}"
+                )
+
     if args.package_dir is not None:
         pkg = args.package_dir
-        for req in ("VanaCore.exe", "VanaCore.Core.dll", "LICENSE.txt", "LICENSING.md", "THIRD_PARTY_NOTICES.md",
+        for req in ("VanaCore.exe", "VanaCore.Core.dll", "LuaCore.dll", "LICENSE.txt", "LICENSING.md", "THIRD_PARTY_NOTICES.md",
                     "vanacore.soulspire-minimal.ini", "README-SOULSPIRE-EXPERIMENTAL.txt", "scripts/boot.txt"):
             if not (pkg / req).is_file():
                 errors.append(f"Built package missing required file: {req}")
+        for forbidden_pkg in ("ffximain_functions.bin", "VanaCore.Core.map"):
+            if (pkg / forbidden_pkg).exists():
+                errors.append(f"Built package must not ship private/profiler file: {forbidden_pkg}")
+        if (pkg / "addons" / "vanacore" / "libs" / "gamedata").exists():
+            errors.append("Built package must not ship un-cleared game-derived addons/vanacore/libs/gamedata tables")
         if (pkg / "dlss" / "nvngx_dlssnr.dll").exists():
             errors.append("Built package must NEVER contain unreleased nvngx_dlssnr.dll")
 

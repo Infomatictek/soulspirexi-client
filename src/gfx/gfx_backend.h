@@ -46,17 +46,25 @@
     X(void, scene_world_depth, (GfxTex * depth), (depth))                                                              \
     X(int, scene_snapshot, (GfxTex * color, GfxTex * *colour_copy, GfxTex * *depth_copy, uint32_t * w, uint32_t * h),    \
         (color, colour_copy, depth_copy, w, h))                                                                        \
+    X(void, scene_shot_want, (int on), (on))                                                                           \
+    X(int, scene_shot, (uint32_t * w, uint32_t * h, uint32_t * d3dfmt, void* pixels, uint32_t pitch),                  \
+        (w, h, d3dfmt, pixels, pitch))                                                                                 \
     X(GfxTex*, scene_mirror, (const GfxTex* color, const GfxScene* s, float level, float scale, float reach),          \
         (color, s, level, scale, reach))                                                                               \
     X(void, scene_floors, (GfxTex * id, GfxTex * depth, int state), (id, depth, state))                                \
     X(int, scene_floors_wanted, (void), ())                                                                            \
+    X(void, scene_rt_geometry, (const void* data, uint32_t bytes, uint32_t node_bytes, int scene, uint32_t attr_at, GfxTex* const* tex, uint32_t ntex), (data, bytes, node_bytes, scene, attr_at, tex, ntex))      \
     X(void, scene_rain_mask, (GfxTex * mask, float wet, float reflect, float puddles), (mask, wet, reflect, puddles))  \
     X(int, scene_rain_mask_wanted, (void), ())                                                                         \
+    X(void, scene_snow, (float world, float chars, GfxTex * shelter, const float* at, const float* ents), (world, chars, shelter, at, ents))   \
+    X(int, scene_snow_prints, (GfxTex * prints, GfxTex* paths, const float* at), (prints, paths, at))                  \
     X(float, seek_reach, (float* stretch), (stretch))                                                                  \
     X(int, sun_record, (const char* path, uint32_t max_mb), (path, max_mb))                                            \
     X(void, glow, (GfxTex * src, const float* tint), (src, tint))                                                      \
     X(void, glow_over_grass, (GfxTex * color, GfxTex * depth), (color, depth))                                         \
     X(int, sky, (const GfxSky* s), (s))                                                                                \
+    X(GfxTex*, sky_copy, (int want), (want))                                                                           \
+    X(int, work_part, (int work, int was), (work, was))                                                                \
     X(void, dlss_set, (int quality, const wchar_t* helper, const wchar_t* log), (quality, helper, log))                \
     X(int, dlss_jitter, (float* ndc), (ndc))                                                                           \
     X(int, dlss_state, (char* message, int size), (message, size))                                                     \

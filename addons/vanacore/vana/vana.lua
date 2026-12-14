@@ -11,17 +11,18 @@ In game (//vana works the same):
   /vana scale 2           makes it twice its usual size (1 puts it back; 0.5 to 3, or 50% to 300%)
   /vana layout            the Addons page's Layout: addons' windows on screen
   /vana toggles           the Graphics page's Toggles: each effect switched on and off, one at a time (/vana layers too)
+  /vana toggle shadows    switches one of them from the chat, a bind or a macro (on or off after it sets it; alone, the names)
   /vana gamepad           the Client page's Gamepads (/gamepad too)
   /vana pivot             the Pivot page: the DAT overlays (/pivot too)
   /vana hud               the HUD page: the grid and the HUD presets
-  /vana preset <name>     loads the Graphics, Effects and Experimental preset of that name (a scripts\boot.txt line can); alone, Presets
+  /vana preset <name>     loads the Graphics preset of that name (a scripts\boot.txt line can); alone, Presets
   /vana hudpreset <name>  loads the HUD and Game Options preset of that name; alone, the HUD page at its Presets
   /hud [element]          the HUD Manager (hud.lua): every game window's box, and the one picked's settings
   /hud addons             the HUD Manager in its Addon View: the addons' windows' boxes; /hud <addon> at that one
   /vana hud manager       the HUD Manager opened or closed, as /hud (the game's Config > HUD runs it)
   /vana commands          the Client page's Commands: VanaCore's commands, each switched on or off ([commands])
   /vana boot              the Client page's Boot.txt: scripts\boot.txt in a box to edit and save
-  /vana install [file]    installs an addon package (.vcaddon): what's in it shown first; alone, Windows' Open dialog
+  /vana install [file]    installs an addon or plugin package (.vcaddon): what's in it shown first; alone, Windows' Open dialog
   /vana reset ui          moves every addon's and plugin's window to the top-left corner (0,0)
   /vana grass capture     Mass Grass: the plants around you into the library (list, reload)
   /vana help <addon>      opens it at that addon's (or plugin's) read me and details
@@ -37,7 +38,7 @@ shows one as a string to copy (or saves a .json), Import takes either, with the 
 
 addon.name    = 'vana'
 addon.author  = 'Vekien'
-addon.version = '2.0'
+addon.version = '2.4'
 addon.desc    = "VanaCore's window: what's running, and its settings."
 
 local imgui = vana.imgui
@@ -55,6 +56,7 @@ local M = {}
 local st = {
     open = false,
     minimised = false, -- the window shrunk to its tile, a 64 x 64 square with the logo in it (the minimize button); a click opens it again
+    time_open = false, -- the Time of Day bar shown under the header (its clock icon)
     tile_at = nil,     -- { x, y }: where the tile goes at the next frame (its saved place or the window's top right corner, the first minimize)
     tile_placed = false, -- the tile has been put somewhere this session: ImGui keeps it there from then on
     tile_press = nil,  -- { x, y }: where the mouse pressed the tile (let go without moving: the window opens; moved: it was dragged)
@@ -108,12 +110,15 @@ load_module('draw')
 load_module('data')
 load_module('share') -- a preset as a string, and addons' windows fitted to another screen
 load_module('addons') -- the Addons and Plugins pages' list (in data.lua's place) and each one's help
+load_module('weatherpreview') -- Weather preview's weather held through the game too: its sky, fog and light
 load_module('install') -- the addon package prompt (a .vcaddon opened, or dropped in addons\install)
 load_module('debug') -- the Debug window (/vana debug): debug views, DLSS crash tests, frame recording
 load_module('gamepadtest') -- the Gamepad Test window (/gamepad test): buttons, sticks and stats of each controller
 load_module('hud') -- the HUD Manager window (/hud): the game windows' boxes and the one picked's settings
-load_module('copy') -- Client > Characters' copies of the Main's settings, addons and windows to the Alts
+load_module('copy') -- Client > Characters' copies of one character's settings, addons and windows to others
+load_module('characters') -- Client > Characters' list: every character logged in on this PC, groups, waiting copies
 load_module('partypreview') -- Party / Alliance's Preview: made-up members in the party and alliance lists
+load_module('relief') -- Stone Relief's textures: the Mods page's Textures line, and VanaStore's Downloads when they're missing
 load_module('zonename') -- the zone's name in the middle of the screen when you zone in (Mods > Zones > Zone Name)
 -- PLAYER-CMD-001: upstream /vana2 prototype UI mockup is intentionally not loaded in SoulspireXI player builds.
 
@@ -181,15 +186,13 @@ do
     for _, tab in ipairs(M.TABS) do
         local pages = add(tab)
         if tab.name == 'Game Options' then
-            -- Experimental, under Game Options: the Graphics tab's experimental panels, moved here (EXPERIMENTAL)
-            local experimental = { id = 'experimental', name = 'Experimental', icon = 'flask', tab = M.tab_named('graphics'), virtual = true,
-                                   aliases = { 'water', 'glow', 'elight', 'reflections', 'refl', 'normalmap', 'normals' }, buttons = {}, color = P.experimental, preset_pick = true }
-            PAGES[#PAGES + 1] = experimental
-            pages[#pages + 1] = experimental
-            -- Mods, after Game Options: the Graphics tab's Mass Grass and Snow Trails and Game Options' Loading Screen, moved
+            -- (the Experimental page, the Graphics tab's experimental panels under a heading of their own, is gone since
+            -- 2026-11-27: Water Shader is the Mods page's, Normals (WIP) Graphics' own)
+            -- Mods, after Game Options: the Graphics tab's Mass Grass, Snow Trails, Weather Effects and Water Shader and Game
+            -- Options' Loading Screen, moved
             -- here (MOVED_PANELS, MOVED_OPTIONS); a tab in the header
             local mods = { id = 'mods', name = 'Mods', icon = 'wand', tab = M.tab_named('graphics'), virtual = true,
-                           aliases = { 'grass', 'snow', 'loadscreen', 'zonelines', 'zones', 'zone', 'zonename' }, buttons = {}, preset_pick = true }
+                           aliases = { 'grass', 'snow', 'weather', 'water', 'sky', 'loadscreen', 'zonelines', 'zones', 'zone', 'zonename', 'birds' }, buttons = {}, preset_pick = true }
             PAGES[#PAGES + 1] = mods
             pages[#pages + 1] = mods
         end
@@ -199,8 +202,12 @@ end
 -- the Graphics tab's panels shown on another page instead, by their heading: that page and their order there (Reflections
 -- and Glow Effects: Graphics' own). Mass Grass and Snow Trails: the Mods page's (Mass Grass was Game Options' last sub-tab
 -- from 2026-11-06, the Experimental page's before)
-local MOVED_PANELS = { ['Water Shader (Experimental)'] = { 'experimental', 1 }, ['Normal maps (Experimental)'] = { 'experimental', 2 },
-                       ['Snow Trails (Experimental)'] = { 'mods', 2 }, ['Mass Grass'] = { 'mods', 1 } }
+local MOVED_PANELS = { ['Snow Trails'] = { 'mods', 2 }, ['Mass Grass'] = { 'mods', 1 },
+                       ['Weather Effects'] = { 'mods', 3 }, -- (Graphics' till 2026-11-27)
+                       ['Water Shader'] = { 'mods', 4 }, -- (the Experimental page's till 2026-11-27)
+                       ['Stone Relief (WIP)'] = { 'mods', 5 },
+                       ['True Sky'] = { 'mods', 6 }, -- (2026-11-29)
+                       ['Mass Birds'] = { 'mods', 7 } } -- (2026-12-04)
 -- the Game Options tab's sections shown on the Mods page instead, by their heading (after the Graphics tab's)
 local MOVED_OPTIONS = { ['Zones'] = true, ['Loading Screen'] = true, ['Sparkles'] = true }
 -- the pages showing them, which a Graphics preset reads too (preset_keys)
@@ -239,9 +246,28 @@ local function page_rows(page)
         -- rows first, which files these: graphics_to_mods, options_to_mods)
         page_rows(page_named('graphics'))
         page_rows(page_named('options'))
-        rows = {}
+        -- its sections (a heading and its rows to the next) in A-Z order by heading, whichever tab they came from
+        -- (2026-12-04; MOVED_PANELS' order numbers no longer place them here); rows before the first heading stay first
+        local lead, sections, section = {}, {}, nil
         for _, list in ipairs({ st.rows.graphics_to_mods or {}, st.rows.options_to_mods or {} }) do
             for _, row in ipairs(list) do
+                if row.kind == 'header' then
+                    section = { name = (row.text or ''):lower(), at = #sections + 1 }
+                    sections[#sections + 1] = section
+                end
+                local into = section or lead
+                into[#into + 1] = row
+            end
+        end
+        table.sort(sections, function (a, b)
+            if a.name ~= b.name then
+                return a.name < b.name
+            end
+            return a.at < b.at
+        end)
+        rows = lead
+        for _, s in ipairs(sections) do
+            for _, row in ipairs(s) do
                 rows[#rows + 1] = row
             end
         end
@@ -512,9 +538,6 @@ local function load_settings()
     if ok and type(saved) == 'table' and saved.sidebar == false then
         st.sidebar = false
     end
-    if ok and type(saved) == 'table' and saved.layout == 'hybrid' then
-        st.hybrid = true -- the header-and-tabs layout (/vana3), kept until /vana classic
-    end
     if ok and type(saved) == 'table' and type(saved.size) == 'table' and tonumber(saved.size[1]) and tonumber(saved.size[2]) then
         st.size = { tonumber(saved.size[1]), tonumber(saved.size[2]) }
     end
@@ -526,8 +549,9 @@ local function load_settings()
         end
     end
     if ok and type(saved) == 'table' and type(saved.sub) == 'table' then
+        -- each page opens at the sub-tab it was last on, but Client: always at its VanaCore (its first) at a game's start
         for id, title in pairs(saved.sub) do
-            if type(id) == 'string' and type(title) == 'string' then
+            if type(id) == 'string' and type(title) == 'string' and id ~= 'client' then
                 st.sub[id] = title
             end
         end
@@ -557,9 +581,6 @@ local function save_settings()
     f:write("-- The /vana window's settings (written by it)\nreturn {\n")
     if not st.sidebar then
         f:write('    -- the list of pages hidden\n    sidebar = false,\n')
-    end
-    if st.hybrid then
-        f:write("    -- the layout with the pages as tabs in a header (/vana3; /vana classic is the old one)\n    layout = 'hybrid',\n")
     end
     if st.size ~= nil then
         f:write(string.format("    -- the window's size, dragged at its resize corner (at 100%%)\n    size = { %d, %d },\n", st.size[1], st.size[2]))
@@ -637,7 +658,6 @@ local QUALITY = {
         [FX .. '.sun_distance'] = { '60', '80', '', '150' },
         [FX .. '.ao.enabled'] = { '0', '', '', '' },
         [FX .. '.ao_quality'] = { '0', '0', '', '4' }, -- (the default is Max, the 24 taps: Low and Medium keep the taps they had; 4 is 32, past Max: the box lights none)
-        [FX .. '.ao_rings'] = { '', '', '', '0' },
         [FX .. '.sun_rings'] = { '', '', '', '0' },
         [FX .. '.fog.enabled'] = { '0', '', '', '' },
         [FX .. '.bloom.enabled'] = { '0', '', '', '' },
@@ -751,7 +771,7 @@ end
 
 local PRESET_KINDS = {
     graphics = { pages = { graphics = true, experimental = true }, file = 'vanacore.presets.ini', key = 'preset', state = st.presets,
-                 ext = 'gfx', note = 'Named sets of the Graphics and Experimental settings.', what = 'Graphics and Experimental', where = 'Graphics' },
+                 ext = 'gfx', note = 'Named sets of the Graphics settings.', what = 'Graphics', where = 'Graphics' },
     hud = { pages = { hud = true, options = true }, without = 'Options', file = 'vanacore.hudpresets.ini', key = 'hud.preset', ext = 'hud',
             state = { list = {}, read = false, name = { '' } }, note = 'Named sets of the HUD and interface settings.',
             what = 'HUD and interface', where = 'HUD' },
@@ -822,6 +842,36 @@ local function read_presets()
         end
     end
     file:close()
+    for _, e in ipairs(presets.list) do
+        M.old_preset_keys(e.values)
+    end
+end
+
+-- A preset's keys from before (2026-11-27) as they are now, as registry.cpp move_old_keys moves vanacore.ini's: the height
+-- fog's fog_sun (0 to 2) is fog_sunlight (0 to 10: times 5), fog_g fog_glow (low, medium or high where it's one of theirs)
+function M.old_preset_keys(values)
+    local function glow(v)
+        local n = tonumber(v)
+        if n == nil then
+            return v
+        end
+        return math.abs(n - 0.95) < 0.001 and 'low' or math.abs(n - 0.75) < 0.001 and 'medium'
+            or math.abs(n - 0.6) < 0.001 and 'high' or v
+    end
+    local function times5(v)
+        local n = tonumber(v)
+        return n ~= nil and string.format('%g', n * 5) or v
+    end
+    for _, m in ipairs({ { 'fog_sun', 'fog_sunlight', times5 }, { 'fog_g', 'fog_glow', glow } }) do
+        local old, new = 'graphics.effects.' .. m[1], 'graphics.effects.' .. m[2]
+        if values[old] ~= nil then
+            if values[new] == nil then
+                values[new] = m[3](values[old])
+            end
+            values[old] = nil
+        end
+    end
+    return values
 end
 
 -- the preset the account has loaded: [vana] preset in its settings file, kept across sessions. Nil if none, or if the
@@ -892,7 +942,7 @@ end
 
 -- the keys a preset holds: every setting of its pages that resets, but PRESET_SKIP's and the kind's `without` tab's (`all`:
 -- that tab's too, for Characters' copies); a Graphics panel shown on another page (Game Options' Mass Grass) is the page
--- its row.preset_page names
+-- its row.preset_page names. Never a row.no_preset's (Graphics > Display, Game Options > Settings: data.lua)
 local function preset_keys(all)
     local keys, seen = {}, {}
     for _, page in ipairs(PAGES) do
@@ -900,7 +950,7 @@ local function preset_keys(all)
             for _, whole in ipairs(with_assets(page_rows(page))) do
                 local home = whole.preset_page or page.id
                 for _, row in ipairs(whole.parts or { whole }) do -- (a chat window's place: its sliders and switch)
-                    if M.resettable(row) and row.section ~= 'layout' and row.section ~= 'gamepads'
+                    if M.resettable(row) and row.section ~= 'layout' and row.section ~= 'gamepads' and not whole.no_preset
                        and (all or whole.old_tab == nil or whole.old_tab ~= preset_kind.without) then
                         local full = row.section .. '.' .. row.key
                         if (PRESET_PAGES[home] or preset_moved(page.id, full)) and not PRESET_SKIP[full] and not seen[full] then
@@ -916,7 +966,7 @@ local function preset_keys(all)
 end
 
 -- Client > Characters' copies (copy.lua): the settings each sends. 'graphics': a Graphics preset's (the Graphics and
--- Experimental pages, Mass Grass) and Client > Game's renderer, background resolution, frame rate and picture rows (not the
+-- Experimental pages, Mass Grass) and Graphics > Display's renderer, background resolution, frame rate and picture rows (not the
 -- window's mode, resolution or place: the Alt's own). 'options': a HUD preset's and the rest of Game Options (the world,
 -- camera, trusts, zone lines and damage numbers rows a HUD preset leaves out). With each, the loaded preset's name.
 -- { { section, key, restart } }, an effect's switch (<key>.enabled) after its strength.
@@ -1238,6 +1288,8 @@ local function open_folder(path)
         shell32.ShellExecuteA(nil, 'open', path, nil, nil, 1)
     end)
 end
+-- (data.lua's too: the DLSS panel's log buttons open a file with it, as Windows opens it)
+M.open_path = open_folder
 
 -- Addons' windows as they're placed now, for a preset to carry with the screen they're placed on ({ w, h }): every one that's
 -- showing (moved or scaled or not) and those config\layout.json has, not this window's own. nil, nothing, when VanaCore can't say.
@@ -1445,7 +1497,7 @@ local function store_preset(data)
         st.presets.list[#st.presets.list + 1] = entry
     end
     entry.saved = data.saved
-    entry.values = data.values
+    entry.values = M.old_preset_keys(data.values)
     if write_presets() then
         st.flash = { name = entry.name, what = 'imported', at = clock() }
     end
@@ -1488,7 +1540,7 @@ end
 -- Rows
 -------------------------------------------------------------------------------
 
-local ROW_H = 27
+local ROW_H = 31
 local CONTROLS_H = 70 -- a controls row's panel (the HUD's Settings: what the mouse does to the boxes)
 local FILTER_GAP = 8 -- above the Addons and Plugins pages' search row
 local PAD = 18     -- the sidebar's margin, and the page's title line's
@@ -1496,9 +1548,6 @@ local LEFT = 12    -- the page's margin on the left: the names and the body
 local RIGHT = 9    -- the page's margin on the right
 local PAD_ROW = 40 -- a gamepad's line: its name, its id under it
 local LAYOUT_TITLE_W = 96 -- the Layout page's window names, before their X, Y and Scale
--- Client > Characters (draw_transfer): the Main's and the Alt's cards, the arrows down between them and the copies' buttons
-local TRANSFER_CARD, TRANSFER_ARROW, TRANSFER_BUTTON = 46, 24, 28
-local TRANSFER_H = 4 + TRANSFER_CARD * 2 + TRANSFER_ARROW * 2 + TRANSFER_BUTTON + 6
 -- Graphics > Toggles: a chip a layer, three to a line (LAYER_GAP between them)
 local LAYER_H, LAYER_COLS, LAYER_GAP = 22, 3, 4
 -- Client > Boot.txt (textfile.draw): the box's height and the line under it with Save; one table, its functions with it
@@ -1509,48 +1558,11 @@ local function pad_guid(text)
     return text:match('^(%b{})')
 end
 
--- `text` broken at word ends into lines that fit `room` pixels, kept on the row until the room changes
+-- a note's lines, one under the next (its text wrapped by draw.lua's M.wrap_lines; the banners are draw.lua's too)
 local NOTE_LINE = 20
-local function note_lines(row, room)
-    if row.wrap_room == room and row.wrap_lines ~= nil then
-        return row.wrap_lines
-    end
-    local lines, line = {}, ''
-    for word in tostring(row.text):gmatch('%S+') do
-        local try = line == '' and word or line .. ' ' .. word
-        if line ~= '' and M.measure(try, fonts.text, BODY - 1) > room then
-            lines[#lines + 1] = line
-            line = word
-        else
-            line = try
-        end
-    end
-    lines[#lines + 1] = line
-    row.wrap_room, row.wrap_lines = room, lines
-    return lines
-end
 
 -- the room a page's notes wrap to: its width less the margins and the icon's column, the same for the height and the draw
 local function note_width(w) return w - S(LEFT) - S(RIGHT) - S(20) end
--- THE BANNER STANDARD. Every notice on a page is this one banner (kinds warning, callout, alert, notice, hint; data.lua's
--- callout(title, text, tone) is the one to use): the rows' own width (lx to right), its tone's colour fading left to right
--- over the panel with a faint edge of it, no bar, no icon; a title in capitals in the tone's colour, the text wrapped under
--- it close up. Five tones (row.tone): 'warning' orange, 'success' green, 'basic' grey, 'notice' blue, 'danger' red. Don't
--- draw a box of any other style for a notice
-local BANNER_KINDS = { warning = true, callout = true, alert = true, notice = true, hint = true }
-local BANNER_TONES = { warning = 'amber', success = 'green', basic = 'dim', notice = 'accent', danger = 'rose' }
-local BANNER_OLD = { warn = 'warning', muted = 'basic', grey = 'basic' } -- the tones' old names
-local function banner_tone(row)
-    local t = BANNER_OLD[row.tone] or row.tone
-    if BANNER_TONES[t] then
-        return t
-    end
-    return (row.kind == 'warning' or row.kind == 'alert') and 'danger' or row.kind == 'hint' and 'basic'
-        or row.kind == 'notice' and 'notice' or 'warning'
-end
-local function banner_height(row, room)
-    return math.max(1, #note_lines(row, room)) * S(NOTE_LINE) + (row.title and S(NOTE_LINE - 5) or 0) + S(18)
-end
 
 -- The notes without an icon that still show: what a page has or hasn't got right now, and a limit or warning that's true
 -- now, not an explanation (those are the rows' tooltips). By how they start.
@@ -1590,15 +1602,15 @@ local function row_height(row, sec, room)
     if row.tab_of ~= nil and not searching and (st.tabs[row.tab_of.id] or 1) ~= row.tab_of.index then
         return 0
     elseif row.kind == 'tabs' then
-        return searching and 0 or S(M.TABS_H) + S(10)
+        return searching and 0 or S(M.TABS_H) + S(0)
     end
     if row.kind == 'layers' then
         local lines = math.ceil(#row.items / LAYER_COLS)
         return S(ROW_H) + lines * S(LAYER_H) + math.max(0, lines - 1) * S(LAYER_GAP) + S(8)
     elseif row.kind == 'banner' then
         return S(M.BANNER_H) + S(12)
-    elseif row.kind == 'transfer' then
-        return S(TRANSFER_H)
+    elseif row.kind == 'charcopy' then
+        return S(ROW_H) + S(8)
     elseif row.kind == 'textfile' then
         return S(4) + S(textfile.BOX) + S(textfile.BAR)
     elseif row.kind == 'slider' and row.marks ~= nil then
@@ -1607,10 +1619,10 @@ local function row_height(row, sec, room)
         return S(PAD_ROW)
     elseif row.kind == 'note' and not shown_note(row) then
         return 0 -- explanations are the tooltips' (an iconed note stays, and the short state lines SHOWN_NOTES names)
-    elseif BANNER_KINDS[row.kind] then
-        return banner_height(row, room)
+    elseif M.BANNER_KINDS[row.kind] then
+        return M.banner_height(row, room)
     elseif row.kind == 'note' then
-        return math.max(1, #note_lines(row, room)) * S(NOTE_LINE) + S(7)
+        return math.max(1, #M.wrap_lines(row, room)) * S(NOTE_LINE) + S(7)
     elseif row.kind == 'controls' then
         return S(CONTROLS_H) + S(14)
     elseif row.kind == 'action' and row.big then
@@ -1618,7 +1630,7 @@ local function row_height(row, sec, room)
     elseif row.kind == 'action' and (row.action == 'gamepad_rescan' or row.action == 'reset_all') then
         return 0 -- the icon beside the Gamepad choice; no reset of everything here
     elseif row.kind == 'subheader' and row.headline then
-        return S(8 + 36 + 2) + (st.hybrid and S(M.hy.TITLE_PAD) or 0) -- drawn as a section's heading, HEAD_H high (M.draw_headline); the hybrid layout's with room under
+        return S(8 + 36 + 2) + S(M.hy.TITLE_PAD) -- drawn as a section's heading, HEAD_H high (M.draw_headline), with room under
     elseif row.kind == 'subheader' and row.text == 'Reset' then
         return 0 -- the heading of that reset
     elseif row.kind == 'subheader' then
@@ -1636,15 +1648,14 @@ local function row_height(row, sec, room)
     return S(ROW_H)
 end
 
--- how a row is drawn and whether it takes clicks: `enabled` from its section's switches and locks, faded (needs
--- DirectX 12 without it: half there, doing nothing), locked (needs DirectX 11/12 without them, or lock_if)
+-- how a row is drawn and whether it takes clicks: `enabled` from its section's switches and locks (lock_if), faded
+-- where it needs another renderer than the game draws with (DirectX 12, or 11/12: half there, doing nothing here) but
+-- still settable: a setting can always be turned off from any renderer (Kujita 2026-11-29: Reflections hung his card on
+-- DirectX 12 and he couldn't switch them off from DirectX 11)
 local function row_state(row, ctx)
     local alpha, enabled = 1, true
-    if row.needs_dx12 and not M.dx12() then
-        alpha, enabled = M.FADED, false
-    end
-    if row.needs_dx and not M.effects_available() then
-        enabled = false
+    if (row.needs_dx12 and not M.dx12()) or (row.needs_dx and not M.effects_available()) then
+        alpha = M.FADED
     end
     if row.lock_if ~= nil then
         local ok, locked = pcall(row.lock_if)
@@ -1681,7 +1692,7 @@ local function draw_dx_pill(dl, sec, row, x, cy)
     local over = M.over(x, cy - ph / 2, pw, ph)
     if over then
         M.tooltip((label == 'DX12' and 'Needs DirectX 12' or 'Needs DirectX 11 or 12')
-                  .. '. The renderer is under Client > Game, and changes at the next start.')
+                  .. '. The renderer is under Graphics > Display, and changes at the next start.')
     end
     return pw, over
 end
@@ -1824,7 +1835,8 @@ local function open_number(row, id, y)
     st.number_focus = true
 end
 
--- a choice's options as the segments' words and the dropdown's list; segments when they're few and short. A dropdown alone
+-- a choice's options as the segments' words and the dropdown's list; segments when they're few and short (4, or 5 for a row
+-- marked `segments`: data.lua's as_buttons) and fit. A dropdown alone
 -- on its row is one width whatever its options, its reset where a slider's is (a slider and its reset are M.SLIDER_W)
 local function choice_shape(row)
     local labels = {}
@@ -1834,14 +1846,97 @@ local function choice_shape(row)
         end
     end
     local total = M.segments_width(labels)
-    local as_segments = not row.dropdown and #labels <= 4 and total <= S(290)
+    local as_segments = not row.dropdown and #labels <= (row.segments and 5 or 4) and total <= S(290)
     return labels, as_segments, total, S(M.SLIDER_W - M.RESET_W)
 end
 
 -- a setting's control at the right of its row: toggle, choice, slider, colour
+-- a slider's value as its row shows it
+local function slider_text(row, value)
+    local fmt = row.fmt or '%.2f'
+    local shown = fmt:find('%%d') and math.floor(value + 0.5) or value
+    return row.format ~= nil and row.format(value) or string.format(fmt, shown)
+end
+
+-- The value column of a section's plain slider rows: as wide as the widest of their values at their min and max, so the
+-- tracks end together and a "5" isn't 40 px from its track (a 48 px column for every slider till 2026-11-27). Kept on the
+-- section till the scale changes.
+local function section_value_w(sec)
+    if sec._value_w ~= nil and sec._value_w_scale == M.scale then
+        return sec._value_w
+    end
+    local w = 0
+    for _, row in ipairs(sec.rows) do
+        if row.kind == 'range' then -- (a two-pin slider's: both its values, M.range_text)
+            local ok, text = pcall(M.range_text, row, row.max - row.step, row.max)
+            if ok and text ~= nil then
+                w = math.max(w, M.measure(tostring(text), fonts.text, SMALL + 0.5))
+            end
+        elseif row.kind == 'slider' and row.min ~= nil and row.max ~= nil then
+            for _, v in ipairs({ row.min, row.max }) do
+                local ok, text = pcall(slider_text, row, v)
+                if ok and text ~= nil then
+                    w = math.max(w, M.measure(tostring(text), fonts.text, SMALL + 0.5))
+                end
+            end
+        end
+    end
+    sec._value_w, sec._value_w_scale = math.max(S(16), math.ceil(w + S(4))), M.scale
+    return sec._value_w
+end
+
+-- a two-pin slider's values as its row shows them: the least and the most, or one when they're the same; a unit they share
+-- once, after the most ("45 - 200 s")
+function M.range_text(row, lo, hi)
+    local a, b = slider_text(row.parts[1], lo), slider_text(row.parts[2], hi)
+    if a == b then
+        return a
+    end
+    local ua, ub = a:match('^[%d%.%-]+(.*)$'), b:match('^[%d%.%-]+(.*)$')
+    if ua ~= nil and ua ~= '' and ua == ub then
+        a = a:sub(1, #a - #ua)
+    end
+    return a .. ' - ' .. b
+end
+
+-- A two-pin slider row's control at sx (data.lua's pinned: its parts the least's setting and the most's), as a slider's: its
+-- reset (both back), the track, then its values. Each pin written as it's dragged, as a slider is; no typed number.
+local function draw_range(row, id, sx, cy, enabled, alpha, width, value_w)
+    local lo_row, hi_row = row.parts[1], row.parts[2]
+    local lo, hi = M.read(lo_row), M.read(hi_row)
+    if lo > hi then
+        lo, hi = hi, lo
+    end
+    if st.drag ~= nil and st.drag.id == id and st.sliding == id then
+        lo, hi = st.drag.lo, st.drag.hi
+    end
+    local nlo, nhi, moved, released, reset_clicked = M.range_slider(id, sx, cy, lo, hi, row.min, row.max, row.step, enabled,
+        { text = M.range_text(row, lo, hi), reset = true, can_reset = M.differs(lo_row, lo) or M.differs(hi_row, hi),
+          alpha = alpha, width = width, value_w = value_w })
+    if moved then
+        if st.drag == nil and M.edit_note ~= nil then
+            M.edit_note(lo_row)
+            M.edit_note(hi_row)
+        end
+        st.drag = { id = id, lo = nlo, hi = nhi }
+        M.write(lo_row, nlo, false)
+        M.write(hi_row, nhi, false)
+    end
+    if released then
+        changed(lo_row, nlo, true)
+        changed(hi_row, nhi, true)
+        st.drag = nil
+    end
+    if reset_clicked then
+        M.put_back(row)
+        st.picker = nil
+    end
+end
+
 -- A slider row's control at sx: its reset icon (unless no_reset), the track, then the value (a press on it opens a typed
--- number). `width` and `value_w` size it (draw.lua's usual when nil)
-local function draw_slider(row, id, sx, cy, enabled, alpha, width, value_w)
+-- number). `width` and `value_w` size it (draw.lua's usual when nil); `under`: no reset, the value under the track (the
+-- HUD Manager's X, Y and Scale on one line)
+local function draw_slider(row, id, sx, cy, enabled, alpha, width, value_w, under)
     local value = M.read(row)
     -- while it's held: where it's been dragged to, not the setting. A row that writes only once it's let go (DLSS's and
     -- FSR's Quality, the chat's and camera's previews) still reads its old value, and the knob snapped back to it each
@@ -1849,12 +1944,11 @@ local function draw_slider(row, id, sx, cy, enabled, alpha, width, value_w)
     if st.drag ~= nil and st.drag.id == id and st.sliding == id then
         value = st.drag.value
     end
-    local fmt = row.fmt or '%.2f'
-    local shown = fmt:find('%%d') and math.floor(value + 0.5) or value
-    local text = row.format ~= nil and row.format(value) or string.format(fmt, shown)
+    local text = slider_text(row, value)
     local can_reset = M.differs(row, value)
     local v, moved, released, value_clicked, reset_clicked = M.slider(id, sx, cy, value, row.min, row.max, row.step, enabled,
-        { text = text, reset = not row.no_reset, can_reset = can_reset, marks = row.marks, alpha = alpha, width = width, value_w = value_w })
+        { text = text, reset = not row.no_reset and not under, can_reset = can_reset, marks = row.marks, alpha = alpha, width = width,
+          value_w = value_w, under = under, curve = row.curve })
     if moved then
         if st.drag == nil and M.edit_note ~= nil then
             M.edit_note(row) -- (the setting as it is before the drag's first write; the HUD Manager's undo)
@@ -1987,9 +2081,54 @@ local function draw_control(page, sec, row, id, right, cy, enabled, alpha, label
             end
         end
     elseif row.kind == 'slider' then
-        draw_slider(row, id, right - S(M.SLIDER_W), cy, enabled, alpha) -- (its own reset, before its track)
+        -- (its own reset, before its track; the value's column the section's, section_value_w; row.wide: longer than the rest
+        -- (data.lua's curved), as far as the row's name leaves room)
+        local width = S(M.SLIDER_W)
+        if row.wide ~= nil and label_end ~= nil then
+            width = math.max(width, math.min(S(row.wide), right - label_end - S(16)))
+        end
+        draw_slider(row, id, right - width, cy, enabled, alpha, width, sec ~= nil and section_value_w(sec) or nil)
+    elseif row.kind == 'range' then
+        draw_range(row, id, right - S(M.SLIDER_W), cy, enabled, alpha, S(M.SLIDER_W), sec ~= nil and section_value_w(sec) or nil)
     elseif row.kind == 'colour' then
         left = draw_colour(row, id, right, cy, enabled, alpha)
+    elseif row.kind == 'text' then
+        -- a line typed in (Discord's Application ID; data.lua), a drop-down's width: written when the box is left or on
+        -- Enter (Escape puts back what was there), row.digits only its digits. While it isn't typed in it shows the setting
+        local width, h = S(M.SLIDER_W - M.RESET_W), S(24)
+        left = right - width
+        st.fields = st.fields or {}
+        local field = st.fields[id] or { text = { '' }, active = false }
+        st.fields[id] = field
+        if not field.active then
+            field.text[1] = tostring(M.read(row) or '')
+        end
+        local fade = (enabled and 1 or 0.4) * (alpha or 1)
+        M.fill(dl, left, cy - h / 2, width, h, P.well, S(5), nil, fade)
+        M.outline(dl, left, cy - h / 2, width, h, P.text2, S(5), nil, 1, 0.45 * fade)
+        imgui.SetCursorScreenPos({ left + S(2), cy - h / 2 + 1 })
+        imgui.SetNextItemWidth(width - S(4))
+        imgui.PushStyleColor(M.COL.FrameBg, M.rgba(P.well, 0))
+        imgui.PushStyleColor(M.COL.FrameBgHovered, M.rgba(P.well, 0))
+        imgui.PushStyleColor(M.COL.FrameBgActive, M.rgba(P.well, 0))
+        imgui.PushStyleVar(M.VAR.FramePadding, { S(8), math.max(0, (h - 2 - S(BODY - 0.5)) / 2) })
+        imgui.PushStyleVar(M.VAR.FrameBorderSize, 0)
+        M.push(fonts.text, BODY - 0.5)
+        imgui.BeginDisabled(not enabled)
+        -- 1: CharsDecimal (ImGui 1.92's), for a row of digits
+        imgui.InputTextWithHint('##' .. id .. '.text', row.placeholder or '', field.text, 64, row.digits and 1 or 0)
+        local active, left_box = imgui.IsItemActive(), imgui.IsItemDeactivatedAfterEdit()
+        imgui.EndDisabled()
+        M.pop()
+        imgui.PopStyleVar(2)
+        imgui.PopStyleColor(3)
+        field.active = active
+        if left_box then
+            local typed = row.digits and field.text[1]:gsub('%D', '') or field.text[1]
+            if typed ~= tostring(M.read(row) or '') then
+                changed(row, typed, true)
+            end
+        end
     end
     if left ~= nil then
         M.row_reset(row, id, left - S(M.RESET_W), cy, enabled, alpha)
@@ -2444,86 +2583,6 @@ local function draw_overlay(row, id, lx, right, cy, alpha)
     M.text_mid(dl, lx + S(20), cy, row.label, row.on and P.text or P.dim, fonts.text, BODY, alpha)
 end
 
--- The Characters block, top to bottom: the Main's card, arrows down to the three copies (Graphics Settings, Game Options,
--- Addons/Plugins: each asks twice, then shows Sent for a moment), arrows down to the Alt's card. With no Alt, one Refresh
--- button in the copies' place. (TRANSFER_*: its parts' heights.)
-local function draw_transfer(row, id, lx, right, y, h)
-    local dl = imgui.GetWindowDrawList()
-    local w = right - lx
-    local function card(item, top)
-        local ch = S(TRANSFER_CARD)
-        M.fill(dl, lx, top, w, ch, P.well, S(4))
-        M.outline(dl, lx, top, w, ch, P.well_edge, S(4))
-        M.text(dl, lx + S(10), top + S(5), item.label, P.dim, fonts.text, SMALL - 1)
-        local entry = live_value(item)
-        M.text(dl, lx + S(10), top + S(21), entry.text, entry.mine and P.mine or P.text, fonts.text, BODY - 0.5)
-        if entry.aside ~= nil then
-            M.text(dl, lx + S(10) + M.measure(entry.text, fonts.text, BODY - 0.5) + S(6), top + S(21), entry.aside, P.dim, fonts.text, BODY - 0.5)
-        end
-    end
-    local top = y + S(4)
-    card(row.main, top)
-    local arrows1 = top + S(TRANSFER_CARD) + S(TRANSFER_ARROW) / 2
-    local by = top + S(TRANSFER_CARD) + S(TRANSFER_ARROW)
-    local bcy = by + S(TRANSFER_BUTTON) / 2
-    local arrows2 = by + S(TRANSFER_BUTTON) + S(TRANSFER_ARROW) / 2
-    card(row.alt, by + S(TRANSFER_BUTTON) + S(TRANSFER_ARROW))
-    if row.refresh then
-        -- one game running: the button looks for the other
-        local cx = lx + w / 2
-        M.icon_centred(dl, cx, arrows1, 'arrow_down', P.faint, 9, 0.5)
-        M.icon_centred(dl, cx, arrows2, 'arrow_down', P.faint, 9, 0.5)
-        local bw = M.button_width('Refresh', 'reload')
-        if M.button(id .. '.refresh', cx - bw / 2, bcy, 'Refresh', 'reload', 'ghost', nil, nil, TRANSFER_BUTTON - 4) then
-            M.rebuild()
-        end
-        if M.over(cx - bw / 2, by, bw, S(TRANSFER_BUTTON)) and row.tip then
-            M.tooltip(row.tip)
-        end
-        return
-    end
-    local copies = row.copies
-    local gap = S(10)
-    local cw = math.floor((w - gap * (#copies - 1)) / #copies)
-    local now = clock()
-    local busy = M.copy ~= nil and M.copy.busy()
-    for i, c in ipairs(copies) do
-        local bx = lx + (i - 1) * (cw + gap)
-        local cx = bx + cw / 2
-        local armed = st.armed ~= nil and st.armed[1] == c.action and now < st.armed[2]
-        local sent = st.copied ~= nil and st.copied[1] == c.action and now < st.copied[2]
-        local label, icon, kind = c.label, c.icon, 'ghost'
-        if sent then
-            label, icon, kind = 'Sent', 'check', 'success'
-        elseif armed then
-            label, icon, kind = 'Click again to copy', nil, 'danger'
-        end
-        if icon ~= nil and M.button_width(label, icon) > cw then
-            icon = nil
-        end
-        label = M.fit(label, cw - S(18), fonts.text, SMALL + 0.5)
-        local lit = M.over(bx, by, cw, S(TRANSFER_BUTTON))
-        M.icon_centred(dl, cx, arrows1, 'arrow_down', lit and P.accent2 or P.faint, 9)
-        M.icon_centred(dl, cx, arrows2, 'arrow_down', lit and P.accent2 or P.faint, 9)
-        local clicked = M.button(id .. '.' .. c.action, bx, bcy, label, icon, kind, not busy, nil, TRANSFER_BUTTON - 4, cw)
-        if lit then
-            M.tooltip(busy and 'A copy is under way: wait for it to finish' or c.tip)
-        end
-        if clicked then
-            if not armed then
-                st.armed = { c.action, now + 5 }
-            else
-                st.armed = nil
-                local ok, done = pcall(row.run, c.kind)
-                if ok and done then
-                    st.copied = { c.action, now + 2.5 }
-                end
-                M.rebuild()
-            end
-        end
-    end
-end
-
 -- The banner at the top of Client > VanaCore, as the README's: banner.png (the logo and VANACORE) centred and the line
 -- under it, on a dark card
 M.BANNER_H = 126 -- (unscaled: 16 + the picture 64 + 8 + the line 22 + 16)
@@ -2658,8 +2717,7 @@ local function draw_pad(row, lx, right, y)
     -- in use: the tile and its icon green
     M.fill(dl, lx, cy - tile / 2, tile, tile, in_use and M.mix(P.well, P.teal, 0.18) or P.well, S(7))
     M.outline(dl, lx, cy - tile / 2, tile, tile, in_use and M.mix(P.well_edge, P.teal, 0.7) or P.well_edge, S(7))
-    -- (the icon font's glyph sits a little left and high of its box: nudged to the tile's middle)
-    M.icon_centred(dl, lx + tile / 2 + S(1.2), cy + S(1.2), 'gamepad', in_use and P.teal or (dead and P.faint or P.dim), 11)
+    M.icon_centred(dl, lx + tile / 2, cy, 'gamepad', in_use and P.teal or (dead and P.faint or P.dim), 11)
     local text_x = lx + tile + S(10)
     local state_text = PAD_STATES[state] or 'Available'
     local state_colour = in_use and P.teal or (dead and P.rose or P.dim)
@@ -2872,9 +2930,6 @@ local function draw_row(page, sec, row, x, y, w, ctx)
     elseif row.kind == 'layers' then
         draw_layers(row, id, lx, right, y)
         return h
-    elseif row.kind == 'transfer' then
-        draw_transfer(row, id, lx, right, y, h)
-        return h
     elseif row.kind == 'textfile' then
         textfile.draw(row, id, lx, right, y)
         return h
@@ -2892,7 +2947,7 @@ local function draw_row(page, sec, row, x, y, w, ctx)
     local hovered = M.over(x, y, w, h)
     -- no hover band on a sub-panel's heading, nor on the Addons and Plugins pages' search row (controls, not a setting)
     if hovered and row.kind ~= 'subheader' and row.kind ~= 'extension_filter' and row.kind ~= 'controls' and row.kind ~= 'columns'
-        and not BANNER_KINDS[row.kind] and not row.big then
+        and not M.BANNER_KINDS[row.kind] and not row.big then
         M.fill(dl, x + S(4), y, w - S(8), h, P.hover, S(3), 0, 0.8)
         if row.window ~= nil and vana.layout ~= nil then
             vana.layout.highlight(row.window) -- a Layout window's row: it's outlined in the game
@@ -2900,7 +2955,7 @@ local function draw_row(page, sec, row, x, y, w, ctx)
     end
 
     if row.kind == 'subheader' and row.headline then
-        M.draw_headline(row, id, x, y, w, alpha, enabled, ctx.panel_head == true and st.hybrid == true)
+        M.draw_headline(row, id, x, y, w, alpha, enabled, ctx.panel_head == true)
         return h
     elseif row.kind == 'subheader' then
         -- a sub-panel's heading (sub_room below the row above, 8 above the next: row_height): its title in capitals, semibold
@@ -2911,11 +2966,17 @@ local function draw_row(page, sec, row, x, y, w, ctx)
         local line_end = right
         local title, spacing = row.text:upper(), S(1.2)
         local sub_font = fonts.semi_italic or fonts.semi
+        if row.lock_if ~= nil then -- (a heading whose rows are locked: greyed with them, Chat's Game font while True Font is on)
+            local ok, locked = pcall(row.lock_if)
+            if ok and locked then
+                color, alpha = P.dim, math.min(alpha, 0.7) -- (grey, not the heading's green)
+            end
+        end
         local sw_on = nil
         if row.switch ~= nil then
             local ok, on = pcall(row.switch.get)
             sw_on = ok and on or false
-            local new, flipped = M.switch(id, right - S(M.SW_W), cy, sw_on, enabled, alpha)
+            local new, flipped = M.switch(id, right - S(M.SW_W), cy, sw_on, enabled, alpha, nil, M.SW_GREEN)
             if flipped then
                 M.flush()
                 pcall(row.switch.set, new)
@@ -2958,8 +3019,8 @@ local function draw_row(page, sec, row, x, y, w, ctx)
                 after = true
             end
         end
-        -- (the hybrid layout's green headings have no reset: the section's own resets them all; the red ones, a group's, keep theirs)
-        local no_reset = st.hybrid == true and not (row.danger or row.group)
+        -- (the green headings have no reset: the section's own resets them all; the red ones, a group's, keep theirs)
+        local no_reset = not (row.danger or row.group)
         for _, other in ipairs(M.ROW_RESETS and not M.hide_resets and not no_reset and sub_rows or {}) do
             if M.resettable(other) or other.reset ~= nil then
                 local reset_clicked, reset_hovered = M.icon_button(id .. '.reset', line_end - S(8), cy, 'reset', 9, P.text, P.faint)
@@ -2975,8 +3036,8 @@ local function draw_row(page, sec, row, x, y, w, ctx)
             end
         end
         local tx = lx
-        -- (a card's heading in the hybrid layout, M.hy.row: the line across under it in place of the one after the title)
-        local card_head = ctx.panel_head == true and st.hybrid == true
+        -- (a card's heading, M.hy.row: the line across under it in place of the one after the title)
+        local card_head = ctx.panel_head == true
         tx = tx + M.text_spaced(dl, tx, cy, title, color, sub_font, SMALL, alpha, spacing) + S(10)
         if row.tag ~= nil then
             M.text_mid(dl, tx, cy, row.tag, P.dim, fonts.text, SMALL - 0.5, alpha)
@@ -2999,38 +3060,15 @@ local function draw_row(page, sec, row, x, y, w, ctx)
         -- that one (DLSS 5's Advanced Settings while DLSS 5 is off); and while its own switch is off
         ctx.off = ctx.off == true or (row.switch ~= nil and sw_on == false)
         return h
-    elseif BANNER_KINDS[row.kind] then
-        -- the one banner (banner_tone, banner_height): the rows' own width (lx to right, as the Layers cards), its tone fading
-        -- left to right, a faint edge, the title in capitals over the wrapped text
-        local tone = banner_tone(row)
-        local color = P[BANNER_TONES[tone]]
-        local lines = note_lines(row, note_width(w))
-        local bx, by, bw, bh, r = lx, y + S(4), right - lx, h - S(8), S(4)
-        local steps = 24
-        M.fill(dl, bx, by, r * 2, bh, color, r, M.CORNERS.left, 0.18 * alpha)
-        M.fill(dl, bx + bw - r * 2, by, r * 2, bh, color, r, M.CORNERS.right, 0.03 * alpha)
-        for k = 0, steps - 1 do
-            local x1 = bx + r * 2 + math.floor((bw - r * 4) * k / steps)
-            local x2 = bx + r * 2 + math.floor((bw - r * 4) * (k + 1) / steps)
-            M.fill(dl, x1, by, math.max(1, x2 - x1), bh, color, 0, 0, (0.18 - 0.15 * (k + 0.5) / steps) * alpha)
-        end
-        M.outline(dl, bx, by, bw, bh, color, r, 0, 1, 0.22 * alpha)
-        local tx = bx + S(10)
-        local ly = by + S(5) + S(NOTE_LINE) / 2
-        if row.title then
-            M.text_mid(dl, tx, ly, tostring(row.title):upper(), color, fonts.semi, BODY - 1, alpha)
-            ly = ly + S(NOTE_LINE - 5)
-        end
-        for _, line in ipairs(lines) do
-            M.text_mid(dl, tx, ly, line, P.text, fonts.text, BODY - 1, alpha)
-            ly = ly + S(NOTE_LINE)
-        end
+    elseif M.BANNER_KINDS[row.kind] then
+        -- the one banner (draw.lua's M.banner: THE BANNER STANDARD)
+        M.banner(dl, id, row, lx, right, y, h, note_width(w), alpha, hovered and tip_of(row) or nil)
         return h
     elseif row.kind == 'note' then
         -- an icon, then the text wrapped over as many lines as it takes
         local color = row.glyph_color == 'danger' and P.rose or row.glyph_color == 'experimental' and P.amber or P.dim
         local icon = row.glyph == 'warning' and 'warning' or row.glyph == 'favorite' and 'heart' or row.glyph == 'lock' and 'lock' or 'info'
-        local lines = note_lines(row, note_width(w))
+        local lines = M.wrap_lines(row, note_width(w))
         local ly = y + S(4) + S(NOTE_LINE) / 2
         M.icon_centred(dl, lx + S(6), ly, icon, color, 10)
         for _, line in ipairs(lines) do
@@ -3068,6 +3106,16 @@ local function draw_row(page, sec, row, x, y, w, ctx)
         local mx = imgui.GetMousePos()
         if hovered and mx < x + w * 0.5 and row.tip ~= nil then
             M.tooltip(row.tip)
+        end
+        return h
+    elseif row.kind == 'info' and row.chip then
+        -- a state as a chip at the row's end (its value: the text and its tone), its name and edges where the settings' are
+        local entry = live_value(row)
+        M.text_mid(dl, lx, cy, row.label, P.text, fonts.text, BODY, alpha)
+        M.state_chip(dl, right, cy, entry.text, entry.aside, alpha)
+        local tip = hovered and tip_of(row) or nil
+        if tip ~= nil then
+            M.tooltip(tip)
         end
         return h
     elseif row.kind == 'info' then
@@ -3167,6 +3215,30 @@ local function draw_row(page, sec, row, x, y, w, ctx)
         M.text_mid(dl, lx, cy, name, (row.tag == 'Not shown' or not on) and P.dim or P.text, fonts.text, BODY, alpha)
         if (row.tag ~= nil or row.tip ~= nil or name ~= row.label) and M.over(lx, y, title_w, h) then
             M.tooltip(row.tag ~= nil and (row.label .. ' (' .. row.tag:lower() .. ')') or row.tip or row.label)
+        end
+        if row.drops then
+            -- (row.drops: its parts are number drop-downs, each its name in its box, from the row's end back: the Buttons' Shadow)
+            local dx, bar, bar_on = right, nil, false
+            for k = #row.sliders, 1, -1 do
+                local sub = row.sliders[k]
+                local sub_on = enabled and on
+                if sub.lock_if ~= nil then
+                    local ok, locked = pcall(sub.lock_if)
+                    sub_on = sub_on and not (ok and locked)
+                end
+                if sub.bar then -- (a slider among them: it takes the room left, after the row's name)
+                    bar, bar_on = sub, sub_on
+                else
+                    dx = M.number_drop(sub, id .. '.' .. tostring(sub.key), dx, cy, sub_on, alpha) - S(6)
+                end
+            end
+            if bar ~= nil then
+                local bx = lx + title_w
+                M.text_mid(dl, bx, cy, bar.label, P.dim, fonts.text, SMALL, alpha)
+                local label_w = M.measure(bar.label, fonts.text, SMALL) + S(5)
+                draw_slider(bar, id .. '.' .. tostring(bar.key), bx + label_w, cy, bar_on, alpha, dx - S(6) - bx - label_w, S(34))
+            end
+            return h
         end
         -- the labels and the values take their widths, the tracks share what's left
         local sx, fixed = lx + title_w, 0
@@ -3325,6 +3397,9 @@ local function draw_row(page, sec, row, x, y, w, ctx)
     elseif row.kind == 'extension' then
         draw_extension(row, id, x, w, lx, right, cy, alpha)
         return h
+    elseif M.chars ~= nil and M.chars.KINDS[row.kind] then
+        M.chars.draw(row, id, lx, right, y, h, cy, alpha) -- Client > Characters' list, groups and copies (characters.lua)
+        return h
     elseif row.kind == 'overlay' then
         draw_overlay(row, id, lx, right, cy, alpha)
         return h
@@ -3451,7 +3526,7 @@ local function draw_heading(page, sec, x, y, w, over_title)
     if head.effect then
         -- an effect's switch: on while it isn't switched off and its strength is above 0
         local on = M.effect_on(head)
-        local new, flipped = M.switch(switch_id, line_end - S(M.SW_W), cy, on, enabled and M.effects_available(), alpha)
+        local new, flipped = M.switch(switch_id, line_end - S(M.SW_W), cy, on, enabled, alpha, nil, M.SW_GREEN)
         if flipped then
             M.flush()
             M.set_effect(head, new)
@@ -3463,7 +3538,7 @@ local function draw_heading(page, sec, x, y, w, over_title)
     elseif head.switch ~= nil then
         local ok, on = pcall(head.switch.get)
         on = ok and on or false
-        local new, flipped = M.switch(switch_id, line_end - S(M.SW_W), cy, on, enabled, alpha)
+        local new, flipped = M.switch(switch_id, line_end - S(M.SW_W), cy, on, enabled, alpha, nil, M.SW_GREEN)
         if flipped then
             M.flush()
             pcall(head.switch.set, new)
@@ -3537,12 +3612,12 @@ local function draw_heading(page, sec, x, y, w, over_title)
     local tx = x + S(LEFT)
     local title_color = head.danger and P.rose or head.warn and P.amber or P.white
     local head_face, head_size = head_font()
-    -- the hybrid layout's panel (M.hy.card): a line under the heading in a card's (a page's title, 'title' mode, is a card of its
+    -- the panel (M.hy.card): a line under the heading in a card's (a page's title, 'title' mode, is a card of its
     -- own with only the title in it: no line)
-    local card = st.hybrid == true and M.hy.mode ~= nil
+    local card = M.hy.mode ~= nil
     local titled = card and M.hy.mode == 'title'
     local function title_draw(px, text, colour)
-        text = M.hy.caps(text) -- (the hybrid layout's titles in capitals)
+        text = M.hy.caps(text) -- (titles in capitals)
         M.text_mid(dl, px, cy, text, colour, head_face, head_size, alpha)
         return M.measure(text, head_face, head_size)
     end
@@ -3590,7 +3665,7 @@ local function draw_heading(page, sec, x, y, w, over_title)
     if hovered and not over_pill and M.TIPS.panels[sec.title] ~= nil then
         M.tooltip(M.TIPS.panels[sec.title])
     end
-    if not card and line_end > tx then -- (the hybrid layout's main titles have no line)
+    if not card and line_end > tx then -- (main titles have no line)
         M.hline(dl, tx, line_end, cy, P.line)
     end
     return off
@@ -3607,7 +3682,7 @@ M.draw_headline = function (row, id, x, y, w, alpha, enabled, carded)
     if row.switch ~= nil then
         local ok, on = pcall(row.switch.get)
         on = ok and on or false
-        local new, flipped = M.switch(id .. '.switch', line_end - S(M.SW_W), cy, on, enabled, alpha)
+        local new, flipped = M.switch(id .. '.switch', line_end - S(M.SW_W), cy, on, enabled, alpha, nil, M.SW_GREEN)
         if flipped then
             M.flush()
             pcall(row.switch.set, new)
@@ -3642,7 +3717,7 @@ M.draw_headline = function (row, id, x, y, w, alpha, enabled, carded)
     end
     local head_face, head_size = head_font()
     local tx = x + S(LEFT)
-    local title = M.hy.caps(row.text) -- (the hybrid layout's titles in capitals)
+    local title = M.hy.caps(row.text) -- (titles in capitals)
     local title_w = M.measure(title, head_face, head_size)
     local hovered = M.over(tx, cy - S(12), title_w, S(24))
     -- (green_on: its title green while its switch is on)
@@ -3652,7 +3727,7 @@ M.draw_headline = function (row, id, x, y, w, alpha, enabled, carded)
     if hovered and M.TIPS.panels[row.text] ~= nil then
         M.tooltip(M.TIPS.panels[row.text])
     end
-    if not carded and line_end > tx then -- (carded, the hybrid layout's: no line)
+    if not carded and line_end > tx then -- (carded: no line)
         M.hline(dl, tx, line_end, cy, P.line)
     end
 end
@@ -3687,14 +3762,14 @@ M.draw_group = function (page, sec, list, a, b, x, y, w, ctx)
     return math.max(ry, by + bh) + S(6)
 end
 
--- `hy`: in the hybrid layout, where the sections are panels (M.hy.begin: ctx.cards)
+-- `hy`: where the sections are panels (M.hy.begin: ctx.cards)
 local function draw_section(page, sec, x, y, w, over_title, rows, hy)
     local ry = y
     M.hide_resets = sec.title == 'DLSS' -- (no reset icons beside the DLSS panel's settings: draw.lua reset_icon)
     local ctx = { off = false, panel_off = false } -- (panel_off: the heading's switch or effect, for each sub-panel's: draw_row)
     -- status rows (what the panel reports, not a setting: DLSS's Resolution and Frame generation, the gamepads) sit in
     -- a sunken box, a run of them in one
-    local list = rows or sec.rows
+    local list = M.with_shadows(rows or sec.rows)
     ctx.list = list -- (a sub-panel's reset: the rows under it, as drawn)
     M.hy.mode = nil
     local cards = hy and M.hy.begin(ctx, page, sec, list, x, w, rows) or nil
@@ -3742,6 +3817,17 @@ local function draw_section(page, sec, x, y, w, over_title, rows, hy)
                 ry = ry + S(4)
             end
             i = j
+        elseif row.box_span and st.search[1] == '' then
+            -- this row and the ones after it (box_span in all) in a box of their own (the main menu's Font line and its shadow)
+            local last = math.min(#list, i + row.box_span - 1)
+            local shown = 0 -- (another tab's box, its rows with no height: nothing to draw)
+            for k = i, last do
+                shown = shown + row_height(list[k], sec, note_width(w))
+            end
+            if shown > 0 then
+                ry = M.draw_group(page, sec, list, i, last, x, ry + S(8), w, ctx) -- (room above it, under the row before)
+            end
+            i = last + 1
         elseif row.boxed and st.search[1] == '' then
             -- one row alone in the Advanced Settings' box (Disable True Font)
             ry = M.draw_group(page, sec, list, i, i, x, ry, w, ctx)
@@ -3764,7 +3850,7 @@ local function draw_section(page, sec, x, y, w, over_title, rows, hy)
         else
             local rh = draw_row(page, sec, row, x, ry, w, ctx)
             ry = ry + rh
-            -- (a panel's rows in the hybrid layout: a faint line between one and the next)
+            -- (a panel's rows: a faint line between one and the next)
             if cards ~= nil and cards.cur ~= nil and rh > 0 and i < #list and not M.hy.NOSEP[row.kind] and list[i + 1].kind ~= 'subheader' then
                 M.hline(imgui.GetWindowDrawList(), x + S(LEFT), x + w - S(RIGHT), ry, M.hy.LINE, 0.07)
             end
@@ -3799,10 +3885,7 @@ local function draw_bundled_presets(x, y, w)
     local at = y
     local title = M.hy.caps('Bundled presets')
     M.text_mid(dl, lx, at + S(HEAD_H) / 2 + S(2), title, P.white, head_font())
-    if not st.hybrid then
-        M.hline(dl, lx + M.measure(title, head_font()) + S(8), right, at + S(HEAD_H) / 2 + S(2), P.line)
-    end
-    at = at + S(HEAD_H) + S(2) + (st.hybrid and S(M.hy.TITLE_PAD) or 0)
+    at = at + S(HEAD_H) + S(2) + S(M.hy.TITLE_PAD)
     local now_at = quality_now()
     local enabled = M.effects_available()
     for i, name in ipairs(QUALITY.names) do
@@ -4256,10 +4339,7 @@ local function draw_presets_page(page, x, y, w)
     at = at + S(SAVE_H) + S(14)
     local title = M.hy.caps('Saved presets')
     M.text_mid(dl, lx, at + S(HEAD_H) / 2 + S(2), title, P.white, head_font())
-    if not st.hybrid then
-        M.hline(dl, lx + M.measure(title, head_font()) + S(8), right, at + S(HEAD_H) / 2 + S(2), P.line)
-    end
-    at = at + S(HEAD_H) + S(2) + (st.hybrid and S(M.hy.TITLE_PAD) or 0)
+    at = at + S(HEAD_H) + S(2) + S(M.hy.TITLE_PAD)
     if #st.presets.list == 0 then
         M.icon_centred(dl, lx + S(6), at + S(ROW_H) / 2, 'info', P.dim, 10)
         M.text_mid(dl, lx + S(20), at + S(ROW_H) / 2, 'No presets yet: name the settings you have now and save them.', P.text2, fonts.text, BODY - 1)
@@ -4281,7 +4361,7 @@ local function draw_presets_page(page, x, y, w)
 end
 
 -------------------------------------------------------------------------------
--- Search: the rows of every page whose name, tooltip or section title has the text
+-- Search: the rows of every page whose name has the text (not their tooltips, nor a whole section by its title)
 -------------------------------------------------------------------------------
 
 local function search_results(query)
@@ -4290,14 +4370,12 @@ local function search_results(query)
     for _, page in ipairs(PAGES) do
         if page.tab ~= nil and not page.hidden then
             for _, sec in ipairs(sections_of(page, page_rows(page))) do
-                local whole = sec.title ~= nil and sec.title:lower():find(query, 1, true) ~= nil
                 local rows = {}
                 local tab = nil -- (a tab bar's rows found: each tab's under its name, row.tab_of.head)
                 for _, row in ipairs(sec.rows) do
                     if row.kind ~= 'subheader' and row.kind ~= 'note' and row.kind ~= 'tabs' then
                         local name = (row.label or row.text or row.name or ''):lower()
-                        local tip = tip_of(row)
-                        local found = whole or name:find(query, 1, true) or (type(tip) == 'string' and tip:lower():find(query, 1, true))
+                        local found = name:find(query, 1, true)
                         -- (a True Font line by its parts' names too: "outline", "size", "bold"; a colours line, "tp colour")
                         for _, part in ipairs(not found and (row.kind == 'font' or row.kind == 'colours') and row.parts or {}) do
                             found = found or (part.label or ''):lower():find(query, 1, true) ~= nil
@@ -4330,24 +4408,23 @@ local WIN_W, WIN_H = 651, 540 -- SIDE_W + the page's 492: the window's size unti
 -- laid out for 492), MIN_H down
 local RESIZE = { GRIP = 18, MIN_H = 400 }
 local MARGIN = 6
-local TITLE_H = 36
 local TILE = 64              -- the minimized window's tile, a square with the logo in it
 local SEARCH_H = 30
 
--- The hybrid layout (/vana3): the pages are the tabs of a header across the top (M.hy.header), so the list at the left is the
+-- The layout: the pages are the tabs of a header across the top (M.hy.header), so the list at the left is the
 -- shown tab's own sub-tabs, drawn as they are under a page in the list of pages (the same rows, the same scrollbar). The
 -- System pages (Plugins, Addons, Pivot) are Client's: its list goes on with a line, then them with their icons, then the tools
-M.hy = { H = 44, PAD = 11 } -- H: the header's height; PAD: the list's margin at the left (the classic layout's is PAD)
+M.hy = { H = 44, PAD = 11, TIME_H = 46 } -- H: the header's height; TIME_H: the Time of Day bar's under it; PAD: the list's margin at the left
 -- the panels' lines (M.hy.card, at a low alpha) and the kinds of row that have no line under them
 M.hy.LINE = '#96C3FF'
 M.hy.FLAT = true -- no box round a panel, only its heading's line (false: the cards)
 M.hy.TITLE_PAD = 6 -- the room under a main title (a section's, a headline's, the presets' lists), where it has no line
--- a main title (a page's section, a headline, the presets' lists) in the hybrid layout is in capitals
+-- a main title (a page's section, a headline, the presets' lists) is in capitals
 function M.hy.caps(text)
-    return st.hybrid == true and text:upper() or text
+    return text:upper()
 end
 M.hy.NOSEP = {}
-for kind in ('subheader banner warning callout alert notice hint note tabs layers transfer textfile status controls columns extension_filter header'):gmatch('%S+') do
+for kind in ('subheader banner warning callout alert notice hint note tabs layers textfile status controls columns extension_filter header'):gmatch('%S+') do
     M.hy.NOSEP[kind] = true
 end
 
@@ -4430,10 +4507,12 @@ function M.hy.nav(x, top, w, bottom, searching)
                     sub_color = sec.head.nav_color or sub_color
                     if nav_icon == 'bullet' then
                         M.circle(cdl, tx + S(4), ny0 + sh / 2, S(2.5), sub_color)
+                        tx = tx + S(10)
                     else
+                        -- an icon is wider than the bullet: a space after it, as an addon's cube has
                         M.icon_centred(cdl, tx + S(4), ny0 + sh / 2, nav_icon, sub_color, 8)
+                        tx = tx + S(13)
                     end
-                    tx = tx + S(10)
                 end
                 local name = M.fit(full, w - (tx - x) - S(4), font, BODY - 0.5)
                 M.text_mid(cdl, tx, ny0 + sh / 2, name, sub_color, font, BODY - 0.5)
@@ -4447,16 +4526,6 @@ function M.hy.nav(x, top, w, bottom, searching)
 
         ny = ny + S(2)
         ny = sub_rows(home, ny, false)
-        local experimental = home.id == 'graphics' and page_named('experimental') or nil
-        if experimental ~= nil then
-            -- Graphics' experimental panels (Water Shader, Normal maps, Snow Trails), under a red heading
-            ny = ny + S(6)
-            M.hline(cdl, x + pad, x + w - pad, ny, P.border, 0.8)
-            ny = ny + S(8)
-            M.text_spaced(cdl, x + pad + S(6), ny + S(7), 'EXPERIMENTAL', P.rose, fonts.semi, SMALL - 0.5, 1, S(1.4))
-            ny = ny + S(16)
-            ny = sub_rows(experimental, ny, false)
-        end
         if home.id == 'client' then
             -- Client's: Plugins, Addons and Pivot, with their icons, under a line
             local function line()
@@ -4495,12 +4564,13 @@ function M.hy.nav(x, top, w, bottom, searching)
                     end
                 end
             end
-            -- the tools: Stats, Graphs and Debug (/vana stats, /vana graph, /vana debug)
+            -- the tools: Stats, Graphs, Debug and Console (/vana stats, /vana graph, /vana debug, /console)
             line()
             local tools = {
                 { 'Stats', 'stats', '/vana stats', 'Where a frame goes (/vana stats)' },
                 { 'Graphs', 'chart', '/vana graph', 'FPS and more, 1 minute (/vana graph)' },
                 { 'Debug', 'bug', '/vana debug', 'DLSS crash tests, frame recording (/vana debug)' },
+                { 'Console', 'terminal', '/console', "Addons' and plugins' output and errors, and a command line (/console)" },
             }
             for i, tool in ipairs(tools) do
                 local hov, clicked = M.hit('##hy.tool.' .. i, x, ny, w, ih)
@@ -4524,7 +4594,7 @@ end
 
 local function draw_sidebar(x, y, w, h)
     local dl = imgui.GetWindowDrawList()
-    local pad = S(st.hybrid and M.hy.PAD or PAD)
+    local pad = S(M.hy.PAD)
 
     -- the search box at the top (the name and version are Client > VanaCore's): what's typed finds settings on every
     -- page. A well with a shadow drawn here; ImGui's field sits in it, see-through, left of the red × that clears it
@@ -4559,170 +4629,40 @@ local function draw_sidebar(x, y, w, h)
         end
     end
 
-    if st.hybrid then -- (the tools are icons in the header, the pages its tabs: only this page's sub-tabs are listed)
-        M.hy.nav(x, sy + S(SEARCH_H) + S(8), w, y + h - S(6), searching)
-        return
-    end
-
-    -- the tools at the bottom: Stats and Graphs (the old window's Frame stats and Performance graph: /vana stats and
-    -- /vana graph)
-    local TOOLS = {
-        { 'Stats', 'stats', '/vana stats', 'Where a frame goes (/vana stats)' },
-        { 'Graphs', 'chart', '/vana graph', 'FPS and more, 1 minute (/vana graph)' },
-        { 'Debug', 'bug', '/vana debug', 'DLSS crash tests, frame recording (/vana debug)' },
-    }
-    local ih = S(25)
-    local tools_h = S(18) + #TOOLS * ih + S(10)
-    local ty = y + h - tools_h
-    M.hline(dl, x + pad, x + w - pad, ty, P.border, 0.8)
-    M.text_mid(dl, x + pad, ty + S(14), 'TOOLS', P.faint, fonts.semi, SMALL - 1.5)
-    local ry = ty + S(22)
-    for i, tool in ipairs(TOOLS) do
-        local hov, clicked = M.hit('##tool.' .. i, x, ry, w, ih)
-        if hov then
-            M.fill(dl, x, ry, w, ih, P.hover, 0, 0, 0.7)
-            M.tooltip(tool[4])
-        end
-        M.icon_centred(dl, x + pad + S(6), ry + ih / 2, tool[2], hov and P.accent or P.faint, 10.5)
-        M.text_mid(dl, x + pad + S(19), ry + ih / 2, tool[1], P.white, fonts.text, BODY + 0.5)
-        if clicked then
-            vana.chat.run(tool[3])
-        end
-        ry = ry + ih
-    end
-
-    -- the pages, in their groups' order, the page shown with its sub-tabs under it; they scroll, the rows narrowed by
-    -- the scrollbar when it's there
-    local ny0 = sy + S(SEARCH_H) + S(8)
-    imgui.SetCursorScreenPos({ x, ny0 })
-    if imgui.BeginChild('##nav', { w, ty - ny0 - S(6) }, 0, M.NO_NAV) then
-        local cdl = imgui.GetWindowDrawList()
-        local _, ny = imgui.GetCursorScreenPos()
-        w = (imgui.GetContentRegionAvail())
-        local sh = S(22)
-        for gi, group in ipairs(GROUPS) do
-            for _, page in ipairs(group.pages) do
-                local active = st.page == page and not searching
-                local subs, shown = subtabs_of(page)
-                -- the chevron opens or shuts its sub-tabs in the list, any number of pages' at once; the page shown,
-                -- clicked again, does too, and another page clicked opens its own. Never set: open only while shown
-                local cw = subs ~= nil and S(22) or 0
-                local hov, clicked = M.hit('##nav.' .. page.id, x, ny, w - cw, ih)
-                local chov, cclick = false, false
-                if subs ~= nil then
-                    chov, cclick = M.hit('##navopen.' .. page.id, x + w - cw, ny, cw, ih)
-                end
-                hov = hov or chov
-                local open = subs ~= nil and (st.navopen[page.id] == true or (st.navopen[page.id] == nil and active))
-                if cclick or (clicked and active and subs ~= nil) then
-                    open = not open
-                    st.navopen[page.id] = open
-                    save_settings()
-                elseif clicked and not active then
-                    if subs ~= nil and not open then
-                        open = true
-                        st.navopen[page.id] = true
-                        save_settings()
-                    end
-                    st.page = page
-                    st.search[1] = ''
-                    st.picker = nil
-                end
-                local t = M.ease('nav.' .. page.id, active and 1 or 0, 20)
-                -- the page shown is lit only while no sub-tab under it shows it
-                local lit = M.ease('nav.lit.' .. page.id, active and not (open and shown ~= nil) and 1 or 0, 20)
-                if lit > 0.01 then
-                    M.fill(cdl, x, ny, w, ih, P.accent_bg, 0, 0, lit * 0.9)
-                    M.fill(cdl, x, ny, S(2), ih, P.accent, 0, 0, lit)
-                end
-                if hov and not active then
-                    M.fill(cdl, x, ny, w, ih, P.hover, 0, 0, 0.7)
-                end
-                -- the names in white (Experimental in light purple), the icon lit in the accent on the page shown
-                local color = page.color or P.white
-                M.icon_centred(cdl, x + pad + S(6), ny + ih / 2, page.icon, page.color or M.mix(P.faint, P.accent, t), 10.5)
-                M.text_mid(cdl, x + pad + S(19), ny + ih / 2, page.name, color, fonts.text, BODY + 0.5)
-                if subs ~= nil then
-                    M.icon_centred(cdl, x + w - pad - S(4), ny + ih / 2, open and 'down' or 'right', chov and P.text or (hov and P.dim or P.faint), 6)
-                end
-                ny = ny + ih
-                -- its sub-tabs: its sections by their headings, on a line down from its icon; the one shown lit (a
-                -- click on another page's shows that page at it)
-                if open then
-                    local gx = x + pad + S(6)
-                    M.vline(cdl, gx, ny + S(2), ny + S(2) + #subs * sh, P.line)
-                    ny = ny + S(2)
-                    for _, sec in ipairs(subs) do
-                        local on = active and sec == shown
-                        local shov, sclick = M.hit('##sub.' .. page.id .. '.' .. sec.title, x, ny, w, sh)
-                        if sclick and sec.run ~= nil then -- (not a section: the HUD's Open Manager)
-                            sec.run()
-                        elseif sclick and not on then
-                            st.sub[page.id] = sec.title
-                            st.page = page
-                            st.search[1] = ''
-                            st.picker = nil
-                            -- (List is the addons' list; an addon's windows are on Layout)
-                            local want = sec == ADDONS_ALL and 'list' or 'layout'
-                            if page.id == 'addons' and M.layout.page ~= want then
-                                M.layout.page = want
-                                M.rebuild()
-                            end
-                            save_settings()
-                        end
-                        if shov and not on then
-                            M.fill(cdl, x, ny, w, sh, P.hover, 0, 0, 0.7)
-                        end
-                        if on then
-                            M.fill(cdl, gx - S(1), ny + S(4), S(3), sh - S(8), P.cyan, S(1.5))
-                        end
-                        local full = sec.nav or sec.title
-                        local an_addon = page.id == 'addons' and sec ~= ADDONS_ALL
-                        -- a heading's own icon and colour (the HUD's Settings: a bullet, in yellow; its Open Manager: an
-                        -- open-in-a-window icon)
-                        local nav_icon = sec.head ~= nil and sec.head.nav_icon or nil
-                        local font = an_addon and fonts.italic or fonts.text
-                        local sub_color = on and P.cyan or (shov and P.text or P.dim)
-                        local tx = x + pad + S(19)
-                        if an_addon then
-                            -- an addon's: a small cube before its name (on the line's middle, as the page icons: there its
-                            -- middle is level with the name's capitals', where S(1) lower sat it 1.5 px low at a 4K scale)
-                            M.icon_centred(cdl, tx + S(4), ny + sh / 2, 'cube', on and P.cyan or (shov and P.dim or P.faint), 8)
-                            tx = tx + S(13)
-                        elseif nav_icon ~= nil then
-                            sub_color = sec.head.nav_color or sub_color
-                            if nav_icon == 'bullet' then -- a dot, as a list's bullet (on the line's middle: a glyph's pixel lower is too low)
-                                M.circle(cdl, tx + S(4), ny + sh / 2, S(2.5), sub_color)
-                            else
-                                M.icon_centred(cdl, tx + S(4), ny + sh / 2, nav_icon, sub_color, 8) -- (as the cube)
-                            end
-                            tx = tx + S(10) -- (the icon's 8 wide: a small gap before the title)
-                        end
-                        local name = M.fit(full, w - (tx - x) - S(4), font, BODY - 0.5)
-                        M.text_mid(cdl, tx, ny + sh / 2, name, sub_color, font, BODY - 0.5)
-                        if shov and (name ~= full or sec.tip ~= nil) then
-                            M.tooltip(sec.tip or full)
-                        end
-                        ny = ny + sh
-                    end
-                    ny = ny + S(4)
-                end
-            end
-            ny = ny + (gi < #GROUPS and S(6) or 0)
-        end
-        imgui.SetCursorScreenPos({ x, ny })
-        imgui.Dummy({ 1, S(4) })
-    end
-    imgui.EndChild()
+    -- (the tools are icons in the header, the pages its tabs: only this page's sub-tabs are listed)
+    M.hy.nav(x, sy + S(SEARCH_H) + S(8), w, y + h - S(36), searching) -- (a strip under it for the hide button: a child takes the mouse over it)
 end
 
--- THE PANELS, in the hybrid layout (/vana3): a section is drawn as cards, a faint fill with a hairline edge, 6 round, 8 in from
--- the page's edges. A section with sub-panels (its subheaders that aren't a group's or a headline: Client > Game's Display,
+-- THE PANELS: a section is drawn as cards, a faint fill with a hairline edge, 6 round, 8 in from
+-- the page's edges. A section with sub-panels (its subheaders that aren't a group's or a headline: Graphics > Display's Screen,
 -- Resolution ...) is a title and a card for each sub-panel; any other is one card, its heading and rows in it, and a headline
 -- (DLSS 5, FSR beside DLSS) starts another. What isn't in a card (the rows before the first sub-panel, a section with no
 -- heading) is on the page. A card's height is what it was drawn at last (the rows set it as they go: M.hy.card_h); the first
 -- time, its rows' heights added up. draw_section keeps its state in ctx.cards.
 M.hy.card_h = {}
+
+-- A section's rows with each True Font line's Text Shadow (row.shadow: data.lua area_font) put after it, the two in one box
+-- (row.box_span, draw_section); the same list each time (the rows are fixed, the list is made once)
+M.shadowed = setmetatable({}, { __mode = 'k' }) -- (a field of M: the main chunk is near LuaJIT's 200 locals)
+function M.with_shadows(list)
+    local done = M.shadowed[list]
+    if done ~= nil then
+        return done
+    end
+    local out, any = {}, false
+    for _, row in ipairs(list) do
+        out[#out + 1] = row
+        if row.kind == 'font' and row.shadow ~= nil then
+            row.box_span = 2
+            row.shadow.tab_of = row.tab_of -- (on its tab with its font line)
+            out[#out + 1] = row.shadow
+            any = true
+        end
+    end
+    done = any and out or list
+    M.shadowed[list] = done
+    return done
+end
 
 -- the section drawn in the panels' way; returns its height with the gap under it. Inside it the names stand 16 from a card's
 -- left edge and the controls 16 from its right (the card is 4 out on the left of draw_section's x, 7 wider than its w)
@@ -4814,7 +4754,7 @@ function M.hy.finish(cards, ry)
     M.hy.mode = nil
 end
 
-local function draw_page(x, y, w, h, hy)
+local function draw_page(x, y, w, h)
     local dl = imgui.GetWindowDrawList()
     local page = st.page
     local pad = S(PAD)
@@ -4830,111 +4770,17 @@ local function draw_page(x, y, w, h, hy)
     local on_presets = shown ~= nil and shown.presets == true
     use_presets(page)
 
-    -- the hybrid layout: the header above has the title line's jobs, but the page's own buttons (Refresh ...) are drawn in a
-    -- line at the top of the page
+    -- the header above has the title line's jobs, but the page's own buttons (Refresh ...) are drawn in a line at the top
+    -- of the page
     local hy_buttons = {}
-    if hy and not searching and page.tab ~= nil then
+    if not searching and page.tab ~= nil then
         for _, b in ipairs(page.buttons or page.tab.buttons or {}) do
             if b[1] ~= 'Frame stats' and b[1] ~= 'Performance graph' then -- (those are Client's tools)
                 hy_buttons[#hy_buttons + 1] = b
             end
         end
     end
-    local title_h = hy and (#hy_buttons > 0 and S(34) or 0) or S(TITLE_H)
-    -- the title line: the switch for the list of pages, the page's name, its note, its tab's buttons, Reset at the
-    -- right, a line under
-    if not hy then
-        local cy = y + S(TITLE_H) / 2
-        -- the list of pages hidden or shown again (the window narrows by it; a search is cleared with the box it's typed in)
-        local switched, over_switch = M.icon_button('##sidebar', x + S(15), cy, 'bars', 10.5, P.text, P.dim)
-        if switched then
-            st.sidebar = not st.sidebar
-            if not st.sidebar then
-                st.search[1] = ''
-            end
-            save_settings()
-        end
-        if over_switch then
-            M.tooltip(st.sidebar and 'Hide the list of pages' or 'Show the list of pages')
-        end
-        local tx = x + S(30)
-        local title = searching and 'Search' or page.name
-        M.text_mid(dl, tx, cy, title, P.white, fonts.semi, BODY + 3)
-        local title_w = M.measure(title, fonts.semi, BODY + 3)
-        local note = nil
-        if searching then
-            note = #results == 0 and 'Nothing matches.' or string.format('%d section%s', #results, #results == 1 and '' or 's')
-        elseif on_presets then
-            note = preset_kind.note
-        else
-            note = page.note
-        end
-        local rx = x + w - pad - S(48) -- (the minimize and close buttons at the right)
-        if not searching and page.tab ~= nil then
-            -- (no reset for the whole page: each section has its own)
-            rx = rx + S(8)
-            -- the tab's buttons: Frame stats, Performance graph, Refresh
-            local buttons = {}
-            for _, b in ipairs(page.buttons or page.tab.buttons or {}) do
-                if b[1] ~= 'Frame stats' and b[1] ~= 'Performance graph' then -- those are the sidebar's Stats and Graphs
-                    buttons[#buttons + 1] = b
-                end
-            end
-            for i = #buttons, 1, -1 do
-                local b = buttons[i]
-                local icon = b[3] == 'refresh' and 'reload' or b[3] == 'show_chart' and 'chart' or b[3] == 'account_tree' and 'stats' or b[3] == 'eye' and 'eye' or b[3] == 'hud' and 'hud' or nil
-                local bw = M.button_width(b[1], icon)
-                rx = rx - S(8) - bw
-                local clicked2 = M.button('##tabbutton.' .. page.id .. i, rx, cy, b[1], icon, 'ghost')
-                if imgui.IsItemHovered() and b[4] then
-                    M.tooltip(b[4])
-                end
-                if clicked2 then
-                    if b[2] ~= nil then
-                        pcall(b[2])
-                    else
-                        M.rebuild()
-                    end
-                end
-            end
-        end
-        if note then
-            local nx = tx + title_w + S(10)
-            local room = rx - S(12) - nx
-            if room > S(40) then
-                M.text_mid(dl, nx, cy, M.fit(note, room, fonts.text, SMALL), P.faint, fonts.text, SMALL)
-            end
-        end
-        if page.preset_pick and not searching and not on_presets then
-            -- "Preset:" and the saved presets to pick from: the one picked is loaded
-            if not st.presets.read then
-                read_presets()
-            end
-            local px = tx + title_w + S(24)
-            M.text_mid(dl, px, cy, 'Preset:', P.dim, fonts.text, SMALL + 0.5)
-            px = px + M.measure('Preset:', fonts.text, SMALL + 0.5) + S(8)
-            local options = {}
-            for _, entry in ipairs(st.presets.list) do
-                options[#options + 1] = { entry.name, entry.name }
-            end
-            local none = #options == 0
-            if none then
-                options[1] = { '', 'No presets saved' }
-            end
-            local shown = current_preset() or (none and '' or nil)
-            local value = shown or 'None'
-            local pick_w = math.min(S(220), rx - S(12) - px)
-            local picked, moved = M.dropdown('##preset.pick', px, cy, pick_w, options, value, not none, nil, true)
-            if moved then
-                for _, entry in ipairs(st.presets.list) do
-                    if entry.name == picked then
-                        load_preset(entry)
-                    end
-                end
-            end
-        end
-        M.hline(dl, x, x + w, y + S(TITLE_H), P.border)
-    end
+    local title_h = #hy_buttons > 0 and S(34) or 0
     if #hy_buttons > 0 then
         local by, bx = y + title_h / 2, x + w - pad
         for i = #hy_buttons, 1, -1 do
@@ -4960,19 +4806,19 @@ local function draw_page(x, y, w, h, hy)
     -- the sections, scrolling: with sub-tabs, the one picked (and any rows before the first heading), each its own scroll.
     -- They stop above the resize corner (a child over it would take its mouse)
     local bottom = y + h - S(RESIZE.GRIP) - S(2)
+    if not st.sidebar then
+        bottom = y + h - S(36) -- (the hide button's strip at the bottom left, which a child would take the mouse from)
+    end
     imgui.SetCursorScreenPos({ x, y + title_h + 1 })
     st.view_top, st.view_bottom = y + title_h + 1, bottom
     local child = searching and 'search' or page.id .. (shown ~= nil and '.' .. shown.title or '')
     if imgui.BeginChild('##page.' .. child, { w, bottom - y - title_h - 1 }, 0, M.NO_NAV) then
         local cx, cy0 = imgui.GetCursorScreenPos()
         local cw = (imgui.GetContentRegionAvail())
-        local at = cy0 + S(hy and 8 or 3)
-        -- (the hybrid layout's sections are panels: M.hy.card)
+        local at = cy0 + S(8)
+        -- (the sections are panels: M.hy.card)
         local function section(pg, sec, over, rws)
-            if hy then
-                return M.hy.card(pg, sec, cx, at, cw, over, rws)
-            end
-            return draw_section(pg, sec, cx, at, cw, over, rws)
+            return M.hy.card(pg, sec, cx, at, cw, over, rws)
         end
         if searching then
             for _, r in ipairs(results) do
@@ -5190,8 +5036,58 @@ function M.hy.gradient(dl, x, y, w, h, left, right, radius)
     strip(top + r, top + rows - r, 0)
 end
 
--- The hybrid layout's header (/vana3), across the top: the pages as tabs (as the /vana2 prototype's categories were), the
--- System pages left to Client's list, and at the right minimize and close. A tab shows its icon and name; with no room for
+-- The Time of Day bar, slid down under the header by its clock icon: the hour of the Vana'diel day drawn on this screen alone
+-- (data.lua M.daytime, as Shadows' Time of day), a slider and a button that gives the zone's own back. `shown`: how much of
+-- it is out now; its contents come down with it.
+function M.hy.time_bar(dl, x, y, pw, shown)
+    if shown < 1 then
+        return
+    end
+    local lib = M.daytime.lib()
+    local held = lib ~= nil and lib.held() or nil
+    local enabled = not M.daytime.locked()
+    local minute = held or (lib ~= nil and (lib.now() or lib.zone())) or math.floor(M.daytime.at * 60)
+    -- sunk into the window: darker than the header and the page, shaded in from its edges, the most under the header
+    M.fill(dl, x, y, pw, shown, '#080A10')
+    imgui.PushClipRect({ x, y }, { x + pw, y + shown }, true)
+    local dark, soft, none = M.u32('#000000', 0.6), M.u32('#000000', 0.35), M.u32('#000000', 0)
+    local deep, low, wide = S(14), S(8), S(12)
+    dl:AddRectFilledMultiColor({ x, y }, { x + pw, y + deep }, dark, dark, none, none)
+    dl:AddRectFilledMultiColor({ x, y + shown - low }, { x + pw, y + shown }, none, none, soft, soft)
+    dl:AddRectFilledMultiColor({ x, y }, { x + wide, y + shown }, soft, none, none, soft)
+    dl:AddRectFilledMultiColor({ x + pw - wide, y }, { x + pw, y + shown }, none, soft, soft, none)
+    M.vline(dl, x, y, y + shown, P.border)
+    M.vline(dl, x + pw - 1, y, y + shown, P.border)
+    -- the label, the time and the reset in the bar's middle; the slider a little over it, its marks' names under its track
+    local cy = y + shown - S(M.hy.TIME_H) / 2
+    local left, right = x + S(M.hy.PAD + 4), x + pw - S(PAD)
+    local alpha = enabled and 1 or 0.4
+    local at = left + M.text_spaced(dl, left, cy, 'TIME OF DAY', P.text, fonts.semi, 12.5, alpha, S(1.2)) + S(18)
+    local time_w = S(46) -- (the time's column, its text against the reset)
+    M.text_right_mid(dl, right - S(18), cy, lib ~= nil and lib.name(minute) or '--:--', held ~= nil and P.cyan or P.white, fonts.semi, 15, alpha)
+    -- (the slider's own value left out: its column and the gap before it are the 9 over)
+    local value, moved = M.slider('##hy.time', at, cy - S(5), minute / 60, 0, 24 - 1 / 12, 1 / 12, enabled, {
+        text = '', width = right - S(18) - time_w - at, value_w = 1,
+        marks = { { 0, 'Midnight' }, { 6, 'Dawn' }, { 12, 'Noon' }, { 18, 'Dusk' } },
+    })
+    if moved and lib ~= nil then
+        M.daytime.at = value
+        lib.set(math.floor(value * 60 + 0.5) % 1440)
+    end
+    -- the reset: always red, so it's found
+    local reset, over = M.icon_button('##hy.time.reset', right, cy, 'reset', 11, '#FFA7AE', P.rose)
+    if reset and lib ~= nil then
+        lib.off()
+    end
+    imgui.PopClipRect()
+    M.hline(dl, x, x + pw, y + shown, P.border)
+    if over then
+        M.tooltip("Back to the zone's own time")
+    end
+end
+
+-- The header, across the top: the pages as tabs (as the /vana2 prototype's categories were), the
+-- System pages left to Client's list, and at the right the Time of Day clock, minimize and close. A tab shows its icon and name; with no room for
 -- all of them, the ones not shown keep their icon.
 function M.hy.header(dl, x, y, pw, radius)
     local hh = S(M.hy.H)
@@ -5211,7 +5107,16 @@ function M.hy.header(dl, x, y, pw, radius)
     elseif minimised then
         minimise()
     end
-    rx = rx - S(22) - S(18)
+    -- the Time of Day bar's clock: lit while it's open, or a time is held
+    local timed = M.daytime.mod and M.daytime.mod.held() ~= nil
+    local timing, over_time = M.icon_button('##timeofday', rx - S(44), cy, 'clock', 11, P.accent, (st.time_open or timed) and P.accent or nil)
+    if timing then
+        st.time_open = not st.time_open
+    end
+    if over_time then
+        M.tooltip(timed and 'Time of Day (set)' or 'Time of Day')
+    end
+    rx = rx - S(44) - S(18)
 
     local tabs = {}
     for _, group in ipairs(GROUPS) do
@@ -5293,7 +5198,7 @@ local function draw_window()
     local pw, ph = S(math.max(WIN_W, size[1])), S(math.max(RESIZE.MIN_H, size[2]))
     local m = S(MARGIN)
     -- the list of pages slides shut (and open) and the window narrows by it; its contents draw once it's fully open
-    local side = S(SIDE_W) * M.ease('sidebar', (st.sidebar or st.hybrid) and 1 or 0, 14)
+    local side = S(SIDE_W) * M.ease('sidebar', st.sidebar and 1 or 0, 14)
     pw = pw - S(SIDE_W) + side
     local ww, wh = math.min(pw + m * 2, screen_w), math.min(ph + m * 2, screen_h)
     pw, ph = ww - m * 2, wh - m * 2
@@ -5351,12 +5256,12 @@ local function draw_window()
         M.fill(dl, x - 1, y, pw + 2, ph + 2, '#000000', radius + 1, 0, 0.35)
         M.fill(dl, x, y, pw, ph, P.bg, radius)
         local px = x
-        -- the hybrid layout (/vana3): a header across the top, the list of pages and the page under it
-        local hy = st.hybrid == true
-        local top = hy and S(M.hy.H) or 0
+        -- a header across the top, the list of pages and the page under it
+        local timebar = math.floor(S(M.hy.TIME_H) * M.ease('timebar', st.time_open and 1 or 0, 14))
+        local top = S(M.hy.H) + timebar -- (under the Time of Day bar, slid down)
         if side > 0 then
             -- shaded left to right, darker to lighter: the rounded corners in the left colour, the rest one gradient
-            M.fill(dl, x, y + top, math.min(side, radius * 2), ph - top, P.side_l, radius, hy and 64 or M.CORNERS.left)
+            M.fill(dl, x, y + top, math.min(side, radius * 2), ph - top, P.side_l, radius, 64)
             if side > radius then
                 local l, r = M.u32(P.side_l), M.u32(P.side)
                 dl:AddRectFilledMultiColor({ x + radius, y + top }, { x + side, y + ph }, l, r, r, l)
@@ -5364,31 +5269,39 @@ local function draw_window()
             M.vline(dl, x + side, y + top, y + ph, P.border)
             px = x + side + 1
         end
+        if not st.sidebar then -- the list hidden: the strip at the bottom in the header's colour
+            M.fill(dl, x, y + ph - S(36), pw, S(36), P.side, radius, M.CORNERS.bottom)
+        end
         M.outline(dl, x, y, pw, ph, P.border, radius)
 
         if side >= S(SIDE_W) then
             draw_sidebar(x, y + top, side, ph - top)
         end
-        draw_page(px, y + top, x + pw - px, ph - top, hy)
+        draw_page(px, y + top, x + pw - px, ph - top)
         RESIZE.corner(dl, x, y, pw, ph, side, screen_w, screen_h)
+        do -- the list at the left hidden or shown again, in the window's bottom-left corner (a search is cleared with it)
+            if not st.sidebar then -- (the list hidden: a line across above the strip, between the page and the button)
+                M.hline(dl, x + S(1), x + pw - S(1), y + ph - S(36), P.border)
+            end
+            local switched, over_switch = M.icon_button('##sidebar', x + S(PAD), y + ph - S(PAD), 'bars', 10.5, P.text, P.dim)
+            if switched then
+                st.sidebar = not st.sidebar
+                if not st.sidebar then
+                    st.search[1] = ''
+                end
+                save_settings()
+            end
+            if over_switch then
+                M.tooltip(st.sidebar and 'Hide the list at the left' or 'Show the list at the left')
+            end
+        end
         if not st.hover_seen then
             st.hover_key = nil
         end
         st.hover_seen = false
 
-        if hy then
-            M.hy.header(dl, x, y, pw, radius) -- (with its minimize and close)
-        else
-            local minimised, over_minimise = M.icon_button('##minimise', x + pw - S(PAD) - S(22), y + S(TITLE_H) / 2, 'minus', 11, P.accent)
-            if over_minimise then
-                M.tooltip('Minimize: a tile that opens the window again')
-            end
-            if M.icon_button('##close', x + pw - S(PAD), y + S(TITLE_H) / 2, 'close', 11, P.rose) then
-                st.open = false
-            elseif minimised then
-                minimise()
-            end
-        end
+        M.hy.time_bar(dl, x, y + S(M.hy.H), pw, timebar)
+        M.hy.header(dl, x, y, pw, radius) -- (with its minimize and close)
         if st.dialog == nil or st.dialog.host ~= 'hud' then -- (the HUD Manager's Presets window has its own: hud.presets_body)
             draw_dialog(x, y, pw, ph) -- Export and Import over the window, if one is open
         end
@@ -5905,12 +5818,25 @@ function hud.addon_name(owner)
 end
 
 -- a window's own name in the Addon View: ImGui's without its id ("Party Finder"), "Text" for an addon's text and shapes,
--- "Drawing" for a plugin's (what it draws itself, its minimap, with its fonts and primitives)
+-- "Drawing" for a plugin's (what it draws itself, its minimap, with its fonts and primitives), and a part of a plugin's
+-- drawing by its own name (XIUI+'s elements: "Party", "Chat 2", fonts.cpp's "Party##objects/plugin/XIUIplus/party")
 function hud.window_title(w)
     if w.name:find('##objects/', 1, true) ~= nil then
+        local part = w.name:match('^(.-)##objects/')
+        if part ~= nil and part ~= '' and part ~= 'Text and shapes' then
+            return part
+        end
         return w.owner:match('^plugin/') and 'Drawing' or 'Text'
     end
     return (M.layout.title(w.name))
+end
+
+-- XIUI+'s own editor (its /xiuiplus edit), from the HUD Manager's button over its elements: the HUD Manager closed first
+-- (not back to /vana), so the editor is in front
+function hud.xiuiplus_editor()
+    M.hudman.back = nil
+    hud.close_manager()
+    vana.chat.run('/xiuiplus edit')
 end
 
 -- The Addon View's addons: each owner of a window Addons > Layout has (not this window's), as { owner, name, kind
@@ -6023,6 +5949,10 @@ function hud.addon_section(addon)
                             tip = not w.shown and 'Not on the screen now: its place is kept for when it is' or w.pinned
                                   and 'Placed by its addon: moved, it keeps that far from where the addon puts it' or nil,
                             reset = function () vana.layout.reset(w.name) end }
+    end
+    if addon.owner:lower() == 'plugin/xiuiplus' then
+        table.insert(rows, 1, { kind = 'button', label = 'Open XIUI+ Editor', run = hud.xiuiplus_editor,
+                                tip = 'XIUI+\'s own editor (/xiuiplus edit): every element\'s place, size and settings, kept by XIUI+' })
     end
     built.owner, built.signature = addon.owner, signature
     built.sec = { title = addon.name, owner = addon.owner, rows = rows }
@@ -6420,14 +6350,15 @@ local function print_commands(command, unknown)
         { ' <page>', 'open it on ' .. table.concat(ids, ', ') },
         { ' layout', 'move addons\' windows on screen' },
         { ' toggles', 'switch each effect on and off, one at a time' },
+        { ' toggle <name> [on|off]', 'switch one from a bind or macro (toggle shadows)' },
         { ' gamepad', 'the gamepads (or /gamepad)' },
         { ' pivot', 'the DAT overlays (or /pivot)' },
         { ' hud', 'the HUD page: grid and presets (/hud [element]: the HUD Manager)' },
         { ' hud manager', 'open or close the HUD Manager, as /hud does' },
         { ' commands', 'VanaCore\'s commands, each switched on or off' },
         { ' boot', 'edit scripts\\boot.txt, what runs at each start' },
-        { ' install [file]', 'install an addon package (.vcaddon), shown first' },
-        { ' preset <name>', 'load a Graphics, Effects and Experimental preset (a boot.txt line can)' },
+        { ' install [file]', 'install an addon or plugin package (.vcaddon), shown first' },
+        { ' preset <name>', 'load a Graphics preset (a boot.txt line can)' },
         { ' hudpreset <name>', 'load a HUD and Game Options preset' },
         { ' reset ui', 'every addon\'s window to the top-left corner' },
         { ' close', 'close the window' },
@@ -6435,7 +6366,7 @@ local function print_commands(command, unknown)
         { ' reload', 'reload the window\'s addon and open it again' },
         { ' scale <size>', 'the window\'s size: 2 twice as big, 1 the usual' },
         { ' help <addon>', 'an addon\'s or plugin\'s read me and details' },
-        { ' stats [on|off|save]', 'where each frame\'s time goes' },
+        { ' stats [on|off|save|<seconds>]', 'where each frame\'s time goes; seconds: record that long' },
         { ' graph [on|off|save]', 'FPS and frame time, last minute' },
         { ' fps [<1-60>|capped|uncapped]', 'the most FPS the game draws' },
         { ' fps cutscene [<1-60>|uncapped|off]', 'the FPS in cutscenes' },
@@ -6459,7 +6390,7 @@ local function print_commands(command, unknown)
     print(table.concat(lines, '\n'))
 end
 
--- /vana fps [<1-60>|capped|uncapped]: [client] fps.max. /vana fps cutscene [<1-60>|uncapped|off]: [client] fps.cutscene,
+-- /vana fps [<1-1000>|capped|uncapped]: [client] fps.max. /vana fps cutscene [<1-1000>|uncapped|off]: [client] fps.cutscene,
 -- the rate while the player is in an event (framerate.cpp). Both apply at once and are kept in the settings file.
 function M.fps_command(words)
     local function fps_rate(word)
@@ -6469,7 +6400,7 @@ function M.fps_command(words)
             return 60
         end
         local n = tonumber(word)
-        if n ~= nil and n >= 1 and n <= 60 then
+        if n ~= nil and n >= 1 and n <= 1000 then
             return math.floor(n)
         end
         return nil
@@ -6495,20 +6426,26 @@ function M.fps_command(words)
         else
             local now = read('fps.cutscene')
             print('VanaCore: cutscene FPS is ' .. (now ~= nil and now >= 0 and fps_text(now) or 'off')
-                .. '. /vana fps cutscene <1-60>|uncapped|off')
+                .. '. /vana fps cutscene <1-1000>|uncapped|off')
         end
         return
     end
     local rate = sub ~= nil and fps_rate(sub) or nil
     if rate ~= nil then
         vana.config.set('client', 'fps.max', tostring(rate))
-        print('VanaCore: max FPS ' .. (rate == 0 and 'uncapped (above 60 FPS the game runs fast)' or fps_text(rate)) .. '.')
+        local smooth = (vana.config.get('client', 'framepacing.smooth') or '1') ~= '0'
+        local note = ''
+        if rate == 0 or rate > 60 then
+            note = smooth and ' (the game keeps its normal speed: framepacing.smooth)'
+                or (rate == 0 and ' (above 60 FPS the game runs fast: framepacing.smooth is off)' or ' (held to 60: framepacing.smooth is off)')
+        end
+        print('VanaCore: max FPS ' .. (rate == 0 and 'uncapped' or fps_text(rate)) .. note .. '.')
         return
     end
     local max, cutscene = read('fps.max') or 60, read('fps.cutscene')
     print(string.format('VanaCore: max FPS %s, cutscenes %s, now %d FPS.', fps_text(max),
         cutscene ~= nil and cutscene >= 0 and fps_text(cutscene) or 'the same', M.fps or 0))
-    print('  /vana fps <1-60>|capped|uncapped   /vana fps cutscene <1-60>|uncapped|off')
+    print('  /vana fps <1-1000>|capped|uncapped   /vana fps cutscene <1-1000>|uncapped|off')
 end
 
 -- The window's own commands besides /vana, each switched off in Client > Commands ([commands] <name>=0, data.lua's
@@ -6614,28 +6551,12 @@ vana.events.on('command', function (e)
         end
         return true
     end
-    -- /vana3: the window in the hybrid layout (a header with the pages as tabs: M.hy.header), opened, or closed when it's up.
-    -- The layout is kept (settings.lua): /vana opens it that way until /vana classic
-    if command == '//vana3' or command == '/vana3' then
-        if st.hybrid and st.open and not st.minimised then
-            close()
-        else
-            st.hybrid = true
-            save_settings()
-            open()
-        end
-        return true
-    end
     if command ~= '//vana' and command ~= '/vana' then
         return false
     end
     local what = words[2] and words[2]:lower() or nil
     if what == nil then
         if st.open and not st.minimised then close() else open() end -- (minimized: its tile's click, opened again)
-    elseif what == 'classic' then -- the old layout, kept
-        st.hybrid = false
-        save_settings()
-        open()
     elseif what == 'open' then -- opened, never closed (the game's Config > VanaCore, configmenu.cpp)
         if not st.open or st.minimised then open() end
     elseif what == 'close' then
@@ -6660,6 +6581,8 @@ vana.events.on('command', function (e)
         open(page_named('addons'))
     elseif what == 'fps' then
         M.fps_command(words)
+    elseif what == 'toggle' then -- /vana toggle <name> [on|off]: a Toggles chip from the chat, a bind or a macro
+        M.layers.command(words, e.injected)
     elseif what == 'statsdump' then -- the Equipment window's stats, each step, into the log (equipstats_dump.h)
         local n = vana.gameui.stats_dump ~= nil and vana.gameui.stats_dump() or nil
         print(n == nil and 'VanaCore: statsdump needs a newer VanaCore.Core.dll.'
@@ -6776,6 +6699,8 @@ vana.events.on('command', function (e)
                 st.sub[page.id] = 'Mass Grass' -- Mods at its Mass Grass
             elseif what == 'snow' then
                 st.sub[page.id] = 'Snow Trails' -- Mods at its Snow Trails
+            elseif what == 'birds' then
+                st.sub[page.id] = 'Mass Birds' -- Mods at its Mass Birds
             elseif what == 'loadscreen' then
                 st.sub[page.id] = 'Loading Screen' -- Mods at its Loading Screen
             end
@@ -6788,6 +6713,9 @@ vana.events.on('command', function (e)
 end)
 
 vana.events.on('unload', function ()
+    if M.daytime.mod then -- (the game's clock would stand still with nothing left to start it again)
+        M.daytime.mod.off()
+    end
     if M.hudman.open then
         M.hud_close()
     end
