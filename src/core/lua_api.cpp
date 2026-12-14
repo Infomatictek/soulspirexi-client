@@ -69,6 +69,7 @@
 #include "luacore.hpp"
 #include "zoneload.hpp"
 #include "lua_gamewin.hpp"
+#include "lua_sort.hpp"
 #include "lua_imgui.hpp"
 #include "widgets.hpp"
 #include "macrobar.hpp"
@@ -76,6 +77,7 @@
 #include "mcp.hpp"
 #include "outline.hpp"
 #include "overlay.hpp"
+#include "ownspace.hpp"
 #include "packets.hpp"
 #include "plugin_memory.hpp"
 #include "plugins.hpp"
@@ -1275,25 +1277,7 @@ int graphics_grass_solo(lua_State* L)
     return 1;
 }
 
-// graphics.dlss_crash_test(kind): the DLSS helper fails at its next frame as kind says - 'crash' (an access violation),
-// 'thread' (one on another thread), 'cpp' (an unhandled C++ exception), 'fastfail' (Windows ends it on the spot) or 'hang'
-// (it stops answering) - to try what a real crash leaves (the /vana debug window's DLSS crash tests). True, or false and why
-int graphics_dlss_crash_test(lua_State* L)
-{
-    static constexpr const char* kKinds[] = {"crash", "thread", "cpp", "fastfail", "hang"};
-    const char* kind = luaL_checkstring(L, 1);
-    int code = 0;
-    for (int i = 0; i < 5; ++i)
-        if (std::strcmp(kind, kKinds[i]) == 0)
-            code = i + 1;
-    if (code == 0)
-        return luaL_error(L, "graphics.dlss_crash_test: '%s' isn't crash, thread, cpp, fastfail or hang", kind);
-    std::string why;
-    const bool ok = graphics::dlss_crash_test(code, why);
-    lua_pushboolean(L, ok ? 1 : 0);
-    lua_pushstring(L, why.c_str());
-    return 2;
-}
+#include "lua_api_debug.h" // graphics.dlss_crash_test, graphics.sun_balls: the /vana Debug window's
 
 int graphics_grass_capture(lua_State* L)
 {
@@ -1322,22 +1306,7 @@ int graphics_grass_reload(lua_State*)
     return 0;
 }
 
-// graphics.birds_send([kind]): a MassBirds flock sent now, to try them (0 gulls, 1 a swarm, 2 geese, 3 birds of prey; none or -1
-// any): 1 sent, 0 MassBirds is off or has no bird, -1 indoors. graphics.birds_count(): the birds in the sky now, and their flocks
-int graphics_birds_send(lua_State* L)
-{
-    lua_pushinteger(L, vanacore_gfx_birds_send(lua_isnumber(L, 1) ? static_cast<int>(lua_tointeger(L, 1)) : -1));
-    return 1;
-}
-
-int graphics_birds_count(lua_State* L)
-{
-    unsigned birds = 0, flocks = 0;
-    vanacore_gfx_birds_count(&birds, &flocks);
-    lua_pushinteger(L, static_cast<lua_Integer>(birds));
-    lua_pushinteger(L, static_cast<lua_Integer>(flocks));
-    return 2;
-}
+#include "lua_api_mods.h" // graphics.birds_send, birds_count (Mass Birds) and sand_here (Living Sand)
 
 // camera.preview(key, value): a [camera] setting as the /vana window's slider is dragged, applied without
 // vanacore.ini (the window writes it when the slider is let go)
@@ -1384,25 +1353,26 @@ int camera_state(lua_State* L)
     return 1;
 }
 
-// camera.pose(): x, y, z, yaw, tilt (radians) of the free camera, or nil when it isn't on / hasn't taken its pose yet
+// camera.pose(): x, y, z, yaw, tilt, roll (radians) of the free camera, or nil when it isn't on / hasn't taken its pose yet
 int camera_pose(lua_State* L)
 {
-    float pose[5];
+    float pose[6];
     if (!camera::fly_pose(pose)) {
         lua_pushnil(L);
         return 1;
     }
     for (const float value : pose)
         lua_pushnumber(L, value);
-    return 5;
+    return 6;
 }
 
-// camera.set_pose(x, y, z, yaw, tilt): the free camera put there; true if it was
+// camera.set_pose(x, y, z, yaw, tilt[, roll]): the free camera put there (level without a roll); true if it was
 int camera_set_pose(lua_State* L)
 {
-    float pose[5];
+    float pose[6];
     for (int i = 0; i < 5; ++i)
         pose[i] = static_cast<float>(luaL_checknumber(L, i + 1));
+    pose[5] = static_cast<float>(luaL_optnumber(L, 6, 0.0));
     lua_pushboolean(L, camera::fly_set_pose(pose));
     return 1;
 }
@@ -2882,6 +2852,7 @@ void open_game(lua_State* L)
     set_function(L, "key_items", &game_key_items);
     set_function(L, "recasts", &game_recasts);
     set_function(L, "container", &game_container);
+    set_function(L, "item", &lua_ashita::item);
     set_function(L, "equipment", &game_equipment);
     set_function(L, "skills", &game_skills);
     set_function(L, "crafts", &game_crafts);
@@ -3347,6 +3318,27 @@ int addons_loaded(lua_State* L)
     return 1;
 }
 
+// vana.addons.run(name, code[, depth]) -> ok, output, error: runs `code` in the loaded addon `name`'s own Lua state (an
+// expression first, else statements), as the MCP server's lua tool does: what it printed and returned comes back as text
+// (tables to `depth` levels, default 2), or the error. For trying a Windower or Ashita call, which only exist in such an
+// addon's state. Not the caller's own state (there is no state to run in that isn't already running this).
+int addons_run(lua_State* L)
+{
+    const std::string name = luaL_checkstring(L, 1);
+    const std::string code = luaL_checkstring(L, 2);
+    const int depth = static_cast<int>(std::clamp<lua_Integer>(luaL_optinteger(L, 3, 2), 0, 8));
+    std::string output, error;
+    bool ok = false;
+    if (_stricmp(name.c_str(), context(L).name.c_str()) == 0)
+        error = "that is this addon's own state: run the code here";
+    else
+        ok = addons::eval(name, code, depth, output, error);
+    lua_pushboolean(L, ok);
+    lua_pushlstring(L, output.data(), output.size());
+    lua_pushlstring(L, error.data(), error.size());
+    return 3;
+}
+
 // vana.ipc.send(text): text for the addon of this one's name in every other VanaCore instance on the PC (ipc.hpp), where
 // it comes as the 'ipc' event (e.message). False if it wasn't sent (over ipc::kMaxMessage bytes, or no shared memory).
 int ipc_send(lua_State* L)
@@ -3357,11 +3349,19 @@ int ipc_send(lua_State* L)
     return 1;
 }
 
+// Places and sizes of vana.layout are in the caller's pixels: a VanaCore addon's the interface's (vana.ui.screen), another's
+// ImGui's, the game's. This: the game's pixels to one of the caller's
+ownspace::View layout_view(lua_State* L)
+{
+    return context(L).flavour == Flavour::VanaCore ? ownspace::view() : ownspace::View{};
+}
+
 // vana.layout.windows(): addons' and plugins' ImGui windows (layout.hpp), those drawn in the last frame first, then the
 // ones config\layout.json has that aren't: each { name, owner ("ashita/partyfinder", "plugin/minimap"), x, y, w, h,
 // scale, shown, pinned (its addon places it every frame), saved, locked, no_pointer (vana.layout.flags) }
 int layout_windows(lua_State* L)
 {
+    const ownspace::View view = layout_view(L);
     const std::vector<layout::Window> windows = layout::windows();
     lua_createtable(L, static_cast<int>(windows.size()), 0);
     for (size_t i = 0; i < windows.size(); ++i) {
@@ -3369,10 +3369,10 @@ int layout_windows(lua_State* L)
         lua_createtable(L, 0, 12);
         set_string(L, "name", w.name);
         set_string(L, "owner", w.owner);
-        set_number(L, "x", w.x);
-        set_number(L, "y", w.y);
-        set_number(L, "w", w.w);
-        set_number(L, "h", w.h);
+        set_number(L, "x", w.x / view.x);
+        set_number(L, "y", w.y / view.y);
+        set_number(L, "w", w.w / view.x);
+        set_number(L, "h", w.h / view.y);
         set_number(L, "scale", w.scale);
         set_bool(L, "shown", w.shown);
         set_bool(L, "pinned", w.pinned);
@@ -3388,11 +3388,13 @@ int layout_windows(lua_State* L)
 int layout_set(lua_State* L)
 {
     const std::string name = luaL_checkstring(L, 1);
+    const ownspace::View view = layout_view(L);
+    const float to_game[3] = {view.x, view.y, 1.0f};
     float values[3];
     const float* given[3] = {};
     for (int i = 0; i < 3; ++i)
         if (lua_isnumber(L, i + 2)) {
-            values[i] = static_cast<float>(lua_tonumber(L, i + 2));
+            values[i] = static_cast<float>(lua_tonumber(L, i + 2)) * to_game[i];
             given[i] = &values[i];
         }
     layout::set(name, given[0], given[1], given[2]);
@@ -3440,8 +3442,12 @@ int layout_highlight(lua_State* L)
 int layout_outline(lua_State* L)
 {
     const std::string_view what = luaL_checkstring(L, 1);
-    outline::snap(static_cast<int>(luaL_optinteger(L, 2, 0)), std::strcmp(luaL_optstring(L, 4, "left"), "right") == 0);
-    outline::label(luaL_optstring(L, 3, ""));
+    const int snap = static_cast<int>(luaL_optinteger(L, 2, 0));
+    const char* label = luaL_optstring(L, 3, "");
+    const bool right = std::strcmp(luaL_optstring(L, 4, "left"), "right") == 0;
+    const ownspace::Suspend pixels; // (drawn in the game's; nothing from here on raises a Lua error)
+    outline::snap(snap, right);
+    outline::label(label);
     double x = -1, y = -1;
     const bool drawn = what == "buffs"    ? buffwin::outline(&x, &y)
                        : what == "chat"   ? chat::outline(0, &x, &y)
@@ -3474,15 +3480,19 @@ int layout_outline(lua_State* L)
 // arrow keys'. True if it was drawn, and the frame a move is let go where it went and where it was: x, y, from_x, from_y
 int layout_box(lua_State* L)
 {
-    const addonbox::Result r = addonbox::box(luaL_checkstring(L, 1), luaL_optstring(L, 2, ""),
-                                             static_cast<int>(luaL_optinteger(L, 3, 0)), lua_toboolean(L, 4) != 0);
+    const char* name = luaL_checkstring(L, 1);
+    const char* label = luaL_optstring(L, 2, "");
+    const int snap = static_cast<int>(luaL_optinteger(L, 3, 0));
+    const ownspace::View view = layout_view(L);
+    const ownspace::Suspend pixels; // (drawn in the game's)
+    const addonbox::Result r = addonbox::box(name, label, snap, lua_toboolean(L, 4) != 0);
     lua_pushboolean(L, r.drawn);
     if (!r.released)
         return 1;
-    lua_pushnumber(L, r.x);
-    lua_pushnumber(L, r.y);
-    lua_pushnumber(L, r.from_x);
-    lua_pushnumber(L, r.from_y);
+    lua_pushnumber(L, r.x / view.x);
+    lua_pushnumber(L, r.y / view.y);
+    lua_pushnumber(L, r.from_x / view.x);
+    lua_pushnumber(L, r.from_y / view.y);
     return 5;
 }
 
@@ -3558,6 +3568,7 @@ int layout_grid(lua_State* L)
     const unsigned lines = colour(luaL_optstring(L, 2, "#FFFFFF"), luaL_optnumber(L, 3, 0.25));
     const unsigned fill = lua_isstring(L, 4) ? colour(lua_tostring(L, 4), luaL_optnumber(L, 5, 0.3)) : 0;
     const unsigned centre = colour(luaL_optstring(L, 2, "#FFFFFF"), luaL_optnumber(L, 6, luaL_optnumber(L, 3, 0.25)));
+    const ownspace::Suspend game_pixels;
     outline::grid(pixels, lines, centre, fill);
     return 0;
 }
@@ -3804,6 +3815,7 @@ void open(lua_State* L, Context& context)
     open_ui(L);
     open_game(L);
     open_gameui(L);
+    lua_sort::open(L); // vana.sort
     open_gamepad(L);
     open_packets(L);
     lua_newtable(L);
@@ -3812,6 +3824,7 @@ void open(lua_State* L, Context& context)
     lua_setfield(L, -2, "plugins");
     lua_newtable(L);
     set_function(L, "loaded", &addons_loaded);
+    set_function(L, "run", &addons_run);
     set_function(L, "send", &addonmsg::send); // to another addon: 'addon_message' (addonmsg.hpp)
     addonpkg::open_lua(L); // package_waiting, package_info, package_install, ...: /vana's install prompt
     lua_setfield(L, -2, "addons");
@@ -3880,6 +3893,7 @@ void open(lua_State* L, Context& context)
     set_function(L, "damage_test", &graphics_damage_test);
     set_function(L, "dlss_indicator", &graphics_dlss_indicator);
     set_function(L, "dlss_crash_test", &graphics_dlss_crash_test);
+    set_function(L, "sun_balls", &graphics_sun_balls);
     set_function(L, "grass_assets", &graphics_grass_assets);
     set_function(L, "grass_capture", &graphics_grass_capture);
     set_function(L, "grass_capture_status", &graphics_grass_capture_status);
@@ -3888,6 +3902,7 @@ void open(lua_State* L, Context& context)
     set_function(L, "grass_pathpad", &graphics_grass_pathpad);
     set_function(L, "birds_send", &graphics_birds_send);
     set_function(L, "birds_count", &graphics_birds_count);
+    set_function(L, "sand_here", &graphics_sand_here);
     lua_setfield(L, -2, "graphics");
 
     lua_newtable(L);

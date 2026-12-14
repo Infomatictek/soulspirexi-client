@@ -91,25 +91,20 @@ local t = vana.game.target()
 if t == nil or not t.active then return 'no target' end
 return vana.game.entity(t.index)   -- position, heading, hpp, status, flags, models ...]=] },
         { name = 'The target\'s HP and max HP (asks the server)', code = [=[
--- The game tells you a monster's HP only as a percent. CatsEyeXI's server will say the numbers: here, your current target's
--- HP now and its maximum. The answer comes in a following frame, so this returns a promise and the explorer shows what it
--- holds when it arrives. In your own addon, print() the line in the callback instead. status is 'ok', 'not_found',
--- 'disabled', 'too_fast', 'hidden' (a boss the server keeps secret: hp and hp_max are 0) or 'no_answer' (a server without it).
+-- The game tells you a monster's HP only as a percent. CatsEyeXI's server will say the numbers. This shows the answers
+-- exactly as your callback gets them: a list with one struct for each id asked (up to 8), in the order asked:
+--   id      the server id asked about
+--   hp      its HP at that moment (ask again for a newer one)
+--   hp_max  its maximum HP
+--   status  'ok', 'not_found', 'disabled', 'too_fast', 'hidden' (a boss the server keeps secret) or 'no_answer'
+--           (a server without it). hp and hp_max are 0 unless it is 'ok'.
+-- In your own addon, in the callback: local a = answers[1]; if a.status == 'ok' then print(a.hp, a.hp_max) end
 if vana.game.request_max_hp == nil then return 'this VanaCore has no request_max_hp' end
 local t = vana.game.target()
 if t == nil or not t.active then return 'no target' end
-local e = vana.game.entity(t.index)
-if e == nil then return 'no target' end
-return vana.promise.new(function (resolve)
+return vana.promise.new(function (resolve)   -- the answer comes in a following frame: the explorer waits for it
     local sent, why = vana.game.request_max_hp(t.id, function (answers)
-        local a = answers[1]
-        if a.status == 'ok' then
-            resolve(('%s: %d / %d HP (%d%%)'):format(e.name, a.hp, a.hp_max, e.hpp))
-        elseif a.status == 'hidden' then
-            resolve(('%s: the server keeps its HP secret (%d%%)'):format(e.name, e.hpp))
-        else
-            resolve(('%s: no number (%s), HP %d%%'):format(e.name, a.status, e.hpp))
-        end
+        resolve(answers)
     end)
     if not sent then resolve('not asked: ' .. tostring(why)) end
 end)]=] },
@@ -948,7 +943,14 @@ end
 local function key_order(a, b)
     local ta, tb = type(a), type(b)
     if ta ~= tb then return ta == 'number' end
-    if ta == 'number' or ta == 'string' then return a < b end
+    if ta == 'number' then return a < b end
+    if ta == 'string' then
+        -- what says which one it is comes first, the rest by name
+        local first = { index = 1, id = 2, name = 3 }
+        local fa, fb = first[a] or 4, first[b] or 4
+        if fa ~= fb then return fa < fb end
+        return a < b
+    end
     return tostring(a) < tostring(b)
 end
 
@@ -990,19 +992,21 @@ local function dump(value, indent, out, seen)
         end
     end
     local pad = ('    '):rep(indent + 1)
+    -- the names padded to the longest (a very long one aside), so a struct's values line up
+    local names, width = {}, 0
+    for i = 1, math.min(#keys, 300) do
+        local k = keys[i]
+        local plain = type(k) == 'string' and k:match('^[%a_][%w_]*$')
+        names[i] = plain and k or '[' .. scalar(k) .. ']'
+        if #names[i] <= 32 then width = math.max(width, #names[i]) end
+    end
     out[#out + 1] = '{\n'
     for i, k in ipairs(keys) do
         if i > 300 then
             out[#out + 1] = pad .. ('... %d more\n'):format(#keys - 300)
             break
         end
-        out[#out + 1] = pad
-        if type(k) == 'string' and k:match('^[%a_][%w_]*$') then
-            out[#out + 1] = k
-        else
-            out[#out + 1] = '[' .. scalar(k) .. ']'
-        end
-        out[#out + 1] = ' = '
+        out[#out + 1] = pad .. names[i] .. (' '):rep(width - #names[i]) .. ' = '
         dump(value[k], indent + 1, out, seen)
         out[#out + 1] = ',\n'
     end
@@ -1265,6 +1269,83 @@ end
 local run_id = 0
 local waiting = nil
 
+-- A Windower or Ashita call (a reference entry with runs_in) only exists in an addon of that kind's Lua state: a small one is
+-- written to addons\<kind>\ and loaded the first time (a few frames), and vana.addons.run runs the code in it.
+local RUNNERS = {
+    windower = { name = 'apiexplorer_windower', body = [[_addon.name = 'apiexplorer_windower'
+_addon.author = 'VanaCore'
+_addon.version = '1.0'
+]] },
+    ashita = { name = 'apiexplorer_ashita', body = [[addon.name = 'apiexplorer_ashita'
+addon.author = 'VanaCore'
+addon.version = '1.0'
+addon.desc = 'The API Explorer runs Ashita calls here'
+]] },
+}
+
+local function runner_loaded(kind)
+    local r = RUNNERS[kind]
+    for _, a in ipairs(vana.addons.loaded()) do
+        if a.name:lower() == r.name and a.source == kind then return true end
+    end
+    return false
+end
+
+local function run_remote(kind, text, id, name)
+    local r = RUNNERS[kind]
+    local started = vana.time.clock()
+    if vana.addons.run == nil then
+        status = 'needs a newer VanaCore'
+        output[1] = ("-- %s\nvana.addons.run isn't in this VanaCore: update it to run %s calls here."):format(name, kind)
+        return
+    end
+    local function finish(body, what)
+        if id ~= run_id then return end
+        local took = (vana.time.clock() - started) * 1000
+        status = ('%s in %.2f ms, %d bytes'):format(what, took, #body)
+        output[1] = (('-- %s  (%s, %s, in %s)\n'):format(name, os.date('%H:%M:%S'), status, r.name) .. body):sub(1, MAX_OUTPUT)
+        last_run = vana.time.clock()
+    end
+    local function go()
+        local ok, printed, err = vana.addons.run(r.name, text, 3)
+        if ok then
+            finish(printed ~= '' and printed or '(nothing)', 'ran')
+        else
+            finish((printed ~= '' and printed .. '\n' or '') .. 'error: ' .. tostring(err), 'failed')
+        end
+    end
+    if runner_loaded(kind) then
+        go()
+        return
+    end
+    local dir = vana.paths.addons .. '\\' .. kind .. '\\' .. r.name
+    local file = dir .. '\\' .. r.name .. '.lua'
+    if not vana.fs.exists(file) then
+        vana.fs.create_dir(dir)
+        local ok, why = vana.fs.write(file, r.body)
+        if not ok then
+            finish('could not write ' .. file .. ': ' .. tostring(why), 'failed')
+            return
+        end
+    end
+    status = 'loading ' .. r.name .. ' ...'
+    output[1] = ('-- %s  (%s)\n(loading %s, the %s addon this runs in)'):format(name, os.date('%H:%M:%S'), r.name, kind)
+    vana.chat.run('/addon load ' .. r.name .. ' ' .. kind)
+    local tries = 0
+    local function wait()
+        if id ~= run_id then return end
+        tries = tries + 1
+        if runner_loaded(kind) then
+            go()
+        elseif tries > 40 then
+            finish('the ' .. kind .. ' addon ' .. r.name .. ' did not load: /addon load ' .. r.name .. ' ' .. kind .. ' says why', 'failed')
+        else
+            vana.tasks.once(0.25, wait)
+        end
+    end
+    vana.tasks.once(0.25, wait)
+end
+
 local function run()
     run_id = run_id + 1
     local id = run_id
@@ -1273,6 +1354,10 @@ local function run()
         local old = waiting
         waiting = nil
         pcall(function () old:cancel() end)
+    end
+    if current and current.runs_in then
+        run_remote(current.runs_in, code[1], id, current.name)
+        return
     end
     local started = vana.time.clock()
     local name = current and current.name or 'code'
@@ -1884,11 +1969,15 @@ local function try_entry(e)
         if e.call:match('%((.*)%)$') ~= '' then
             lines[#lines + 1] = '-- Fill in the arguments, then Run (as they are, each is nil).'
         end
+        if e.runs_in then
+            lines[#lines + 1] = ('-- Run runs it in %s, a %s addon this window loads: what it returns shows below.'):format(
+                e.runs_in == 'windower' and 'apiexplorer_windower' or 'apiexplorer_ashita', e.runs_in)
+        end
         lines[#lines + 1] = 'return ' .. e.call
     end
     auto[1] = false
     open_call({ name = e.event and ('Listen for ' .. e.event) or ('Try ' .. e.call), group = 'Reference',
-                code = table.concat(lines, '\n'), uses = { e } })
+                code = table.concat(lines, '\n'), uses = { e }, runs_in = e.runs_in })
 end
 
 -- A fact under an entry's description: its label in a column, dim, its words after it
@@ -1899,6 +1988,13 @@ local function draw_fact(label, words)
     kit.text_mid(imgui.GetWindowDrawList(), x, y + line_h / 2, label, P.dim, fonts.semi, SMALL + 0.5)
     imgui.SetCursorScreenPos({ x + S(FACT_W), y })
     para(words, P.text, fonts.text, BODY)
+end
+
+-- windower.* is blue and ashita.* purple (AshitaCore and LogManager are Ashita's): the heading of a table, in the list and on its page
+local function space_colour(name)
+    if name:match('^windower') then return P.accent end
+    if name:match('^ashita') or name == 'AshitaCore' or name == 'LogManager' then return P.experimental end
+    return nil
 end
 
 -- An entry: what it takes and returns (the code's font: cyan when picked, rose when this VanaCore hasn't it, purple when the
@@ -1967,7 +2063,7 @@ local function draw_ref_list(w)
         if count > 0 then
             local expanded = text ~= '' or open_spaces[s.name] == true
             local lit = s == ref_space and (ref_entry == nil or ref_entry.space ~= s)
-            if list_head(l, 's.' .. s.name, s.title or s.name, count, expanded, lit, s.absent and P.rose or nil) then
+            if list_head(l, 's.' .. s.name, s.title or s.name, count, expanded, lit, s.absent and P.rose or space_colour(s.name)) then
                 if text == '' then
                     open_spaces[s.name] = not (expanded and s == ref_space) or nil
                 end
@@ -2015,7 +2111,7 @@ local function draw_ref_page()
         end
     elseif ref_space ~= nil then
         local s = ref_space
-        para(s.title or s.name, P.white, fonts.bold_italic or fonts.semi, BODY + 5)
+        para(s.title or s.name, space_colour(s.name) or P.white, fonts.bold_italic or fonts.semi, BODY + 5)
         para(('%d entries, from docs/addons/%s'):format(#s.entries, s.page), P.dim, fonts.text, SMALL + 0.5)
         if s.absent then
             para(('This VanaCore has no %s: it\'s newer than the game\'s VanaCore.'):format(s.name), P.rose)
@@ -2438,7 +2534,9 @@ local function draw_window()
     kit.icon_centred(dl, lx + S(5), cy, 'code', P.accent, 11)
     kit.text_mid(dl, lx + S(19), cy, 'API Explorer', P.white, fonts.semi, BODY + 1)
     local tx = lx + S(19) + kit.measure('API Explorer', fonts.semi, BODY + 1) + S(18)
-    local picked, moved = kit.segments('##tabs', tx, cy, TABS, tab == 'snippets' and 2 or 1, true)
+    -- /vana's tabs across a section (Game Options > Buttons'): its bar's left stands at tx
+    local picked, moved = kit.tabs('##tabs', tx - S(kit.TAB_PAD - 4), cy - S(kit.TABS_H) / 2, x + ww, TABS,
+                                   tab == 'snippets' and 2 or 1)
     if moved then
         set_tab(TAB_IDS[picked])
     end

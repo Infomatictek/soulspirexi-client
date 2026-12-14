@@ -20,6 +20,11 @@ math.mod = math.mod or math.fmod
 -- queue), not at the next frame: FindAll's search yields ~200 times. Up to a millisecond of each frame.
 vana.tasks.native_yield_soon(0.001)
 vana.tasks.native_yield_soon = nil
+local native_entry = vana.tasks.native_entry
+vana.tasks.native_entry = nil
+-- on_received(ids, fn, key): fn at 'packet_in' for the packets it looks at, and no others handed to the addon for it
+local on_received = vana.events.native_on_received
+vana.events.native_on_received = nil
 
 -- Tables whose missing entries raise "not supported yet" errors naming the call; but the names in `absent` read nil, as
 -- they do on Windower's own tables until something sets them (addons test for them: GearSwap's
@@ -142,17 +147,25 @@ local job_full_names = {
 local party_keys = { 'p0', 'p1', 'p2', 'p3', 'p4', 'p5', 'a10', 'a11', 'a12', 'a13', 'a14', 'a15', 'a20', 'a21', 'a22',
                      'a23', 'a24', 'a25' }
 
+-- game.party(), read once each time VanaCore calls into the addon (a frame, or an event: the game doesn't run in between,
+-- so it can't have changed), and the local player's entity index in it. A read makes 18 members' tables, and an addon
+-- asks for the player many times a frame: it was 12% of Trust's time (issue #59). Not to be written to or handed out.
+local read_party, read_me, read_at = nil, nil, -1
+local function party_now()
+    local now = native_entry()
+    if now ~= read_at then
+        read_party, read_me, read_at = game.party(), nil, now
+        local me = read_party ~= nil and read_party.members[1] or nil
+        if me ~= nil and me.active and me.id ~= 0 and me.target_index ~= 0 and game.entity(me.target_index) ~= nil then
+            read_me = me.target_index
+        end
+    end
+    return read_party
+end
+
 -- The party slots (1-18) and the local player's entity index, or nil when not logged in.
 local function party_and_me()
-    local party = game.party()
-    if party == nil then
-        return nil
-    end
-    local me = party.members[1]
-    if not me.active or me.id == 0 or me.target_index == 0 or game.entity(me.target_index) == nil then
-        return party, nil
-    end
-    return party, me.target_index
+    return party_now(), read_me
 end
 
 local last_jobs = nil -- the jobs last read, for the moments the game reads none (zoning)
@@ -272,32 +285,45 @@ local function auto_follow()
     return address ~= 0 and address or nil
 end
 
+-- The party for mob tables, read once a frame, with its members' ids (1 the party, 2 the alliance): game.party() is
+-- ~9 us, and Bars' focus target check asks get_mob_by_id and get_mob_by_name for every entity 20 times a second (320
+-- in East Adoulin: 11.5 ms a check, 3.3 with this)
+local mob_party, mob_members, mob_party_frame = nil, nil, -1
+local function party_this_frame()
+    local now = vana.tasks.frame()
+    if now ~= mob_party_frame then
+        mob_party, mob_members, mob_party_frame = party_now(), {}, now
+        if mob_party ~= nil then
+            for slot, member in ipairs(mob_party.members) do
+                if member.active and member.id ~= nil and mob_members[member.id] ~= 1 then
+                    mob_members[member.id] = slot <= 6 and 1 or 2
+                end
+            end
+        end
+    end
+    return mob_party, mob_members
+end
+
 -- Windower's mob table for an entity, field by field as LuaCore.dll fills it (docs\windower-api.md, the parity audit):
 -- facing and heading are the entity's own yaw (+0x18), not the Heading the game keeps beside it; spawn_type is the low
 -- byte of the spawn flags (13 the player, 16 a monster); is_npc is the top byte of the id; target_index is always a
 -- number; valid_target is within 50 yalms and not hidden (render flags bit 14); charmed is render flags 3's bit 13.
-local function mob(entity, party)
+local function mob(entity)
     if entity == nil then
         return nil
     end
     local pointer = entity_pointer(entity.index)
     local yaw = pointer ~= nil and vana.memory.read_float(pointer + 0x18) or entity.heading
-    -- a Monstrosity player's monster name and its short form (+0x214 and +0x235): empty for everyone else, so only
-    -- read when the first has a letter
-    local monstrosity, monstrosity_short = '', ''
+    -- a Monstrosity player's monster name and its short form (+0x214 and +0x235): nil for everyone else, as LuaCore sets
+    -- neither when the first is empty. '' is true in Lua, so battlemod's `monstrosity_name or name` left every name blank
+    local monstrosity, monstrosity_short = nil, nil
     if pointer ~= nil and vana.memory.read_uint8(pointer + 0x214) ~= 0 then
         monstrosity = vana.memory.read_string(pointer + 0x214, 32)
         monstrosity_short = vana.memory.read_string(pointer + 0x235, 24)
     end
-    local in_party, in_alliance = false, false
-    if party ~= nil then
-        for slot, member in ipairs(party.members) do
-            if member.active and member.id == entity.id then
-                in_alliance = true
-                in_party = in_party or slot <= 6
-            end
-        end
-    end
+    local _, members = party_this_frame()
+    local membership = members[entity.id]
+    local in_party, in_alliance = membership == 1, membership ~= nil
     return {
         id = entity.id,
         index = entity.index,
@@ -336,8 +362,7 @@ end
 windower.ffxi = partial('windower.ffxi')
 
 function windower.ffxi.get_mob_by_index(index)
-    local party = game.party()
-    return mob(game.entity(tonumber(index) or -1), party)
+    return mob(game.entity(tonumber(index) or -1))
 end
 
 function windower.ffxi.get_mob_by_id(id)
@@ -352,21 +377,61 @@ function windower.ffxi.get_mob_by_id(id)
     if entity == nil or entity.id ~= id then
         entity = game.entity_by_id(id)
     end
-    return entity ~= nil and mob(entity, game.party()) or nil
+    return entity ~= nil and mob(entity) or nil
 end
 
 function windower.ffxi.get_mob_by_name(name)
     local entity = game.entity_by_name(tostring(name))
-    return entity ~= nil and mob(entity, game.party()) or nil
+    return entity ~= nil and mob(entity) or nil
 end
 
-function windower.ffxi.get_mob_array()
-    local party = game.party()
-    local mobs = {}
+local function all_mobs()
+    local mobs, last = {}, -1
     for index = 0, game.entity_count() - 1 do
         local entity = game.entity(index)
         if entity ~= nil then
-            mobs[index] = mob(entity, party)
+            mobs[index], last = mob(entity), index
+        end
+    end
+    return mobs, last
+end
+
+-- The game takes a buffer of packets in once the addons have had every one of them, so its entities are the same for all
+-- of them: they're read at the first packet whose handler asks, and each ask gets its own copy (an addon may write to
+-- them). WideScanTool asks at every other 0x00E, a dozen times a buffer in a busy zone, ~0.6 ms each (issue #59).
+local received_buffer = nil -- while 'incoming chunk' handlers run: the buffer's number (raise_changing)
+local buffer_mobs, buffer_last, buffer_read = nil, -1, nil
+local new_table = require('table.new')
+
+local function copy_of(entry)
+    local copy = new_table(0, 32)
+    for key, value in pairs(entry) do
+        copy[key] = value
+    end
+    local models = entry.models
+    if models ~= nil then
+        copy.models = new_table(#models, 0)
+        for i = 1, #models do -- (not unpack: LuaJIT compiles this, 0.5 us a mob against 7.7)
+            copy.models[i] = models[i]
+        end
+    end
+    return copy
+end
+
+function windower.ffxi.get_mob_array()
+    if received_buffer == nil then
+        buffer_mobs, buffer_read = nil, nil
+        return (all_mobs())
+    end
+    if received_buffer ~= buffer_read then
+        buffer_mobs, buffer_last = all_mobs()
+        buffer_read = received_buffer
+    end
+    local mobs = {}
+    for index = 0, buffer_last do
+        local entry = buffer_mobs[index]
+        if entry ~= nil then
+            mobs[index] = copy_of(entry)
         end
     end
     return mobs
@@ -738,7 +803,7 @@ local function party_counts(party)
 end
 
 function windower.ffxi.get_party_info()
-    local party = game.party()
+    local party = party_now()
     if party == nil then
         return nil
     end
@@ -754,7 +819,7 @@ function windower.ffxi.get_party_info()
 end
 
 function windower.ffxi.get_party()
-    local party = game.party()
+    local party = party_now()
     if party == nil then
         return nil
     end
@@ -812,7 +877,7 @@ do
         if not known then
             known = true
             keep(vana.packets.last(true, 0x00A))
-            vana.events.on('packet_in', function (e)
+            on_received({ 0x00A }, function (e)
                 if e.id == 0x00A and not e.blocked then
                     keep(e.data_modified or e.data)
                 end
@@ -824,7 +889,7 @@ do
 end
 
 function windower.ffxi.get_info()
-    local party = game.party()
+    local party = party_now()
     local target = game.target()
     local language = vana.config.get('language', 'playonline') == '1' and 'Japanese' or 'English'
     local time, day, moon, moon_phase, weather, chat_open = world()
@@ -861,7 +926,7 @@ end
 --
 -- As Windower splits them: weapon_skills is the first 256 bits; job_abilities is all 1024 of the next (the pet
 -- commands, ids 512 up, are in it: its resources keep them with the job abilities); job_traits the last 256. mounts
--- is the mounts the player has (their ids), from the server's mount list (0x0AE: 96 bits from +4). pet_commands is
+-- is the mounts the player has (their ids), from the server's mount list (0x0AE: up to 96 bits from +4; 64 on CatsEyeXI). pet_commands is
 -- VanaCore's own, the pet commands alone.
 function windower.ffxi.get_abilities()
     local result = { job_abilities = {}, weapon_skills = {}, job_traits = {}, pet_commands = {}, mounts = {} }
@@ -884,9 +949,10 @@ function windower.ffxi.get_abilities()
         end
     end
     local mounts = vana.packets.last(true, 0x0AE)
-    if mounts ~= nil and #mounts >= 0x10 then
+    -- CatsEyeXI sends it as 12 bytes (64 bits), retail as 16 (96): read the bits that are there.
+    if mounts ~= nil and #mounts > 4 then
         local owned = mounts:sub(0x05, 0x10)
-        for id = 0, 95 do
+        for id = 0, math.min(95, #owned * 8 - 1) do
             if has_bit(owned, id) then
                 result.mounts[#result.mounts + 1] = id
             end
@@ -1065,7 +1131,7 @@ do
     treasure_pool = function ()
         if not listening then
             listening = true
-            vana.events.on('packet_in', function (e)
+            on_received({ 0x0D2, 0x0D3, 0x00A, 0x00B }, function (e)
                 local id = e.id
                 if not e.blocked and (id == 0x0D2 or id == 0x0D3 or id == 0x00A or id == 0x00B) then
                     packet(id, e.data_modified or e.data)
@@ -1184,7 +1250,7 @@ local function job_packet(sub)
         job_packets = {}
         keep_job_packet(vana.packets.last(true, 0x044, false))
         keep_job_packet(vana.packets.last(true, 0x044, true))
-        vana.events.on('packet_in', function (e)
+        on_received({ 0x044 }, function (e)
             if e.id == 0x044 and not e.blocked then
                 keep_job_packet(e.data_modified or e.data)
             end
@@ -1659,7 +1725,7 @@ function windower.ffxi.wide_scan_get_tracking_info()
     if tracking_listened == nil then
         tracking_listened = true
         keep_tracking(vana.packets.last(true, 0x0F5))
-        vana.events.on('packet_in', function (e)
+        on_received({ 0x0F5 }, function (e)
             if e.id == 0x0F5 and not e.blocked then
                 keep_tracking(e.data_modified or e.data)
             end
@@ -1923,7 +1989,9 @@ local function raise_changing(name, e)
         return false
     end
     for _, handler in ipairs({ unpack(list) }) do
+        received_buffer = name == 'incoming chunk' and e.vana_chunk or nil
         local finished, result = vana.tasks.spawn(handler.fn, how.args(e))
+        received_buffer = nil
         if finished then
             if result == true then
                 e.blocked = true
@@ -2031,14 +2099,14 @@ local function hear(name)
 end
 
 -- True once the addon has a mouse handler of its own (not the texts and images libraries' dragging): its windows take
--- clicks, so its primitives keep a press from the game (block_mouse, below with them).
-local function own_mouse()
+-- clicks, so its primitives keep a press from the game (block_mouse, below with them). Worked out as a mouse handler comes
+-- or goes: every primitive set asks, hundreds of times a frame.
+local own_mouse = false
+local function find_own_mouse()
+    own_mouse = false
     for _, handler in ipairs(handlers['mouse'] or {}) do
-        if not handler.drags then
-            return true
-        end
+        own_mouse = own_mouse or not handler.drags
     end
-    return false
 end
 local refresh_prims -- below: sets each primitive's block_mouse again
 
@@ -2056,8 +2124,11 @@ function windower.register_event(...)
         local source = name == 'mouse' and getinfo(fn, 'S').source:lower() or ''
         local drags = source:find('[\\/]libs[\\/]texts%.lua$') ~= nil or source:find('[\\/]libs[\\/]images%.lua$') ~= nil
         table.insert(handlers[name], { id = next_id, fn = fn, drags = drags })
-        if name == 'mouse' and not drags and refresh_prims ~= nil then
-            refresh_prims()
+        if name == 'mouse' then
+            find_own_mouse()
+            if not drags and refresh_prims ~= nil then
+                refresh_prims()
+            end
         end
         handler_names[next_id] = name
         ids[#ids + 1] = next_id
@@ -2083,6 +2154,9 @@ function windower.unregister_event(...)
                     table.remove(handlers[name], position)
                     break
                 end
+            end
+            if name == 'mouse' then
+                find_own_mouse()
             end
             handler_names[id] = nil
         end
@@ -2297,7 +2371,7 @@ hear_actions = function ()
     local function u32(data, at)
         return u16(data, at) + u16(data, at + 2) * 0x10000
     end
-    vana.events.on('packet_in', function (e)
+    on_received({ 0x028, 0x029 }, function (e)
         if e.blocked or (e.id ~= 0x028 and e.id ~= 0x029) then
             return false
         end
@@ -2323,7 +2397,7 @@ end
 -- Listened for once an addon registers it.
 hear_invites = function ()
     local byte = string.byte
-    vana.events.on('packet_in', function (e)
+    on_received({ 0x0DC }, function (e)
         if e.blocked or e.id ~= 0x0DC then
             return false
         end
@@ -2343,7 +2417,7 @@ end
 -- it (Shift-JIS, auto-translate codes and all). Listened for once an addon registers it.
 hear_chat = function ()
     local byte = string.byte
-    vana.events.on('packet_in', function (e)
+    on_received({ 0x017 }, function (e)
         if e.blocked or e.id ~= 0x017 then
             return false
         end
@@ -2382,7 +2456,7 @@ hear_packets = function ()
     if stats ~= nil and (stats.main_job or 0) ~= 0 then
         max_mp, job, level = stats.mp_max, stats.main_job, stats.main_job_level
     end
-    vana.events.on('packet_in', function (e)
+    on_received({ 0x009, 0x02D, 0x05A, 0x061 }, function (e)
         local id = e.id
         if e.blocked or (id ~= 0x009 and id ~= 0x02D and id ~= 0x05A and id ~= 0x061) then
             return false
@@ -2435,7 +2509,7 @@ hear_items = function ()
             pending = {}
         end
     end, 'windower items')
-    vana.events.on('packet_in', function (e)
+    on_received({ 0x01E, 0x01F, 0x020 }, function (e)
         local id = e.id
         if e.blocked or (id ~= 0x01E and id ~= 0x01F and id ~= 0x020) then
             return false
@@ -2691,7 +2765,8 @@ function windower.send_command(command)
         local part = whole:match('^(.-)%s*$')
         local wait = part:match('^wait%s+([%d.]+)$')
         if wait ~= nil then
-            delay = delay + tonumber(wait)
+            -- the number it starts with, as a script's wait is read: 1..5 is 1, a lone dot 0
+            delay = delay + (tonumber(wait:match('^%d*%.?%d*')) or 0)
         elseif part ~= '' then
             local line
             local input = part:match('^input%s') and whole:match('^input%s+(.+)$')
@@ -3401,8 +3476,10 @@ function windower.text.set_stroke_color(name, alpha, red, green, blue)
 end
 
 -- windower.prim: primitives (what Windower's images library draws), as VanaCore boxes drawn with the text ones: a
--- rectangle of its colour, or with a texture (an image file) that picture tinted by its colour, at its size or the
--- texture's own (fit to texture), repeated across it as set. Made hidden, as Windower makes them.
+-- rectangle of its colour, or with a texture (an image file) that picture tinted by its colour, at its size, repeated
+-- across it as set. Fit to texture, as on Windower, sizes it to the texture as the texture is set (or fit is turned on
+-- with one set); a size set after that is the size it's drawn at (Trust's windows: fit on, then the window's size set
+-- every frame, and 0 by 0 for one it hides). Made hidden, as Windower makes them.
 windower.prim = partial('windower.prim')
 local prims = {}
 
@@ -3443,8 +3520,8 @@ local function show_prim(p)
         p.image = image
         p.applied = {}
     end
-    local fit = image and p.fit
-    local width, height = 0, 0 -- fit: the texture's own size
+    local fit = image and p.fitted
+    local width, height = 0, 0 -- fitted: the texture's own size
     if not fit then
         width, height = math.max(0, math.floor(ux(p.width))), math.max(0, math.floor(uy(p.height)))
     elseif frame.sx ~= 1 or frame.sy ~= 1 then
@@ -3454,12 +3531,14 @@ local function show_prim(p)
             width, height = math.max(1, math.floor(ux(own_width) + 0.5)), math.max(1, math.floor(uy(own_height) + 0.5))
         end
     end
+    -- a picture sized 0 across or down draws nothing, as on Windower (0 by 0 is its own size to VanaCore's box)
+    local empty = image and not fit and (width == 0 or height == 0)
     local properties = {
         x = math.floor(ux(p.x)), y = math.floor(uy(p.y)), width = width, height = height,
-        color = p.color, visible = p.visible,
+        color = p.color, visible = p.visible and not empty,
         -- an addon whose windows take clicks (a mouse handler of its own): a press over its primitives is taken before the
         -- game sees it (VanaCore's mouse hook), so dragging its window doesn't drag in the game too
-        block_mouse = own_mouse(),
+        block_mouse = own_mouse,
     }
     if image then
         properties.file = p.texture
@@ -3496,8 +3575,9 @@ function windower.prim.create(name)
     if prims[name] ~= nil and prims[name].box ~= nil then
         prims[name].box:destroy()
     end
+    -- fitted: drawn at the texture's own size (fit on as its texture was set, no size set since)
     prims[name] = { x = 0, y = 0, width = 0, height = 0, color = argb(255, 255, 255, 255), visible = false, fit = true,
-                    repeat_x = 1, repeat_y = 1 }
+                    fitted = false, repeat_x = 1, repeat_y = 1 }
     show_prim(prims[name])
 end
 
@@ -3531,6 +3611,7 @@ end
 function windower.prim.set_size(name, width, height)
     local p = prim(name)
     p.width, p.height = tonumber(width) or 0, tonumber(height) or 0
+    p.fitted = false
     show_prim(p)
 end
 
@@ -3544,12 +3625,23 @@ end
 function windower.prim.set_texture(name, path)
     local p = prim(name)
     p.texture = path ~= nil and tostring(path) ~= '' and remap(tostring(path)) or nil
+    if p.fit and p.texture ~= nil then
+        p.fitted = true
+    end
     show_prim(p)
 end
 
 function windower.prim.set_fit_to_texture(name, fit)
     local p = prim(name)
     p.fit = fit and true or false
+    if not p.fit and p.fitted and p.box ~= nil and p.image then
+        -- fit off keeps the size it was fitted to
+        local own_width, own_height = natural_size(p)
+        if own_width ~= nil then
+            p.width, p.height = own_width, own_height
+        end
+    end
+    p.fitted = p.fit and p.texture ~= nil
     show_prim(p)
 end
 
@@ -3915,6 +4007,70 @@ do
     end
 end
 -- <<< pack
+
+-- require 'packets': Windower's library as the addon finds it (its own copy, the player's or VanaCore's), with the layouts
+-- it works out kept. packets.parse goes through every field of a packet to find where each one is, the same each time for
+-- one id and length: 36 us of a 0x00E's 46 and 106 of a 0x00D's 114, for every packet an addon parses (JobChange: all of
+-- them, ~4 ms of a busy zone's burst, issue #59). Not kept: a layout made by a function or with a count in the packet,
+-- which its contents decide. The library only reads what it asks for with a packet of its own (parse, build, inject), so
+-- those share one; an addon asking packets.fields(dir, id, data) gets a new list, as before.
+do
+    local KEPT_MOST = 64 -- a chat line's packet has as many lengths as lines do: past this many, they start again
+    local function fixed(fields)
+        for i = 1, fields.n or #fields do
+            local field = fields[i]
+            if field.count_ref ~= nil or (field.ref ~= nil and not fixed(field.ref)) then
+                return false
+            end
+        end
+        return true
+    end
+
+    local function keep_layouts(packets)
+        if type(packets) ~= 'table' or type(packets.fields) ~= 'function' or type(packets.raw_fields) ~= 'table' then
+            return
+        end
+        local work_out = packets.fields
+        local kept, count = {}, 0
+        function packets.fields(dir, ...)
+            local data = type(dir) == 'table' and rawget(dir, '_raw') or nil
+            local source = type(data) == 'string' and packets.raw_fields[dir._dir][dir._id] or nil
+            if type(source) ~= 'table' then
+                return work_out(dir, ...)
+            end
+            local key = dir._dir .. dir._id .. ' ' .. #data
+            local layout = kept[key]
+            if layout ~= nil and layout.source == source and layout.n == source.n then -- (an addon may set its own)
+                return layout.fields
+            end
+            local fields = work_out(dir, ...)
+            if fields ~= nil and fixed(source) then
+                if count >= KEPT_MOST then
+                    kept, count = {}, 0
+                end
+                kept[key], count = { source = source, n = source.n, fields = fields }, count + 1
+            end
+            return fields
+        end
+    end
+
+    table.insert(package.loaders, 2, function (name) -- after package.preload, before the files
+        if name ~= 'packets' then
+            return nil
+        end
+        for i = 3, #package.loaders do
+            local found = package.loaders[i](name)
+            if type(found) == 'function' then
+                return function (...)
+                    local packets = found(...)
+                    keep_layouts(packets)
+                    return packets
+                end
+            end
+        end
+        return nil
+    end)
+end
 
 -- require 'sqlite3': Windower's Lua host has LuaSQLite3 built in, and so has VanaCore (lua_sqlite.cpp, package.preload
 -- for every addon); it sets the global sqlite3 too, as lsqlite3 does.

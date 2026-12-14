@@ -1,3 +1,4 @@
+#include "xihdui.hpp"
 #include "addons.hpp"
 
 #include <windows.h>
@@ -8,7 +9,9 @@
 #include <vanacore/log_file.hpp>
 
 #include <algorithm>
+#include <array>
 #include <atomic>
+#include <bitset>
 #include <cctype>
 #include <cstdio>
 #include <cstdlib>
@@ -34,6 +37,7 @@
 #include "gamesave.hpp"
 #include "gameui.hpp"
 #include "groundmarks.hpp"
+#include "lights.hpp"
 #include "graphics.hpp"
 #include "gui.hpp"
 #include "ipc.hpp"
@@ -51,6 +55,7 @@
 #include "lua_api.hpp"
 #include "lua_net.hpp"
 #include "compat/ashita/host.hpp"
+#include "ownspace.hpp"
 #include "packets.hpp"
 #include "packetwatch.hpp"
 #include "perf.hpp"
@@ -60,6 +65,7 @@
 #include "raise.hpp"
 #include "resource.hpp"
 #include "screenshot.hpp"
+#include "sortorder.hpp"
 #include "ui.hpp"
 #include "usercaches.hpp"
 #include "window.hpp"
@@ -73,6 +79,7 @@ struct Addon {
     lua_api::Context context;
     lua_State* L = nullptr;
     int hooks = LUA_NOREF;  // what lua/vana.lua returned: raise, frame
+    net::Owner net_owner = 0; // its requests and sockets (lua_net.cpp), stopped when it goes
     int errors = 0;         // reported so far
     ULONGLONG streak_start = 0; // when the current run of errors began (ms)
     ULONGLONG last_error_at = 0; // when the last error was (ms)
@@ -84,7 +91,7 @@ struct Addon {
     bool minimap_dimmed = false; // the last 'minimap' opacity event it raised left the Minimap plugin faded
     bool crashed = false; // a hardware exception in its code: its state is never touched again
     int busy = 0;         // calls into its Lua in progress (a line it prints reaches the others' text_in, not its own)
-    bool packets = false; // it listens for 'packet_in' or 'packet_out'
+    std::array<std::bitset<0x200>, 2> packets; // the ids it listens for: [0] 'packet_out', [1] 'packet_in' (native_subscribe)
     bool text = false;    // ... 'text_in' or 'text_out'
     bool gamepad = false; // ... 'xinput_button' or 'dinput_button'
     bool keys = false;    // ... 'key_state' or 'key_data'
@@ -319,13 +326,29 @@ int native_report(lua_State* L)
     return 0;
 }
 
-// native.subscribe(event): an addon listens for `event`.
+bool listens_for_packets(const Addon& addon)
+{
+    return addon.packets[false].any() || addon.packets[true].any();
+}
+
+// The packets an addon listens for: those of the ids after the event's name, or every one with none given
+void subscribe_packets(lua_State* L, std::bitset<0x200>& ids)
+{
+    const int top = lua_gettop(L);
+    if (top < 2)
+        ids.set();
+    for (int i = 2; i <= top; ++i)
+        ids.set(static_cast<size_t>(luaL_checkinteger(L, i)) & 0x1FF);
+}
+
+// native.subscribe(event[, id...]): an addon listens for `event` (of the packet events, those ids alone).
 int native_subscribe(lua_State* L)
 {
     const char* event = luaL_checkstring(L, 1);
-    if (std::strcmp(event, "packet_in") == 0 || std::strcmp(event, "packet_out") == 0)
+    const bool received = std::strcmp(event, "packet_in") == 0;
+    if (received || std::strcmp(event, "packet_out") == 0)
         if (Addon* addon = owner(L))
-            addon->packets = true;
+            subscribe_packets(L, addon->packets[received]);
     if (std::strcmp(event, "text_in") == 0 || std::strcmp(event, "text_out") == 0)
         if (Addon* addon = owner(L))
             addon->text = true;
@@ -408,7 +431,12 @@ bool call(Addon& addon, int nargs, int nresults, std::string& error)
     ++g_depth;
     ++addon.busy;
     Fault fault;
-    const int status = guarded_pcall(L, nargs, nresults, base, fault);
+    int status;
+    {
+        // in ImGui's frame, VanaCore's own addons draw in its interface's pixels
+        const ownspace::Scope pixels(addon.context.flavour == lua_api::Flavour::VanaCore);
+        status = guarded_pcall(L, nargs, nresults, base, fault);
+    }
     --addon.busy;
     --g_depth;
     if (timed) {
@@ -687,7 +715,7 @@ bool start(Addon& addon, const std::string& file, const std::string& source, std
     if (!load_script(L, IDR_LUA_NET, "@net.lua", error))
         return false;
     lua_rawgeti(L, LUA_REGISTRYINDEX, addon.hooks);
-    lua_net::push(L);
+    addon.net_owner = lua_net::push(L);
     if (!call(addon, 2, 0, error))
         return false;
 
@@ -795,7 +823,7 @@ void replay_zone_in(Addon& addon)
     double out_at = 0;
     const std::string packet = packets::last(true, 0x00A, &in_at);
     packets::last(true, 0x00B, &out_at);
-    if (packet.empty() || out_at > in_at || !addon.packets || addon.unload_requested || addon.crashed)
+    if (packet.empty() || out_at > in_at || !addon.packets[true][0x00A] || addon.unload_requested || addon.crashed)
         return;
     log::write(L"Addons: %hs loaded after the login ([addons] delay.login): it gets the login's zone-in packet (0x00A) now",
                addon.display.c_str());
@@ -907,6 +935,7 @@ bool load(const std::string& name, const Source* only = nullptr)
         return false;
     }
     addon.state = 1;
+    xihdui::note(addon.source != Flavour::VanaCore, name, true);
     const std::string version = addon_field(addon, "version");
     const std::string author = addon_field(addon, "author");
     addon.version = version;
@@ -924,7 +953,7 @@ bool load(const std::string& name, const Source* only = nullptr)
             if (listening)
                 listens += (listens.empty() ? "" : ", ") + std::string(what);
         };
-        note(addon.packets, "packets");
+        note(listens_for_packets(addon), "packets");
         note(addon.text, "chat text");
         note(addon.mouse, "mouse");
         note(addon.key, "keys");
@@ -983,6 +1012,7 @@ void unload(Addon& addon, bool quiet = false, std::string reason = {})
 
 void remove(Addon& addon)
 {
+    xihdui::note(addon.source != Flavour::VanaCore, addon.context.name, false);
     if (addon.draws) {
         addon.draws = false;
         --g_draw_listeners;
@@ -993,7 +1023,9 @@ void remove(Addon& addon)
     }
     ui::destroy_owned(addon.context.name);
     gameui::release(gameui::key(addon.context.source, addon.context.name)); // the game's interface as it was before it
+    sortorder::release(gameui::key(addon.context.source, addon.context.name)); // vana.sort
     groundmarks::release(addon.context.name); // vana.world.marks
+    lights::release(addon.context.name);      // vana.world.lights
     raise::game_on_top(gameui::key(addon.context.source, addon.context.name), false); // vana.ui.game_on_top
     soulspire::on_addon_unloaded(addon.context.name);
     if (addon.context.flavour == Flavour::Ashita)
@@ -1006,6 +1038,7 @@ void remove(Addon& addon)
         log::write(L"Addons: %hs crashed while closing (%hs); its Lua state is left as it is", addon.context.name.c_str(),
                    describe(fault).c_str());
     addon.L = nullptr;
+    net::destroy(addon.net_owner); // a state left open after a crash never stops them itself
     for (auto it = g_addons.begin(); it != g_addons.end(); ++it) {
         if (it->get() == &addon) {
             g_addons.erase(it);
@@ -1172,121 +1205,7 @@ bool write_script_file(const std::string& path, const std::string& contents)
     return true;
 }
 
-// [addons] boot= when it's a file name ending .txt (no folders), else boot.txt
-std::string boot_name()
-{
-    wchar_t text[MAX_PATH] = {};
-    if (!g_settings_ini.empty())
-        GetPrivateProfileStringW(L"addons", L"boot", L"", text, MAX_PATH, g_settings_ini.c_str());
-    std::wstring name = text;
-    name.erase(0, name.find_first_not_of(L" \t"));
-    name.erase(name.find_last_not_of(L" \t") + 1);
-    const bool ok = name.size() > 4 && name.find_first_of(L"\\/:*?\"<>|") == std::wstring::npos && name.find(L"..") == std::wstring::npos &&
-                    _wcsicmp(name.c_str() + name.size() - 4, L".txt") == 0;
-    if (!ok)
-        return "boot.txt";
-    char narrow[MAX_PATH * 2] = {};
-    WideCharToMultiByte(CP_ACP, 0, name.c_str(), -1, narrow, static_cast<int>(sizeof narrow), nullptr, nullptr);
-    return narrow;
-}
-
-// scripts\boot.txt (the boot script: [addons] boot=) follows a typed /addon load or /addon unload, as it follows the /vana window's switches (vana.lua's
-// persist): on adds a `/addon load <name> <kind>` line unless one loads it already; off takes the name out of each line
-// that does. `name` is lower case. The ones that load at start by themselves (kOwnDefaults) and CatsEyeXI's required
-// addon aren't boot.txt's. `plugin`: the `/plugin load` lines instead (only off: a typed /plugin unload takes the plugin
-// out).
-void persist_boot(const std::string& name, bool on, bool plugin = false)
-{
-    if (!plugin && is_always_on(name))
-        return;
-    // the key binds window and VanaStore load by themselves at start, unless switched off: [addons] <name>=0 remembers
-    // that. Off also takes out a boot.txt line from before (VanaStore switched on before it loaded by itself), which
-    // would load it again at login
-    if (!plugin && is_own_default(name)) {
-        if (!g_settings_ini.empty())
-            ini::set(g_settings_ini, L"addons", std::wstring(name.begin(), name.end()).c_str(), on ? L"1" : L"0");
-        if (on)
-            return;
-    }
-    if (plugin && on)
-        return;
-    if (is_required(name, plugin))
-        return;
-    // [addons] boot.follow=0 (/vana > Client > Boot.txt): boot.txt is the player's alone, loads and unloads leave it as it
-    // is (a player whose alts load different addons by logincmd). Read at each write, so it changes while the game runs
-    if (!g_settings_ini.empty() && GetPrivateProfileIntW(L"addons", L"boot.follow", 1, g_settings_ini.c_str()) == 0)
-        return;
-    const std::string word = plugin ? "plugin" : "addon";
-    const std::string boot = boot_name(), path = g_install + "scripts\\" + boot;
-    std::string text;
-    const bool had = read_file(path, text);
-    if (!had && !on)
-        return;
-    const bool bom = text.starts_with("\xEF\xBB\xBF");
-    if (bom)
-        text.erase(0, 3);
-    const bool crlf = text.find("\r\n") != std::string::npos;
-    std::vector<std::string> lines;
-    for (size_t start = 0; start < text.size();) {
-        size_t end = text.find('\n', start);
-        if (end == std::string::npos)
-            end = text.size();
-        std::string line = text.substr(start, end - start);
-        if (!line.empty() && line.back() == '\r')
-            line.pop_back();
-        lines.push_back(std::move(line));
-        start = end + 1;
-    }
-    bool changed = false;
-    bool listed = false;
-    for (size_t i = lines.size(); i-- > 0;) {
-        const std::vector<std::string> parts = words(lines[i]);
-        if (parts.size() < 3 || (lower(parts[0]) != "/" + word && lower(parts[0]) != "//" + word) || lower(parts[1]) != "load")
-            continue;
-        std::vector<std::string> kept;
-        bool found = false;
-        for (size_t at = 2; at < parts.size(); ++at) {
-            if (lower(parts[at]) == name)
-                found = true;
-            else
-                kept.push_back(parts[at]);
-        }
-        if (!found)
-            continue;
-        listed = true;
-        if (on)
-            continue;
-        if (kept.empty() || (kept.size() == 1 && source_named(lower(kept[0])) != nullptr)) {
-            lines.erase(lines.begin() + static_cast<std::ptrdiff_t>(i)); // nothing but the kind is left
-        } else {
-            std::string rest;
-            for (const std::string& item : kept)
-                rest += " " + item;
-            lines[i] = "/" + word + " load" + rest;
-        }
-        changed = true;
-    }
-    if (on && !listed) {
-        const Addon* addon = find(name);
-        if (addon == nullptr)
-            return;
-        lines.push_back("/addon load " + addon->display + " " + source_of(addon->source).word);
-        changed = true;
-    }
-    if (!changed)
-        return;
-    CreateDirectoryA((g_install + "scripts").c_str(), nullptr);
-    std::string out = bom ? "\xEF\xBB\xBF" : "";
-    for (const std::string& line : lines)
-        out += line + (crlf ? "\r\n" : "\n");
-    if (!write_script_file(path, out)) {
-        log::write(L"Addons: couldn't write scripts\\%hs for %hs", boot.c_str(), name.c_str());
-        return;
-    }
-    log::write(L"Addons: scripts\\%hs %hs %hs", boot.c_str(), on ? "now loads" : "no longer loads", name.c_str());
-    if (!g_silent)
-        say(name + (on ? " is in scripts\\" + boot + ": it loads at the next start" : " is out of scripts\\" + boot));
-}
+#include "addon_boot.h" // boot_name, persist_boot: scripts\boot.txt following loads and unloads
 
 // /addon unload of CatsEyeXI's required addon or vana (always on), said so; and an old boot.txt line loading one that
 // loaded at start already (keybinds; vanastore, switched on before it loaded by itself), without a word. True: leave
@@ -1445,7 +1364,7 @@ void addon_command(const std::vector<std::string>& parts, bool typed)
 }
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////
-// Scripts: <VanaCore>\scripts\<name>.txt, a command per line. boot.txt runs on the first frame.
+// Scripts: <VanaCore>\scripts\<name>.txt (or <name>), a command per line. boot.txt runs on the first frame.
 
 struct ScriptLine {
     ULONGLONG at; // when it's due (GetTickCount64)
@@ -1606,17 +1525,18 @@ bool script_name(std::string& name)
     }
 }
 
-// The script scripts\<name>.txt as text; false when there's no such script
+// The script scripts\<name> as text, else scripts\<name>.txt, in the order Windower's exec tries them (a script there
+// can have no extension); false when there's neither
 bool read_script(std::string name, std::string& text, bool quiet_if_missing)
 {
-    const size_t file = name.find_last_of("/\\");
-    if (name.find('.', file == std::string::npos ? 0 : file + 1) == std::string::npos)
-        name += ".txt";
     if (!script_name(name)) {
         say_error("\"" + name + "\" isn't a script name");
         return false;
     }
-    if (!read_file(g_install + "scripts\\" + name, text)) {
+    const std::string path = g_install + "scripts\\" + name;
+    if (!read_file(path, text) && !read_file(path + ".txt", text)) {
+        if (!lower(name).ends_with(".txt"))
+            name += ".txt";
         if (!quiet_if_missing)
             say_error("No script scripts\\" + name);
         log::write(L"Scripts: %hsscripts\\%hs not found", g_install.c_str(), name.c_str());
@@ -2749,7 +2669,7 @@ bool info(const std::string& name, Info& out)
     out.crashed = addon->crashed;
     if (!addon->crashed)
         out.memory_kb = static_cast<double>(lua_gc(addon->L, LUA_GCCOUNT, 0)) + static_cast<double>(lua_gc(addon->L, LUA_GCCOUNTB, 0)) / 1024.0;
-    if (addon->packets)
+    if (listens_for_packets(*addon))
         out.listens.push_back("packets");
     if (addon->text)
         out.listens.push_back("chat text");
@@ -3198,11 +3118,11 @@ bool on_key(WPARAM wparam, LPARAM lparam, bool blocked, bool windower_only)
     return taken;
 }
 
-bool wants_packets()
+bool wants_packets(bool incoming)
 {
     const std::lock_guard lock(g_lock);
     for (const auto& addon : g_addons)
-        if (addon->packets && !addon->unload_requested && !addon->crashed)
+        if (addon->packets[incoming].any() && !addon->unload_requested && !addon->crashed)
             return true;
     return false;
 }
@@ -3223,7 +3143,7 @@ bool on_packet(bool incoming, std::uint16_t id, std::uint32_t size, const std::u
     bool windower_blocked = false;
     for (size_t i = 0; i < g_addons.size(); ++i) {
         Addon& addon = *g_addons[i];
-        if (addon.unload_requested || !addon.packets)
+        if (addon.unload_requested || !addon.packets[incoming][id & 0x1FF])
             continue;
         if (injected && addon.context.flavour == lua_api::Flavour::Windower) {
             g_block_unheeded = true;

@@ -11,7 +11,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 PINNED_HISTORICAL_BASELINE = "04545ec52120c2df527ac3c0c4ab32392cfc10c5"
-PINNED_CURRENT_UPSTREAM = "79a4c6f668fbe9260bf9c5e55f22192b70adaead"
+PINNED_CURRENT_UPSTREAM = "e5ff4dd5027832823502f2cdf2c2dcda6b3db739"
 HIGH_RISK_PATHS = (
     "src/gfx/",
     "src/dlss/",
@@ -24,7 +24,7 @@ HIGH_RISK_PATHS = (
     "src/shared/vanacore/tls",
     "LICENSING.md",
     "THIRD_PARTY_NOTICES.md",
-    "src/core/plugin_api.h",
+    "src/shared/vanacore/plugin_api.h",
     "addons/vanacore/libs/gamedata/",
 )
 
@@ -235,7 +235,7 @@ def render_markdown(report: dict[str, object]) -> str:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="Read-only upstream VanaCore compatibility checker.")
-    parser.add_argument("--target", default="v0.9.47", help="Upstream tag/commit/ref to analyze (default: v0.9.47)")
+    parser.add_argument("--target", default="v0.9.57", help="Upstream tag/commit/ref to analyze (default: v0.9.57)")
     parser.add_argument("--fetch", action="store_true", help="Run 'git fetch upstream --tags --prune' first")
     parser.add_argument("--json", action="store_true", help="Output JSON report instead of Markdown")
     parser.add_argument("--strict", action="store_true", help="Exit non-zero if hygiene fails or conflicts are predicted")

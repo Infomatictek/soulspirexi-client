@@ -1,3 +1,4 @@
+#include "xihdui.hpp"
 #include "overlay.hpp"
 
 #include <windows.h>
@@ -15,6 +16,7 @@
 #include "addons.hpp"
 #include "alliancelist.hpp"
 #include "castbar.hpp"
+#include "priority.hpp"
 #include "hudwin.hpp"
 #include "tpbar.hpp"
 #include "partylist.hpp"
@@ -24,6 +26,9 @@
 #include "mousewalk.hpp"
 #include "windowfx.hpp"
 #include "noblink.hpp"
+#include "skinbuf.hpp"
+#include "skinsse.hpp"
+#include "dxvk.hpp"
 #include "fishing.hpp"
 #include "autologin.hpp"
 #include "titlesnow.hpp"
@@ -31,6 +36,7 @@
 #include "macrobar.hpp"
 #include "labeltext.hpp"
 #include "listtext.hpp"
+#include "compat/ashita/xiuiplus.hpp"
 #include "macrotext.hpp"
 #include "menuhover.hpp"
 #include "binds.hpp"
@@ -43,6 +49,7 @@
 #include "clients.hpp"
 #include "configmenu.hpp"
 #include "gamesettings.hpp"
+#include "menusort.hpp"
 #include "singlemenu.hpp"
 #include "sliders.hpp"
 #include "soundslots.hpp"
@@ -62,8 +69,11 @@
 #include "game_config.hpp"
 #include "gamewin.hpp"
 #include "graphics.hpp"
+#include "texmips.hpp"
+#include "texplain.hpp"
 #include "gearload.hpp"
-#include "fightwatch.hpp"
+#include "bighead.hpp"
+#include "createload.hpp"
 #include "freezewatch.hpp"
 #include "backdrop.hpp"
 #include "gui.hpp"
@@ -131,6 +141,7 @@ constexpr wchar_t kDefaultFamily[] = L"Consolas";
 constexpr int kDefaultSize = 20;
 
 std::wstring g_title;
+std::wstring g_character_title; // the character last logged in: the window's title from then on, empty before the first
 std::wstring g_logo_path;
 bool g_show_fps = true; // [client] fps.display
 int g_fps_corner = 1;    // [client] fps.position: 0 top-left, 1 top-right (the default), 2 bottom-right, 3 bottom-left
@@ -172,6 +183,15 @@ Scene g_begin_scene = nullptr;
 Scene g_end_scene = nullptr;
 // True inside Present's hook: the scenes VanaCore and the plugins begin there aren't the game's, and aren't told to the plugins
 bool g_in_present = false;
+// ... and those a plugin begins and ends in its own scene callbacks (a render target of its own) aren't either
+bool g_telling_plugins = false;
+
+void tell_plugins_scene(void* device, bool begin)
+{
+    g_telling_plugins = true;
+    plugins::on_scene(device, begin);
+    g_telling_plugins = false;
+}
 
 d3d8::SurfaceDesc back_buffer_size(void* device);
 void begin_gui_frame(void* device, const d3d8::SurfaceDesc& desc);
@@ -193,16 +213,21 @@ bool on_back_buffer(void* device)
 }
 
 // The game's scenes for plugins (Direct3DBeginScene, Direct3DEndScene) and addons (Ashita's d3d_beginscene and
-// d3d_endscene) as they happen. Addons draw in them as Ashita's do: ImGui (its frame is opened at the first scene on
+// d3d_endscene) as they happen: plugins before the real BeginScene, as Ashita.dll's device tells them (one may draw a scene
+// of its own there), addons after it. Addons draw in them as Ashita's do: ImGui (its frame is opened at the first scene on
 // the back buffer, ahead of Present, where it's drawn), and at the scene's end their sprites and fonts in the game's
 // pixels, set up as in Present (the whole back buffer, VanaCore's own drawing for [ui] aspect) and the game's render
 // state put back after.
 HRESULT __stdcall begin_scene(void* device)
 {
+    if (g_in_present || g_telling_plugins)
+        return g_begin_scene(device);
+    vanacore_gfx_addon_scene(1);
+    tell_plugins_scene(device, true);
+    vanacore_gfx_addon_scene(0);
     const HRESULT result = g_begin_scene(device);
-    if (SUCCEEDED(result) && !g_in_present) {
+    if (SUCCEEDED(result)) {
         vanacore_gfx_addon_scene(1);
-        plugins::on_scene(device, true);
         if (addons::wants_scenes()) {
             const bool back = on_back_buffer(device);
             if (back)
@@ -216,16 +241,23 @@ HRESULT __stdcall begin_scene(void* device)
 
 HRESULT __stdcall end_scene(void* device)
 {
-    if (!g_in_present) {
+    if (!g_in_present && !g_telling_plugins) {
         // the game's windows that go on top (the auto-translate list, those over fancychat's chat) as it drew them,
         // before plugins and addons draw over them (laid back in Present)
         if (raise::pending() && on_back_buffer(device))
             raise::take(device);
         vanacore_gfx_addon_scene(1);
-        plugins::on_scene(device, false);
+        // cppcheck-suppress knownConditionTrueFalse ; on_back_buffer's d3d8::call fills its pointers, which cppcheck takes as always null
+        if (!hideui::hidden() && xiuiplus::loaded() && listtext::chat_pending() && on_back_buffer(device)) {
+            const auto desc = back_buffer_size(device);
+            graphics::own_drawing(true);
+            listtext::draw_chat_under_hud(device, desc.width, desc.height, true);
+            graphics::own_drawing(false);
+        }
+        tell_plugins_scene(device, false);
         if (addons::wants_scenes()) {
             const bool back = on_back_buffer(device);
-            DWORD state = 0;
+            d3d8::Saved state;
             const d3d8::SurfaceDesc desc = back_buffer_size(device);
             const bool prepared = back && text::prepare(device, desc.width, desc.height, state);
             if (prepared)
@@ -318,13 +350,15 @@ double g_label_shown = 1.0;    // how far in the label is: 1 at rest, 0 gone (an
 // what it's at now ("Ambient occlusion": the shader compiling), the count on the right (12 of 43) and a progress bar along
 // the bottom, which sweeps while there's no count. Sized to the screen's height, so it's read at 4K. It comes once a wait
 // has lasted kNoticeDelay (a quick one isn't worth it), stays at least kNoticeMin (DLSS 5's start is under half a second),
-// slides in and out over kNoticeFade, and gives up after kNoticeMost (DLSS gives up at 30).
+// slides in and out over kNoticeFade, and gives up once it has gone kNoticeMost without moving on (DLSS gives up at 30): a
+// wait still counting stays to its end (the effects' shaders, compiled afresh, take near a minute).
 constexpr double kNoticeDelay = 0.15;
 constexpr double kNoticeMin = 1.2;
 constexpr double kNoticeFade = 0.3;
 constexpr double kNoticeMost = 30.0;
 graphics::Waiting g_notice_want;  // what's waited on now (title "" nothing) ...
 LARGE_INTEGER g_notice_since{};   // ... since when (a wait that follows another straight away goes on from the first's)
+LARGE_INTEGER g_notice_moved{};   // ... and when it last moved on (its title, count or words changed): kNoticeMost from it
 graphics::Waiting g_notice_words; // the toast's words: the last waited on, kept while it slides out
 LARGE_INTEGER g_notice_on{};     // when the toast showing came on (0: none is)
 LARGE_INTEGER g_notice_last{};   // the last frame's time
@@ -543,9 +577,12 @@ float toast_shown(unsigned height)
         if (want.title.empty() || g_notice_want.title.empty())
             g_notice_since = now, g_notice_said = false;
     }
+    if (want.title != g_notice_want.title || want.done != g_notice_want.done || want.detail != g_notice_want.detail)
+        g_notice_moved = now;
     g_notice_want = std::move(want);
     const double held = static_cast<double>(now.QuadPart - g_notice_since.QuadPart) / frequency;
-    const bool waiting = !g_notice_want.title.empty() && held >= kNoticeDelay && held < kNoticeMost;
+    const double stuck = static_cast<double>(now.QuadPart - g_notice_moved.QuadPart) / frequency;
+    const bool waiting = !g_notice_want.title.empty() && held >= kNoticeDelay && stuck < kNoticeMost;
     if (waiting) {
         g_notice_said = true;
         if (g_notice_on.QuadPart == 0)
@@ -679,39 +716,69 @@ std::uint32_t background_argb(double opacity)
 
 // The window's icons (the title bar's and Alt+Tab's, and the taskbar's) as VanaCore's, in place of the
 // game's own (PlayOnline's on retail): VanaCore.Core.dll's own icon 1, the one VanaCore.exe and the App carry.
-HICON g_big_icon = nullptr;   // what set_icon made, kept so update_title can put them back
+HICON g_big_icon = nullptr;   // what load_icons made, kept so update_title can put them back
 HICON g_small_icon = nullptr;
 
-void set_icon(HWND window)
+void load_icons()
 {
-    if (g_big_icon != nullptr || g_small_icon != nullptr) {
-        if (g_big_icon != nullptr)
-            SendMessageW(window, WM_SETICON, ICON_BIG, reinterpret_cast<LPARAM>(g_big_icon));
-        if (g_small_icon != nullptr)
-            SendMessageW(window, WM_SETICON, ICON_SMALL, reinterpret_cast<LPARAM>(g_small_icon));
+    static bool tried = false;
+    if (tried)
         return;
-    }
+    tried = true;
     HMODULE self = nullptr;
     GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
-                       reinterpret_cast<LPCWSTR>(&set_icon), &self);
+                       reinterpret_cast<LPCWSTR>(&load_icons), &self);
     // Kept for the window's life (the process's): WM_SETICON doesn't copy them
     const auto load = [&](int size) {
         return static_cast<HICON>(LoadImageW(self, MAKEINTRESOURCEW(1), IMAGE_ICON, size, size, LR_DEFAULTCOLOR));
     };
-    const HICON big_icon = load(GetSystemMetrics(SM_CXICON));
-    const HICON small_icon = load(GetSystemMetrics(SM_CXSMICON));
-    g_big_icon = big_icon;
-    g_small_icon = small_icon;
-    if (big_icon != nullptr)
-        SendMessageW(window, WM_SETICON, ICON_BIG, reinterpret_cast<LPARAM>(big_icon));
-    if (small_icon != nullptr)
-        SendMessageW(window, WM_SETICON, ICON_SMALL, reinterpret_cast<LPARAM>(small_icon));
-    if (big_icon == nullptr && small_icon == nullptr)
+    g_big_icon = load(GetSystemMetrics(SM_CXICON));
+    g_small_icon = load(GetSystemMetrics(SM_CXSMICON));
+    if (g_big_icon == nullptr && g_small_icon == nullptr)
         log::write(L"Overlay: couldn't load VanaCore's icon (error %lu); the window keeps the game's", GetLastError());
 }
 
-// The window's title: the character's name while one is in the world (the player's party slot and
-// entity agree), VanaCore's before and at the character select. Looked at once a second.
+void set_icon(HWND window)
+{
+    load_icons();
+    // Give taskbar consumers that query the window class the same fallback as WM_GETICON.
+    if (g_big_icon != nullptr && !GetClassLongPtrW(window, GCLP_HICON))
+        SetClassLongPtrW(window, GCLP_HICON, reinterpret_cast<LONG_PTR>(g_big_icon));
+    if (g_small_icon != nullptr && !GetClassLongPtrW(window, GCLP_HICONSM))
+        SetClassLongPtrW(window, GCLP_HICONSM, reinterpret_cast<LONG_PTR>(g_small_icon));
+    if (g_big_icon != nullptr)
+        SendMessageW(window, WM_SETICON, ICON_BIG, reinterpret_cast<LPARAM>(g_big_icon));
+    if (g_small_icon != nullptr)
+        SendMessageW(window, WM_SETICON, ICON_SMALL, reinterpret_cast<LPARAM>(g_small_icon));
+}
+
+// The icons are on the window before it's first seen: a taskbar or window switcher reads them as it appears, and may not
+// look again until the title changes (the character's name, at login). The game registers its window's class with no icon,
+// makes the window, gives it its own small icon and shows it (FFXiMain VA 0x1001646F to 0x10016614), all before the
+// Direct3D device is made. So the class is registered with VanaCore's, and the window has them just before it's shown.
+decltype(&RegisterClassA) g_register_class = nullptr;
+decltype(&ShowWindow) g_show_window = nullptr;
+
+ATOM WINAPI register_class(const WNDCLASSA* wanted)
+{
+    load_icons();
+    if (wanted == nullptr || g_big_icon == nullptr)
+        return g_register_class(wanted);
+    WNDCLASSA changed = *wanted;
+    changed.hIcon = g_big_icon;
+    return g_register_class(&changed);
+}
+
+BOOL WINAPI show_window(HWND window, int command)
+{
+    if (command != SW_HIDE && !IsWindowVisible(window))
+        set_icon(window);
+    return g_show_window(window, command);
+}
+
+// The window's title: g_title until a character is in the world (the player's party slot and entity agree), then that
+// character's name, set once. It stays through zoning, when the game has no player for a few seconds, and after a logout,
+// until another character logs in. Looked at once a second.
 void update_title()
 {
     const ULONGLONG now = GetTickCount64();
@@ -728,21 +795,17 @@ void update_title()
         set_icon(window);
         log::write(L"Overlay: window icon put back");
     }
-    std::wstring wanted = g_title;
-    if (const std::string character = game::local_player_name(); !character.empty()) {
-        const int length = MultiByteToWideChar(932, 0, character.c_str(), -1, nullptr, 0); // Shift-JIS
-        std::wstring name(length > 0 ? length - 1 : 0, L'\0');
-        if (length > 1)
-            MultiByteToWideChar(932, 0, character.c_str(), -1, name.data(), length);
-        if (!name.empty())
-            wanted = name;
-    }
-    wchar_t current[256] = {};
-    GetWindowTextW(window, current, 256);
-    if (wanted != current) {
-        SetWindowTextW(window, wanted.c_str());
-        log::write(L"Overlay: window title \"%ls\"", wanted.c_str());
-    }
+    const std::string character = game::local_player_name();
+    const int length = MultiByteToWideChar(932, 0, character.c_str(), -1, nullptr, 0); // Shift-JIS
+    if (length <= 1)
+        return;
+    std::wstring name(length - 1, L'\0');
+    MultiByteToWideChar(932, 0, character.c_str(), -1, name.data(), length);
+    if (name == g_character_title)
+        return;
+    g_character_title = std::move(name);
+    SetWindowTextW(window, g_character_title.c_str());
+    log::write(L"Overlay: window title \"%ls\"", g_character_title.c_str());
 }
 
 // Where the FPS counter goes in a `width` x `height` back buffer; under the label when both are top-left.
@@ -823,7 +886,7 @@ void draw(void* device, const d3d8::SurfaceDesc& desc, unsigned width, unsigned 
 
     // plugins' objects in the game's pixels, as they place them; then VanaCore's own interface over
     // them, in the drawn pixels (width x height), so it keeps its shape in a window of another shape
-    DWORD state = 0;
+    d3d8::Saved state;
     if (!text::begin(device, desc.width, desc.height, state))
         return;
     plugins::draw(device);
@@ -838,7 +901,7 @@ void draw(void* device, const d3d8::SurfaceDesc& desc, unsigned width, unsigned 
             targetwin::draw(device, width, height); // [client] target.lock=glow: the Target window's glowing border
             chattabs::draw(device, width, height);  // chattabs.font: the chat log's tabs' names in True Font
             macrotext::draw(device, width, height); // menu.font, macrobar.font: the macro bar's names and keys' labels in True Font
-            labeltext::draw(device, width, height); // buttons.font, titles.font, mainmenu.font: the Config and main menu windows' labels
+            labeltext::draw(device, width, height); // buttons, titles, mainmenu, action.font: the Config, main and Action Menu windows' labels
             listtext::draw(device, width, height);  // items.font, party.font: the item lists' names, the party list's text in True Font
             statuswindow::draw(device, width, height); // status.name.font: the Status window's name in True Font
             text::record(false);
@@ -916,7 +979,7 @@ void redraw_raised(void* device, unsigned width, unsigned height)
         boxes[n++] = {static_cast<int>(std::floor(x0)), static_cast<int>(std::floor(y0)), static_cast<int>(std::ceil(x1)),
                       static_cast<int>(std::ceil(y1))};
     }
-    DWORD state = 0;
+    d3d8::Saved state;
     if (n == 0) {
         text::replay(device, nullptr, 0); // (forgotten)
         return;
@@ -967,6 +1030,17 @@ void count_frame()
 
 void check_settings();
 
+// The window's title and the screenshots asked for, each timed as its own part (/vana stats)
+void title_and_screenshots()
+{
+    {
+        const stats::Scope timing(stats::kSettings);
+        update_title();
+    }
+    const stats::Scope timing(stats::kScreenshots);
+    screenshot::on_frame();
+}
+
 HRESULT __stdcall present(void* device, const RECT* source, const RECT* dest, HWND window, const RGNDATA* dirty)
 {
     freezewatch::frame();
@@ -1000,14 +1074,7 @@ HRESULT __stdcall present(void* device, const RECT* source, const RECT* dest, HW
     entityhp::on_frame(); // the party's health sampled, for the addons' and plugins' maximum HP (before their frames)
     maxhp::on_frame();    // the server's answers to max HP requests reach their callbacks (maxhp_ask.hpp)
     mcp::on_frame(); // what the MCP server's tools asked of the game's thread
-    {
-        const stats::Scope timing(stats::kSettings);
-        update_title();
-    }
-    {
-        const stats::Scope timing(stats::kScreenshots);
-        screenshot::on_frame();
-    }
+    title_and_screenshots();
     {
         const stats::Scope timing(stats::kGameConfig);
         game_config::on_frame();
@@ -1016,11 +1083,13 @@ HRESULT __stdcall present(void* device, const RECT* source, const RECT* dest, HW
         packetflow::on_frame(); // [client] packetflow: the game sends sooner once the server has answered
         packetwatch::on_frame(); // [client] packets.watch: the setting read, the line of counts
         itemcount::on_frame();
-        gearload::on_frame(); // gear parts that don't load, logged
-        fightwatch::on_frame(); // near Absolute Virtue: the frame's lighting and the scene's colour, logged (the white-out reports)
+        gearload::on_frame(); // gear parts that don't load, logged with [logging] extra=1
+        bighead::on_frame(g_ini.c_str());
+        createload::on_frame(); // character creation's file loading: its allocator locked between its threads
         itemlist::on_frame();
         hudwin::raise_moved(); // [client] itemdetails.move: the item details drawn over every menu
         spelllist::on_frame();
+        menusort::on_frame(); // vana.sort.magic, vana.sort.abilities
         buttons::on_frame(); // [client] buttons.*: the menu buttons' style hooked, their nudge and flash written
         itemslot::on_frame();
         itemrarity::on_frame();
@@ -1035,6 +1104,10 @@ HRESULT __stdcall present(void* device, const RECT* source, const RECT* dest, HW
         mousewalk::on_frame(); // [input] mouse.noleftwalk: the game's left-button walk patched
         windowfx::on_frame(g_ini.c_str()); // [client] window.effects.speed: the game's window effects' length kept at the setting's
         noblink::on_frame(); // [client] blink.disable: the game's model rebuild step hooked
+        skinsse::on_frame(g_ini.c_str()); // [client] cpu.sse: the game's SSE entry set on an AMD CPU (its SSE skinning)
+        skinbuf::on_frame(g_ini.c_str()); // [client] cpu.skin: on d3d8 and d3d9, characters skinned in ordinary memory
+        dxvk::on_frame(); // [graphics] dxvk.fixes: on DXVK's d3d8, the read-back and vertex cache lock that waited
+        texplain::on_frame(g_ini.c_str()); // [client] texture.uncompressed: palette textures made without DXT encoding
         fishing::on_frame(); // [input] fishing.dpad: the fish fight's direction read patched
         autologin::on_frame(); // [client] autologin: the title screen's windows answered
         chatpages::on_frame(); // the chat log pages named after this process (two games, one install)
@@ -1065,8 +1138,12 @@ HRESULT __stdcall present(void* device, const RECT* source, const RECT* dest, HW
     // sprites, a font it draws by hand), as Ashita has it: in a scene of its own, in the game's pixels, the
     // game's render state put back after (a screenshot without overlays is taken first). Plugins' Present
     // after it, outside a scene as before (one may begin its own).
+    // XIUIplus draws directly onto the game frame. Chat text in the later window-sized layer would
+    // always cover its bars, even if submitted earlier. Draw it with the native log instead.
+    if (!hideui::hidden() && xiuiplus::loaded())
+        listtext::draw_chat_under_hud(device, desc.width, desc.height, false);
     screenshot::before_overlay(device);
-    DWORD state = 0;
+    d3d8::Saved state;
     const bool scene = text::begin(device, desc.width, desc.height, state);
     if (scene && !hideui::hidden()) { // with the game's interface ([ui] hide.key)
         const stats::Scope timing(stats::kPlugins);
@@ -1103,7 +1180,7 @@ HRESULT __stdcall present(void* device, const RECT* source, const RECT* dest, HW
     frametime::limit_end();
     if (g_show_fps)
         count_frame(); // after the limit: its frames timed by their place in its cadence
-    zoneload::on_present();
+    vanacore_gfx_framegen_zone_hold(zoneload::on_present());
     frametime::present_start();
     const HRESULT result = g_present(device, source, dest, window, dirty);
     frametime::present_end();
@@ -1140,9 +1217,10 @@ HRESULT __stdcall create_device(void* d3d, UINT adapter, DWORD type, HWND focus,
     imports::hook_vtable(*device, slot::DrawPrimitiveUP, &draw_primitive_up, g_draw_primitive_up);
     imports::hook_vtable(*device, slot::DrawIndexedPrimitiveUP, &draw_indexed_primitive_up, g_draw_indexed_primitive_up);
     frametime::on_device(*device);
+    dxvk::on_device(*device, g_ini.c_str()); // on DXVK's d3d8: state blocks hold what they save, textures reused
     const HWND window = params != nullptr && params->device_window != nullptr ? params->device_window : focus;
     if (window != nullptr) {
-        SetWindowTextW(window, g_title.c_str());
+        SetWindowTextW(window, (g_character_title.empty() ? g_title : g_character_title).c_str());
         set_icon(window);
         window::install(window);
         g_exclusive = params != nullptr && !params->windowed && !graphics::active();
@@ -1163,6 +1241,7 @@ void* WINAPI direct3d_create(UINT sdk_version)
         log::write(L"Startup trace: Direct3DCreate8 entered (sdk=%u, tid=%lu, t=%llu ms)",
                    sdk_version, GetCurrentThreadId(), GetTickCount64());
     // [graphics] renderer=d3d12: VanaCore's own Direct3D 8, on Direct3D 12 (hooked below like the real one)
+    texmips::install(GetModuleHandleW(L"FFXiMain.dll")); // the game's DXT mipmaps made by VanaCore, before any texture
     void* d3d = graphics::direct3d_create();
     if (d3d == nullptr)
         d3d = g_direct3d_create(sdk_version);
@@ -1182,6 +1261,7 @@ void read_colour(const wchar_t* ini, const wchar_t* key, float (&colour)[4])
 // [client] font.*, fps.display and fps.position; a key taken out goes back to its default.
 void read_settings(const wchar_t* ini)
 {
+    xihdui::disable_font = GetPrivateProfileIntW(L"client", L"xihdui.disabletruefont", 1, ini) != 0;
     titlesnow::reload(ini); // [client] title.snow
     g_style = text::Style{};
     g_style.family = kDefaultFamily;
@@ -1233,6 +1313,10 @@ void check_settings()
 {
     if (g_ini.empty())
         return;
+    if (xihdui::update()) {
+        chatfont::reload(g_ini.c_str());
+        itemcount::reload(g_ini.c_str());
+    }
     const ULONGLONG now = GetTickCount64();
     if (now < g_next_check)
         return;
@@ -1246,6 +1330,7 @@ void check_settings()
     g_reloaded = now;
     // [logging] enabled changed (the /vana window's switch, /vana logs, a hand edit): on or off now, not at the next start
     log::set_enabled(GetPrivateProfileIntW(L"logging", L"enabled", 1, g_ini.c_str()) != 0);
+    log::set_extra(GetPrivateProfileIntW(L"logging", L"extra", 0, g_ini.c_str()) != 0);
     const text::Style style = g_style;
     const bool show_fps = g_show_fps;
     const int corner = g_fps_corner;
@@ -1277,6 +1362,11 @@ void check_settings()
     mousewalk::reload(g_ini.c_str());
     windowfx::reload(g_ini.c_str());
     noblink::reload(g_ini.c_str());
+    skinsse::reload(g_ini.c_str());
+    skinbuf::reload(g_ini.c_str());
+    dxvk::reload(g_ini.c_str());
+    texplain::reload(g_ini.c_str());
+    bighead::reload(g_ini.c_str());
     fishing::reload(g_ini.c_str());
     autologin::reload(g_ini.c_str());
     helpbar::reload(g_ini.c_str());
@@ -1284,6 +1374,7 @@ void check_settings()
     chattabs::reload(g_ini.c_str());
     mapwin::reload(g_ini.c_str());
     castbar::reload(g_ini.c_str());
+    priority::reload(g_ini.c_str());
     buffwin::reload(g_ini.c_str());
     hudwin::reload(g_ini.c_str());
     macrobar::reload(g_ini.c_str());
@@ -1324,6 +1415,9 @@ void on_game_loaded(HMODULE module)
         log::write(L"FFXiMain.dll loaded: Direct3DCreate8 hooked for the title and overlay");
     else
         log::write(L"FFXiMain.dll loaded, but its Direct3DCreate8 import could not be hooked: no title or overlay");
+    const bool class_icon = imports::hook(module, "USER32.dll", "RegisterClassA", &register_class, g_register_class);
+    if (!imports::hook(module, "USER32.dll", "ShowWindow", &show_window, g_show_window) || !class_icon)
+        log::write(L"Overlay: the game's window can't have VanaCore's icon before it's shown; it has it with the device");
 }
 
 } // namespace

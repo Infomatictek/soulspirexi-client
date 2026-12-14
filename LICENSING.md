@@ -75,6 +75,7 @@ version must replace them.
 | `third_party/luasocket/` | MIT |
 | `third_party/sqlite/` | Public domain: SQLite's amalgamation, unmodified |
 | `third_party/lsqlite3/` | MIT: lsqlite3, unmodified |
+| `third_party/mbedtls/` | Apache-2.0 (Mbed TLS is Apache-2.0 or GPL-2.0-or-later, at your choice), unmodified |
 | `third_party/stb/` | Public domain or MIT, at your choice: `stb_image.h`, unmodified, of which only its zlib decoder is compiled (`stb_zlib.c`) |
 | `third_party/imgui/` | MIT |
 | `third_party/asmjit/`, `third_party/asmtk/` | Zlib |
@@ -105,7 +106,7 @@ by any of them, and includes none of the game's files: a player needs their own 
 Corresponding Source for SoulspireXI Client (based on VanaCore), for every release, is at:
 - https://github.com/Infomatictek/soulspirexi-client
 
-Upstream VanaCore source code (synchronized release `v0.9.47`, commit `79a4c6f668fbe9260bf9c5e55f22192b70adaead`) is at:
+Upstream VanaCore source code (synchronized release `v0.9.57`, commit `e5ff4dd5027832823502f2cdf2c2dcda6b3db739`) is at:
 - https://github.com/CatsAndBoats/VanaCore
 
 In compliance with Section 7 Term 4 above, all original Vekien logo and branding images (`assets/logo*.png`, `assets/appbg.png`, `assets/discord_cover.png`, `assets/download_retail.png`, `assets/play.png`, `assets/pol.png`, `addons/vanacore/vana/logo.png`, `src/launcher/VanaCore.ico`, `app/res/*.png`/`jpg`/`ico`, and `installer/*.png`) have been replaced or removed, and this modified client identifies itself as SoulspireXI Client (based on VanaCore) rather than official VanaCore.

@@ -41,33 +41,43 @@ newest. The installer only adds and overwrites, so going back leaves a newer ver
 keeps its own two files when they're newer than the ones the installer carries. A zip's VanaCore isn't updated: the
 drop-down says so.
 
-## Bundled addons
+## Addon updates
 
-Addons VanaCore comes with that aren't in its repository or releases (`list()` in `dll/bundled.cpp`; VanaStore is the
-first): as the App opens, after VanaCore's own update, each one's feed is read (VanaStore's: `vanastore.json` on
-CatsAndBoats/cexi-addons' `vanastore-latest` release) and compared with the `addon.version` in `addons/vanacore/<name>/`. A
-newer one, or one that isn't there, is downloaded, checked (the feed's SHA-256, every file in it, its version), unpacked under
-`cache/bundled/` and swapped in; the old folder goes to `backups/addons/`. Wherever VanaCore.exe is beside the App (a zip's
-VanaCore too), never while its game runs, and never an older version. The
-Addons tab has the version and how it went (one that failed: press it to check again).
+CatsEyeXI's own VanaCore addons (`list()` in `dll/bundled.cpp`: VanaStore, Auction House, Clawmark, Party Finder, VanaCam,
+VanaMaps, VanaRadio) are kept up to date from CatsAndBoats/cexi-addons: as the App opens, after VanaCore's own update, the
+repository's `addons.json` is read and each one's version compared with the `addon.version` in `addons/vanacore/<name>/`.
+
+- Checked: those installed that any server's or profile's boot script loads (`/addon load`), and one just switched on in the
+  Addons tab. VanaStore, which VanaCore comes with, always, and it's installed when it isn't there. One that's off is left alone.
+- A newer one's `manifests/<id>.json` lists its files with a size and hash each: those that differ are downloaded and checked,
+  the new folder made ready under `cache/bundled/` and swapped in. The old folder goes to `backups/addons/`; files the player
+  added to it (sounds, pictures) come along.
+- Only a higher version counts: a change released in cexi-addons without raising its version doesn't reach players here, and
+  an edited copy of the same or a newer version isn't touched. Nor is a folder that's a link.
+- Both lists and the files are plain files on raw.githubusercontent.com, not GitHub's API or its releases.
+
+Wherever VanaCore.exe is beside the App (a zip's VanaCore too), and never while its game runs. The Addons tab has each one's
+version and how it went (one that failed: press it to check again).
 
 That tab lists every addon, the ones VanaCore comes with first (`kOwn` in `dll/home_addons.cpp`). `vana` (always on, no switch),
 `vanastore` and `keybinds` load by themselves: their switch writes `[addons] <name>=1` or `0` in the server's settings file.
 
-Another addon is another line in the list: its folder, its name, a line about it, its feed and where its packages come from.
+Another addon is another line in the list: its folder, its name, and whether VanaCore comes with it.
 
 ## Releasing
 
 `.github/workflows/app.yaml`, run by hand, releases the App on its own: its own version (`VCAPP_DLL_VERSION` in
 `shared/version.h`, the patch number raised by the workflow), its own GitHub releases (`app-v<version>`, never marked
-latest), no VanaCore build or release.
+latest), no VanaCore build or release. One run does it all:
 
-- **dev**: builds, signs, pushes the two files to the vcdev build on R2 for testers, and drafts the App release.
-- **prod**: the tested draft's files (checked against vcdev's) go into the vanacore build on R2 and the latest VanaCore
-  release's zip (its notes then say "Includes VanaCore App x.y.z"), then the draft is published.
+- **build**: builds, signs and publishes a GitHub pre-release of the App for testers (the App's own update check and
+  its Updates tab skip pre-releases).
+- **approve**: the run waits on the `production` environment until a required reviewer approves it.
+- **publish**: the pre-release's files go into the vanacore build on R2 and the latest VanaCore release's zip (its
+  notes then say "Includes VanaCore App x.y.z") and installer, then the release is published.
 
 VanaCore always carries the newest published App (`.github/scripts/bundle_app.ps1`): `release.yaml` puts it in every
-package, `promote.yaml` again after every promotion.
+package, and again when a VanaCore release is approved.
 
 The exe stays the same signed file while `VCAPP_EXE_VERSION` is the last published App's: the workflow uses that release's
 exe again and only the DLL is new. Raise `VCAPP_EXE_VERSION` when the exe has to change, and always with
@@ -80,11 +90,17 @@ and Graphics, and START. Retail is always first (PlayOnline as installed, with i
 PlayOnline does Retail's login, so in place of accounts it has profiles, picked beside START the same way: a name and a
 settings file each (`vanacore.ini`, always there, then `vanacore.profile-<n>.ini`, each made as a copy of the one in use),
 listed in `[app.profiles]` as `<n>=<name>|<file>`, `[app] profile` the one picked; START passes `--ini <file>`, and each can
-have a desktop shortcut. A profile's Auto Start switch puts its file in `[app.autostart]` (`<n>=<file>`), and AUTO START
+have a desktop shortcut. A profile's PlayOnline slot (`[client] retail.slot` in its file) has VanaCore log in to that member of
+PlayOnline's list, with the slot's password and, for an account with two-step login, its One-Time Password key (what its
+authenticator app was set up with: VanaCore makes the six digits), both typed in the profile's form and kept in Windows
+Credential Manager (`VanaCore/PlayOnline/slot <n>` and `VanaCore/PlayOnline/slot <n>/otp`), never in a file; the form's Open
+Instructions opens the player's guide to the key, [docs/one-time-password.md](../docs/one-time-password.md). A profile's Auto Start switch puts its file in `[app.autostart]` (`<n>=<file>`), and AUTO START
 (orange, after START on Retail) starts every one of those as START would, each its own PlayOnline logging in to its PlayOnline
-slot: one after another, the next 2 seconds after the one before has its `pol.exe` running (or its VanaCore.exe has
-ended), so each one's administrator prompt comes up on its own and the PlayOnlines boot apart; each logs in by itself
-meanwhile. The App shuts after the last, or shows on its Errors tab which didn't start. The gear at the rail's foot is VanaCore's own Settings (written to every server's and profile's
+slot: one after another, the next 2 seconds (Settings' Auto Start delay: `[app] autostart.gap=<seconds>`, 1 to 120) after the one before has its
+`pol.exe` running (or its VanaCore.exe has ended), so each one's administrator prompt comes up on its own and the
+PlayOnlines boot apart; each logs in by itself meanwhile. Each PlayOnline is watched for 10 seconds after it comes up: one
+that has gone by then (PlayOnline can shut itself as it starts, with no window and no message) is started again after the
+rest, once. The App shuts once the last has been watched, or shows on its Errors tab which didn't start. The gear at the rail's foot is VanaCore's own Settings (written to every server's and profile's
 settings file) and Logs.
 
 A private server lives in `servers\<id>\`:
@@ -150,6 +166,6 @@ comment, without the addons and plugins it loads already, and is first kept as `
 | Folder | What's in it |
 |---|---|
 | `exe/` | VanaCoreApp.exe: `main.cpp` (start, update check, loading the DLL), `splash.cpp` |
-| `dll/` | VanaCoreApp.dll: `exports.cpp` (`VanaCoreAppApi`, `VanaCoreAppRun`), `home.cpp` (the first view), `home_addons.cpp` + `migrate.cpp` (the Addons tab), `home_servers.cpp` (the Servers tab), `home_settings.cpp` (the Settings tab), `home_bundled.cpp` + `bundled.cpp` (the bundled addons) |
+| `dll/` | VanaCoreApp.dll: `exports.cpp` (`VanaCoreAppApi`, `VanaCoreAppRun`), `home.cpp` (the first view), `home_addons.cpp` + `migrate.cpp` (the Addons tab), `home_servers.cpp` (the Servers tab), `home_settings.cpp` (the Settings tab), `home_bundled.cpp` + `bundled.cpp` (the addon updates) |
 | `shared/` | `app_api.h` (exe and DLL), `ui.cpp` (the .vcaddon card's look, compiled into both), `version.h` |
 | `res/` | VanaCore's icon and logo |

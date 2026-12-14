@@ -125,7 +125,7 @@ inline bool echoes_matches_word_at(
     std::string_view needle,
     bool case_sensitive = false) noexcept
 {
-    if (prev_is_word || pos + needle.size() > s.size())
+    if (prev_is_word || pos > s.size() || needle.size() > s.size() - pos)
         return false;
     const std::size_t end = pos + needle.size();
     if (end < s.size() && echoes_is_word_char(static_cast<unsigned char>(s[end])))
@@ -219,8 +219,8 @@ inline std::string rebrand_echoes_text(std::string_view input)
     struct Rule {
         std::string_view from;
         std::string_view to;
-        bool case_sensitive;
-        bool check_word_end;
+        bool case_sensitive = false;
+        bool check_word_end = true;
     };
     static constexpr Rule kRules[] = {
         {"Soul Companions",     "Soul Echoes",            false, true},

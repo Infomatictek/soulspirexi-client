@@ -1126,9 +1126,8 @@ bool g_input_hide_addon = false;
 bool g_input_was_hidden = false; // input_hidden() as of the last frame: off again, the line goes back on the screen
 bool g_chat_pinned = false; // fancychat (not Show with legacy chat, not auto-hidden) keeps the game's chat windows closed
                             // (an addon's vana.gameui.hide('chat_log') is asked in chat_calc_hook)
-// The XIUI+ Ashita plugin (its file XIUIplus.dll) loaded and not crashed: it draws its own chat, so both logs are kept
-// closed the same way, as for fancychat. It skips the logs' draw itself, but under VanaCore a new line still opened them
-// over its chat (issue 33). Asked twice a second; with its own chat turned off the logs stay closed while it's loaded.
+// Keep new lines from opening the game's logs over XIUI+'s enabled chat when requested (issues 33, 50).
+bool g_hide_for_xiui = true;
 bool g_chat_plugin = false;
 // [client] chat.hide=1, chat2.hide=1: log 1's or log 2's window kept closed the same way (the pin below) with no addon,
 // so it isn't seen: its lines never show, the chat line opening or Escape included. The chat line itself stays.
@@ -1565,7 +1564,10 @@ void __fastcall ctrl_draw_hook(void* ctrl, void* edx)
     } const corners;
     const hudwin::Scaled scaled(ctrl); // [client] <id>.scale: drawn bigger or smaller about its anchor point
     left_out.drawn = true; // (the game's draw runs its calc itself)
-    g_ctrl_draw(ctrl, edx);
+    {
+        const xiuiplus::HoldMask holds(ctrl); // XIUI+ asks whether a menu is open in this draw: the hold windows aren't one
+        g_ctrl_draw(ctrl, edx);
+    }
     buffwin::leave_window(buff_outer);
     itemslot::leave_window(outer);
     phraselist::on_draw(ctrl); // the auto-translate list: where it was drawn, to lay it over addons' drawing
@@ -1808,6 +1810,7 @@ void chatlog_refresh()
             place_input(true); // back where the game puts it
         g_input_move = input;
         g_menus_ontop = GetPrivateProfileIntW(L"client", L"menus.ontop", 1, g_chatlog_ini.c_str()) != 0;
+        g_hide_for_xiui = GetPrivateProfileIntW(L"client", L"xiuiplus.hidechat", 1, g_chatlog_ini.c_str()) != 0;
         const bool hide = on(L"input.hide");
         if (g_input_hide && !hide && !g_input_hide_addon)
             place_input(!g_input_move); // back on the screen: where the game puts it, or where input.move does
@@ -2211,7 +2214,7 @@ using HistoryGet = int(__fastcall*)(char* history, void* edx, char* buffer, int 
 using HistoryReset = int(__fastcall*)(char* history);
 using HistoryCtor = void*(__fastcall*)(char* history);
 constexpr size_t kHistoryCount = 0x614, kHistorySelected = 0x618;
-constexpr int kHistoryLine = 150; // the longest line a slot holds
+constexpr int kHistoryLine = static_cast<int>(kInputLine); // the longest line a slot holds
 HistoryCtor g_history_ctor = nullptr;
 std::unordered_map<char*, std::deque<std::string>> g_histories;
 
@@ -2812,8 +2815,7 @@ void on_frame()
         const int bits = addons::ask("fancychat", kFancyChatAsk);
         g_input_hide_addon = (bits & 1) != 0;
         g_chat_pinned = (bits & 2) != 0 && g_chat_calc != nullptr;
-        plugins::Details xiui;
-        g_chat_plugin = g_chat_calc != nullptr && plugins::details("XIUIplus", xiui) && !xiui.crashed;
+        g_chat_plugin = g_chat_calc != nullptr && g_hide_for_xiui && xiuiplus::custom_chat_active();
         unlatch_legacy();
         set_place_rests((bits & 8) != 0);
         int left = 0, top = 0, right = 0, bottom = 0;
@@ -3247,6 +3249,17 @@ bool input_line(bool& open, std::string& text)
     return true;
 }
 
+size_t fitting(std::string_view text, size_t room)
+{
+    text = text.substr(0, text.find('\0'));
+    if (text.size() <= room)
+        return text.size();
+    size_t at = 0;
+    for (size_t next = 0; next <= room; next += unit_length(text, next))
+        at = next;
+    return at;
+}
+
 bool set_input_line(std::string_view text)
 {
     // in the chat manager, after the line's text (Ashita's ashita.offsets.ini [chat.inputtext]): each buffer has
@@ -3258,7 +3271,8 @@ bool set_input_line(std::string_view text)
     const std::uintptr_t manager = input_object();
     if (manager == 0)
         return false;
-    const size_t length = std::min(strnlen(text.data(), text.size()), kInputCapacity - 1);
+    static_assert(kInputLine < kInputCapacity);
+    const size_t length = fitting(text, kInputLine);
     const std::uint32_t stored = static_cast<std::uint32_t>(length);
     for (const size_t at : {kInputText, kParsed, kDisplay}) {
         auto* to = reinterpret_cast<char*>(manager + at);

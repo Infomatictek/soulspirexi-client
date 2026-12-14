@@ -31,6 +31,12 @@ bool usable();
 // Any of the game's code or its timer is VanaCore's smooth timing's now (the TrueFPS plugin must not load over it).
 bool in_use();
 
+// The 60ths this frame stands for, for VanaCore's own code that reads the game's step accessor (camera.cpp's zoom): on the
+// smooth clock the accessor answers a caller it doesn't know with whole 60ths carried over frames (0 on most frames above
+// 60 FPS, 1 on the rest), so what eases by it moves on some frames and stands still on others. Then this is the frame's
+// real fraction, as the game's camera loops get it; else `game`, what the accessor said.
+float frame_ticks(float game);
+
 // For VanaCore's code that points one of the game's float operands at its own value (camera.cpp's zoom): `at` is the
 // 4-byte address after the instruction's two opcode bytes `op`. Smooth timing may have that instruction replaced by a
 // call to its own code (the camera's push-out, `fmul [-0.125]`); then the operand lives on in its saved copy of the
@@ -42,5 +48,15 @@ bool operand(uintptr_t at, const uint8_t op[2], uint32_t& out);
 // The operand at `at` from `from` to `to`, in the code or, while smooth timing's call is in, in its saved copy. False,
 // nothing changed, if the instruction isn't `op` with `from`.
 bool swap_operand(uintptr_t at, const uint8_t op[2], uint32_t from, uint32_t to);
+
+// For VanaCore's code that takes one of the game's calls (E8) at `at` for its own (camera_walls.h's checks), which smooth
+// timing may have too (the camera's ray out from the character, "camera obstruction test"). Whichever went in second wrote
+// over the other: the camera's ended smooth timing's camera contact, and with fps.max then lowered to 60 its patches never
+// counted as all out, so frame pacing stayed out with them. With these both run: smooth timing's goes on to the camera's.
+// Where the game's call goes, without smooth timing's own in between.
+uintptr_t call_target(uintptr_t at);
+// The call at `at` from `from` to `to`: in the code or, while smooth timing's call is in, where that goes on to. Right
+// whether smooth timing looked for the game's code before or after. False, nothing changed, if the call doesn't go to `from`.
+bool swap_call(uintptr_t at, uintptr_t from, uintptr_t to);
 
 } // namespace vanacore::smoothfps

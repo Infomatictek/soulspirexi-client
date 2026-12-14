@@ -7,7 +7,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/CatsAndBoats/VanaCore/releases/latest"><img src="https://img.shields.io/github/v/release/CatsAndBoats/VanaCore?include_prereleases&label=version&color=2454eb" alt="Version"></a>
+  <a href="https://github.com/CatsAndBoats/VanaCore/releases/latest"><img src="https://img.shields.io/github/v/release/CatsAndBoats/VanaCore?label=version&color=2454eb" alt="Version"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/licence-GPL--3.0--or--later-2454eb" alt="Licence: GPL-3.0-or-later"></a>
   <a href="https://github.com/CatsAndBoats/VanaCore/releases"><img src="https://img.shields.io/github/downloads/CatsAndBoats/VanaCore/total?color=2454eb" alt="Downloads"></a>
 </p>
@@ -78,12 +78,14 @@ Enix.
 
 - **Main developers:** [Vekien](https://github.com/vekien) and [Carver](https://github.com/CarverXI)
 - **GM icons:** Ramtough and Ark
-- **World and Interface Sounds Volume:** Settra
+- **Action, Ambient and Interface Sounds Volume:** Settra
 - **Smooth timing above 60 FPS:** [SQLCommit](https://github.com/SQLCommit), whose [TrueFPS](https://github.com/SQLCommit/TrueFPS) (MIT) is its engine
-- **Special thanks:** [RubyMatrix](https://github.com/rubymatrix), whose [xi-on-anything](https://github.com/rubymatrix/xi-on-anything)
-  is where VanaCore's Direct3D 12 renderer and effects began, and [Masikis](https://github.com/masikis), for in-depth
-  testing on retail and with Windower
-- **Shaped and beta tested by:** the players of CatsEyeXI (see [Beta testers](#beta-testers))
+- **Special thanks:**
+  - [RubyMatrix](https://github.com/rubymatrix), whose [xi-on-anything](https://github.com/rubymatrix/xi-on-anything) is
+    where VanaCore's Direct3D 12 renderer and effects began
+  - [Masikis](https://github.com/masikis), for in-depth testing on retail and with Windower
+  - [petreman](https://github.com/petreman), for in-depth bug reports, code review and performance testing
+- **Shaped and beta tested by:** the players of CatsEyeXI (see [BETA Testers & Special Thanks](#beta-testers--special-thanks))
 - **Contributors:** everyone whose issues and pull requests helped, in [CONTRIBUTORS.md](CONTRIBUTORS.md)
 
 ---
@@ -321,11 +323,14 @@ FINAL FANTASY XI is a registered trademark of Square Enix Holdings Co., Ltd.
 - **Looking for a native client for Mac, Linux, Windows and Steam Deck?** Check out
   [xi-on-anything](https://github.com/rubymatrix/xi-on-anything).
 
-## Beta testers
+## BETA Testers & Special Thanks
 
-Special thanks to the CatsEyeXI players who beta tested VanaCore:
+Special thanks to [petreman](https://github.com/petreman) for in-depth early reporting and issues.
+
+Thanks to the CatsEyeXI players who beta tested VanaCore:
 
 Yunas, Tai (Bug Bounty), Crobat, Torkson, Carver, Araedi (Grass Detective), Stieg, Muziko, Mizer, SmartASCII, Nokk,
 Fluff, Pie (GM), Mythicangel, Loudnoises, Elehex, Ramtough, Arkine, Azlora, Cadia, Crocodile, Daeloth, Guatalupe,
 Kraunik, Lunexi, Nobody, Thethethethe, Vitali, Charta, Citrus, Odei, Onix, The Doctor, Hando_San, Tizer, Snuk, Arestia,
-Rusbando, Benthere, Skeletonhater, MadMikeBLVD, Patronos, Caite.
+Rusbando, Benthere, Skeletonhater, MadMikeBLVD, Patronos, Caite, Masi, Settra,
+Kuro_obi42, Wardrake, Crescelius, Lunez, Beefies, Cepatt, Byegawd.

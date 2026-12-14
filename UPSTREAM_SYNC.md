@@ -12,7 +12,7 @@ It is derived from [CatsAndBoats/VanaCore](https://github.com/CatsAndBoats/VanaC
 |---|---|
 | Upstream repository | `https://github.com/CatsAndBoats/VanaCore.git` |
 | Upstream remote name | `upstream` |
-| Current synchronized upstream release | `v0.9.47` (`79a4c6f668fbe9260bf9c5e55f22192b70adaead`) |
+| Current synchronized upstream release | `v0.9.57` (`e5ff4dd5027832823502f2cdf2c2dcda6b3db739`) |
 | Historical audited upstream baseline | `04545ec52120c2df527ac3c0c4ab32392cfc10c5` (`upstream-04545ec5`, `0.9.9`) |
 | Canonical SoulspireXI development branch | `feat/vanacore-native-soulspire` (`v0.9.9-soulspire-native.*` / `v0.9.47-soulspire-native.*`) |
 | Repository `main` branch | Intentionally tracks historical upstream `04545ec5` — **never** develop SoulspireXI features on `main` |
@@ -32,6 +32,27 @@ git worktree add -b sync/upstream-v0.9.XX <path> origin/feat/vanacore-native-sou
 ```
 
 ---
+
+### Integration notes for v0.9.57
+
+The review branch combines the canonical Warrior menu and equipment tests at `364824d` with
+the previous integration at `e72f2d9`, then merges the official `v0.9.57` tag. The graphics,
+DLSS and TLS libraries match upstream. The launcher and settings tests link the same TLS library.
+On first contact without an explicit pin, login stops if the client cannot save the server key.
+
+Incoming packets still reach Soulspire when no addon subscribes. The menu uses upstream's
+`wanted()` decision and retains the legacy module conflict check. The addon manager reserves
+`soulspire_core` and allows VanaCam installation. The lint baseline uses the pre-update
+integration's measurements for the existing Soulspire code and settings tests.
+
+The release package includes the Mbed TLS license. The Lua game-data tests use the source
+checkout. The package still excludes those tables, so passing those tests does not establish
+data availability on a clean profile. The standalone LuaCore check validates the transcript
+against the test modules. Comparison with Windower requires a separate reference DLL.
+
+This source update leaves the launcher manifests unchanged. Before promotion, verify installation
+and rollback on a disposable profile, then record login, zoning, menu input, Echo rendering and
+Direct3D behavior on the candidate build through the existing Windows certification process.
 
 ## 2. Obsolete SoulspireXI Patches Replaced by Upstream `v0.9.47`
 

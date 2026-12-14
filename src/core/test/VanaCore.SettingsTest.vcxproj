@@ -86,5 +86,10 @@
     <ClInclude Include="..\soulspire\packets.hpp" />
     <ClInclude Include="..\soulspire\input_ownership.hpp" />
   </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\..\tls\VanaCore.Tls.vcxproj">
+      <Project>{E1C0AC59-2EA2-4632-90BF-CA1261141991}</Project>
+    </ProjectReference>
+  </ItemGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
 </Project>

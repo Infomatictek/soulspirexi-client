@@ -83,6 +83,9 @@ static int quad_same(const GfxDraw* a, const GfxDraw* b)
 
 static const uint8_t g_strip_order[6] = { 0, 1, 2, 2, 1, 3 };
 
+#include "gfx_dispatch_runs.h" /* run_take, run_flush: the characters' draws alike in a row kept for one ([graphics.effects] charbatch) */
+#include "gfx_dispatch_hud.h" /* hud_take, hud_flush: a plugin's interface kept for few draws ([graphics.effects] hudbatch) */
+
 /* The kept glyphs: their shadows (black over, ONE/INVSRCALPHA, so it darkens whatever the target is laid over too),
  * then the glyphs as the game drew them */
 static void text_flush(void)
@@ -155,6 +158,8 @@ static void text_keep(const GfxDraw* d)
  * triangle, wound the same way) */
 static void quads_flush(void)
 {
+    hud_flush();
+    run_flush(); /* (none kept while quads or glyphs are: run_take sends those first) */
     text_flush();
     if (!g_quad_n)
         return;
@@ -214,7 +219,7 @@ int gfx_selected_d3d11(void) { return g_backend == &gfx11_backend; }
 
 int gfx_init(void* window, int vsync)
 {
-    g_quad_n = 0, g_text_n = 0, g_target_known = 0;
+    g_quad_n = 0, g_text_n = 0, g_target_known = 0, g_run_n = 0, g_hud_n = 0;
     return g_backend->init(window, vsync);
 }
 void gfx_set_vsync(int on) { g_backend->set_vsync(on); }
@@ -222,7 +227,7 @@ const char* gfx_adapter_name(void) { return g_backend->adapter_name(); }
 int gfx_video_memory(unsigned long long* used, unsigned long long* budget) { return g_backend->video_memory(used, budget); }
 void gfx_resize(uint32_t w, uint32_t h)
 {
-    g_quad_n = 0, g_text_n = 0, g_target_known = 0;
+    g_quad_n = 0, g_text_n = 0, g_target_known = 0, g_run_n = 0, g_hud_n = 0;
     g_backend->resize(w, h);
 }
 GfxBuf* gfx_buf_create(uint32_t size) { return g_backend->buf_create(size); }
@@ -290,6 +295,10 @@ void gfx_clear(uint32_t nrects, const int32_t* rects, uint32_t flags, uint32_t c
 }
 void gfx_draw(const GfxDraw* d)
 {
+    run_flush(); /* a draw that isn't kept: the kept one goes first */
+    if (hud_take(d))
+        return;
+    hud_flush();
     if (d->text_shadow && quad_shaped(d))
     {
         if (g_quad_n)
@@ -306,6 +315,14 @@ void gfx_draw(const GfxDraw* d)
     quads_flush();
     g_backend->draw(d);
 }
+/* gfx.h: a draw that may wait and be joined to the next (gfx_dispatch_runs.h) */
+void gfx_draw_run(const GfxDraw* d)
+{
+    if (!run_take(d))
+        gfx_draw(d);
+}
+void gfx_kept_flush(void) { quads_flush(); }
+int g_gfx_drawthread = 1; /* on by default ([graphics.effects] drawthread) */
 int g_gfx_batch = 1; /* on by default ([graphics.effects] batch) */
 int g_gfx_refl_walkable = 1; /* on by default ([graphics.effects] refl_walkable, floors.c) */
 GfxOccl g_gfx_occl = { 0 };
@@ -352,15 +369,31 @@ int gfx_scene_snapshot(GfxTex* color, GfxTex** colour_copy, GfxTex** depth_copy,
     quads_flush();
     return g_backend->scene_snapshot(color, colour_copy, depth_copy, w, h);
 }
+int gfx_scene_snapshot2(GfxTex* color, GfxTex** colour_copy, GfxTex** depth_copy, uint32_t* w, uint32_t* h)
+{
+    quads_flush();
+    return g_backend->scene_snapshot2(color, colour_copy, depth_copy, w, h);
+}
 void gfx_scene_shot_want(int on) { g_backend->scene_shot_want(on); }
 int gfx_scene_shot(uint32_t* w, uint32_t* h, uint32_t* d3dfmt, void* pixels, uint32_t pitch)
 {
+    run_flush();
     return g_backend->scene_shot(w, h, d3dfmt, pixels, pitch);
 }
 GfxTex* gfx_scene_mirror(const GfxTex* color, const GfxScene* s, float level, float scale, float reach)
 {
     quads_flush();
     return g_backend->scene_mirror(color, s, level, scale, reach);
+}
+void gfx_seen_begin(void)
+{
+    quads_flush();
+    g_backend->seen_begin();
+}
+uint32_t gfx_seen_end(void)
+{
+    quads_flush();
+    return g_backend->seen_end();
 }
 void gfx_scene_floors(GfxTex* id, GfxTex* depth, int state)
 {
@@ -370,15 +403,25 @@ void gfx_scene_floors(GfxTex* id, GfxTex* depth, int state)
 int gfx_scene_floors_wanted(void) { return g_backend->scene_floors_wanted(); }
 void gfx_scene_rt_geometry(const void* data, uint32_t bytes, uint32_t node_bytes, int scene, uint32_t attr_at, GfxTex* const* tex, uint32_t ntex)
 {
+    run_flush(); /* (what the scene is given goes to the draws after it: the kept one came before) */
     g_backend->scene_rt_geometry(data, bytes, node_bytes, scene, attr_at, tex, ntex);
 }
 void gfx_scene_rain_mask(GfxTex* mask, float wet, float reflect, float puddles)
 {
+    run_flush();
     g_backend->scene_rain_mask(mask, wet, reflect, puddles);
 }
 int gfx_scene_rain_mask_wanted(void) { return g_backend->scene_rain_mask_wanted(); }
-void gfx_scene_snow(float world, float chars, GfxTex* shelter, const float* at, const float* ents) { g_backend->scene_snow(world, chars, shelter, at, ents); }
-int gfx_scene_snow_prints(GfxTex* prints, GfxTex* paths, const float* at) { return g_backend->scene_snow_prints(prints, paths, at); }
+void gfx_scene_snow(float world, float chars, GfxTex* shelter, const float* at, const float* ents)
+{
+    run_flush();
+    g_backend->scene_snow(world, chars, shelter, at, ents);
+}
+int gfx_scene_snow_prints(GfxTex* prints, GfxTex* paths, const float* at)
+{
+    run_flush();
+    return g_backend->scene_snow_prints(prints, paths, at);
+}
 float gfx_seek_reach(float* stretch) { return g_backend->seek_reach(stretch); }
 int gfx_sun_record(const char* path, uint32_t max_mb) { return g_backend->sun_record(path, max_mb); }
 void gfx_glow(GfxTex* src, const float tint[4])
@@ -513,6 +556,25 @@ int gfx_sun_chars_now(void)
     return !(fabsf(c - 2.0f) < 0.5f); /* (NaN: everything casts) */
 }
 
+/* gfx_fx_set's for how the draws are sent, each on or off; 0 when the key is none of them */
+static int draws_set(const char* key, float v)
+{
+    static const struct { const char* key; int* on; int def; } SET[] = {
+        { "textbatch", &g_quads_on, 0 },
+        { "charbatch", &g_runs_on, 1 },         /* the characters' draws alike in a row sent as one (gfx_dispatch_runs.h) */
+        { "hudbatch", &g_hud_on, 1 },           /* a plugin's interface sent as few draws (gfx_dispatch_hud.h) */
+        { "batch", &g_gfx_batch, 1 },           /* the zone's draws of one mesh sent together (gfx_d3d12_batch.h): the next zone draw on */
+        { "drawthread", &g_gfx_drawthread, 1 }, /* the driver's recording on a thread of its own (gfx_d3d12_rec.h): the next frame on */
+    };
+    for (size_t i = 0; i < sizeof SET / sizeof SET[0]; ++i)
+        if (!strcmp(key, SET[i].key))
+        {
+            *SET[i].on = v == v ? v != 0.0f : SET[i].def;
+            return 1;
+        }
+    return 0;
+}
+
 void gfx_fx_set(const char* key, float v)
 {
     quads_flush();
@@ -560,10 +622,8 @@ void gfx_fx_set(const char* key, float v)
         g_gfx_indoor_light = v == v ? fminf(fmaxf(v, -1.0f), 1.0f) : -0.5f;
     else if (!strcmp(key, "ambient_force"))
         g_gfx_ambient_force = v == v ? fminf(fmaxf(v, 0.0f), 1.0f) : 0.0f;
-    else if (!strcmp(key, "textbatch"))
-        g_quads_on = v == v ? v != 0.0f : 0;
-    else if (!strcmp(key, "batch")) /* the zone's draws of one mesh sent together (gfx_d3d12_batch.h): the next zone draw on */
-        g_gfx_batch = v == v ? v != 0.0f : 1;
+    else if (draws_set(key, v))
+        return;
     else if (!strcmp(key, "refl_walkable")) /* only the floors one can walk on reflect (floors.c) */
         g_gfx_refl_walkable = v == v ? v != 0.0f : 1;
     else if (!strcmp(key, "sun_zone_mesh")) /* the sun's shadows from the zone's own meshes (zonemesh.c) */
@@ -582,6 +642,8 @@ void gfx_present(GfxTex* backbuffer)
     quads_flush();
     g_quads_drawn_last = g_quads_drawn, g_quads_merged_last = g_quads_merged;
     g_quads_drawn = g_quads_merged = 0;
+    runs_frame();
+    hud_frame();
     g_target_known = 0;
     g_backend->present(backbuffer);
 }
@@ -606,6 +668,6 @@ uint32_t gfx_failures(void) { return g_backend->failures(); }
 int gfx_lost(void) { return g_backend->lost(); }
 int gfx_shutdown(void)
 {
-    g_quad_n = 0, g_text_n = 0, g_target_known = 0; /* the kept quads' textures die with the device */
+    g_quad_n = 0, g_text_n = 0, g_target_known = 0, g_run_n = 0, g_hud_n = 0; /* the kept quads' textures die with the device */
     return g_backend->shutdown();
 }

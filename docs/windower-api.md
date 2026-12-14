@@ -119,7 +119,7 @@ names.
 | `get_key_items()` | yes | |
 | `get_map_data(…)` | yes | the game's own `<pos>` code, see [Findings](#the-map-grid-get_map_data-get_position) |
 | `get_mjob_data()` | yes | from the job data packet (0x044): blue magic (`spells` all 20 slots by slot, 512 an empty one, as Windower), the automaton, the Monstrosity species |
-| `get_mob_array()` | yes | the entity array |
+| `get_mob_array()` | yes | the entity array; read once for all the `incoming chunk` handlers of one buffer from the server (the game takes the buffer in after them), each call with its own copy |
 | `get_mob_by_id(id)` | yes | |
 | `get_mob_by_index(index)` | yes | |
 | `get_mob_by_name(name)` | yes | |
@@ -398,7 +398,7 @@ What that found, and what VanaCore does now:
 | `get_items().treasure` | the pool by slot 0-9: `item_id`, `timestamp`, `dropper_id`, and `lot`, `lot_id`, `lot_index`, `lot_name` once lotted | missing | from the server's 0x0D2 and 0x0D3, kept from the first ask on |
 | `get_abilities()` | `weapon_skills` 256 bits, `job_abilities` all 1024 (pet commands in it), `job_traits`, `mounts` (0x0AE) | 512 weapon skills, pet commands only in `pet_commands`, no `mounts` | as Windower, `pet_commands` kept |
 | `get_mjob_data()` / `get_sjob_data()` | the automaton: `name`, `head`, `frame`, `attachments`, `available_*`, HP, MP, skills and stats; Monstrosity `species` | blue magic `spells` only | set |
-| mob `monstrosity_name`, `monstrosity_short_name` | the entity's +0x214 and +0x235 | missing | set |
+| mob `monstrosity_name`, `monstrosity_short_name` | the entity's +0x214 and +0x235; neither is there when the first is empty (everyone not in Monstrosity) | missing | as Windower |
 | `get_player().master_levels` | master level by job | missing | set |
 | `get_windower_settings()` strings | `profile_name`, `branch`, `ffxi_version`, `hook_version` | missing | set (`profile_name` and `ffxi_version` from the VanaCore App, nil without it) |
 | `examined`, `emote`, `gain experience`, `mpmax change`, `level up`, `level down`, `linkshell change` events | from 0x009, 0x05A, 0x02D, 0x061, 0x020 | not raised | raised (`linkshell change` from the equipped linkshell's name, looked at once a second) |

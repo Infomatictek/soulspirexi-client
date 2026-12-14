@@ -47,8 +47,9 @@ int d3d8_mover_part_box(int slot, int part, float* box);
 void d3d8_set_focus(float x, float y, float z, int known);
 /* the characters and fixtures near the player, 4 floats each (vanacore_gfx_set_characters) */
 void d3d8_set_characters(const float* xyzr, unsigned count);
-/* ... and which of them are players, a byte each (vanacore_gfx_set_character_players; d3d8_snowprints.h) */
+/* ... and which of them are players, and fighting, a byte each (vanacore_gfx_set_character_players; d3d8_snowfall.h) */
 void d3d8_set_character_players(const unsigned char* players, unsigned count);
+void d3d8_set_character_ids(const unsigned* ids, unsigned count);
 /* the zone's lines, count boxes of 8 floats (vanacore_gfx_set_zonelines), their colour and strength, style, glow,
  * the line's height, their size and how far their ends fade */
 void d3d8_set_zonelines(const float* boxes, uint32_t count, const float color[4], uint32_t style, int glow, float height,
@@ -80,6 +81,8 @@ void d3d8_set_fixed_light(int on);
 void d3d8_set_warping(int on);
 /* The Vana'diel minute of the day, 0 to 1440 (vanacore_gfx_set_vana_minute): GfxScene.vana_minute */
 void d3d8_set_vana_minute(float minute);
+/* 1 while the player is in a town's house or shop (vanacore_gfx_set_in_sub_area): GfxScene.under_roof */
+void d3d8_set_in_sub_area(int on);
 /* 1 leaves the game's own character shadow out draw by draw (vanacore_gfx_set_hide_game_shadows) */
 void d3d8_set_hide_game_shadows(int on);
 /* /fillmode: the world's draws with this D3DFILLMODE, 1 point or 2 wireframe; 0 (the default) the game's own
@@ -177,6 +180,8 @@ typedef struct WeatherSettings
     float bright;              /* ... its colour, times (0.5 to 1.5) */
     uint32_t settle_in;       /* ... the weathers it lies in, bit n 0x057's weather n (weather.snow.in.*): snow, blizzards and clouds as made */
     int settle_zones;          /* ... 1: only in a zone whose own files have snow or blizzards (weather.snow.zones) */
+    float canopy_start, canopy_end;
+    float relief_start, relief_end;
 } WeatherSettings;
 void d3d8_set_weather_fx(const WeatherSettings* settings);
 /* A weather's look borrowed from another zone's files (d3d8_weather_look.h; vanacore_gfx.h VanaWeatherLook, field for field),

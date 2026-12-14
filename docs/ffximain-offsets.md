@@ -287,6 +287,10 @@ under each.
 |---|---|
 | [Frame rate cap (`src/core/framerate.cpp`)](#frame-rate-cap-srccoreframeratecpp) | 2 |
 | [Frame pacing (`src/core/framepacing.cpp`)](#frame-pacing-srccoreframepacingcpp) | 10 |
+| [SSE skinning on AMD CPUs (`src/core/skinsse.cpp`)](#sse-skinning-on-amd-cpus-srccoreskinssecpp) | 1 |
+| [Skinning in ordinary memory (`src/core/skinbuf.cpp`)](#skinning-in-ordinary-memory-srccoreskinbufcpp) | 8 |
+| [Waits on DXVK's Direct3D 8 (`src/core/dxvk.cpp`)](#waits-on-dxvks-direct3d-8-srccoredxvkcpp) | 4 |
+| [Palette textures made uncompressed (`src/core/texplain.cpp`)](#palette-textures-made-uncompressed-srccoretexplaincpp) | 2 |
 | [Frame timing log and recording (`src/core/frametime.cpp`)](#frame-timing-log-and-recording-srccoreframetimecpp) | none |
 | [World and interface sound volume (`src/core/soundmix.cpp`)](#world-and-interface-sound-volume-srccoresoundmixcpp) | 5 |
 | [Sound slots (`src/core/soundslots.cpp`)](#sound-slots-srccoresoundslotscpp) | 6 |
@@ -343,6 +347,7 @@ under each.
 |---|---|
 | [More rows in the item and chat lists (`src/core/itemlist.cpp`)](#more-rows-in-the-item-and-chat-lists-srccoreitemlistcpp) | 16 |
 | [Item sort (`src/core/itemlist.cpp`)](#item-sort-srccoreitemlistcpp) | 3 |
+| [Magic and Abilities sort (`src/core/menusort.cpp`)](#magic-and-abilities-sort-srccoremenusortcpp) | 8 |
 | [Shop purchase total in chat (`src/core/itemlist.cpp`)](#shop-purchase-total-in-chat-srccoreitemlistcpp) | 2 |
 | [Item rarity: icon boxes, names, equipped colour (`src/core/itemrarity.cpp`)](#item-rarity-icon-boxes-names-equipped-colour-srccoreitemraritycpp) | 4 |
 | [Bag count on the title bar (`src/core/itemcount.cpp`)](#bag-count-on-the-title-bar-srccoreitemcountcpp) | 3 |
@@ -373,7 +378,8 @@ under each.
 | [Macro bar position (`src/core/macrobar.cpp`)](#macro-bar-position-srccoremacrobarcpp) | 3 |
 | [Macro bar "why isn't it up" log (`src/core/macrobar.cpp`)](#macro-bar-why-isnt-it-up-log-srccoremacrobarcpp) | 2 |
 | [Map window (`src/core/mapwin.cpp`)](#map-window-srccoremapwincpp) | 10 |
-| [Single main menu (`src/core/singlemenu.cpp`)](#single-main-menu-srccoresinglemenucpp) | 13 |
+| [Window Effects (`src/core/windowfx.cpp`)](#window-effects-srccorewindowfxcpp) | 3 |
+| [Single main menu (`src/core/singlemenu.cpp`)](#single-main-menu-srccoresinglemenucpp) | 14 |
 | [Menu hover (`src/core/menuhover.cpp`)](#menu-hover-srccoremenuhovercpp) | 3 |
 | [Menu placing helper (`src/core/menuplace.h`)](#menu-placing-helper-srccoremenuplaceh) | 2 |
 | [Menu focus log (`src/core/menulog.cpp`)](#menu-focus-log-srccoremenulogcpp) | 1 |
@@ -842,6 +848,60 @@ under each.
 **CatsEyeXI address:** the setter and wait addresses are only logged at run time (`FPS: took over ... FFXiMain.dll+0x%X`); not recorded in source.
 **Retail:** both patterns are fully literal except the three global/field slots, so any compiler change in these two functions breaks them. Not found: the setter case logs `FPS: couldn't find the game's frame rate setting` and the game keeps its own 30 FPS cap; the wait case logs `couldn't find the game's frame rate wait` and the game keeps its own wait. Fragile: `kLastAt`/`kConfigAt`/`kFieldAt` and the `kWaitJump`/`kWaitSecond` offsets are hard-coded distances into the match; the divisor field offset is read from the code (`kFieldAt`), not assumed. The game's normal divisor 2 (30 FPS) and `kGameRate` 60 are assumed.
 
+#### Waits on DXVK's Direct3D 8 (`src/core/dxvk.cpp`)
+
+**Setting:** `[graphics] dxvk.fixes` (default 1); only when the game's own Direct3D 8 device is DXVK's (its code in a `d3d8.dll`, with `d3d9.dll` and `vulkan-1.dll` loaded), or with `renderer=d3d9` when `vulkan-1.dll` is loaded (DXVK's `d3d9.dll`: the read-back and vertex cache patches only). Looked for in the first frame after the device is made; read at start, never put back.
+**What it does:** The 16x16 visibility read-back's CopyRects, LockRect and UnlockRect become direct calls to VanaCore (their pushes kept, the vtable load dropped), and the character's and door's calls to the same check go through a stub that notes the probe object first. The model vertex cache's Lock becomes a direct call that locks with DISCARD and fills from the game's own copy. The texture pool and state-block guard hook the device's vtable only (no game code).
+
+| Signature | Finds | Pattern | Then |
+|---|---|---|---|
+| `kProbe` (`dxvk.cpp:839`) | the read-back from its copy to its unlock | 160 bytes, `??` over the two rects' addresses | must be there exactly once; the copy at +0x14 (7 bytes), the lock at +0x33 (7), the unlock at +0x81 (6), each checked against its original bytes before it's written |
+| `kActorCalls[0]` (`dxvk.cpp:853`) | the character actor's OnDraw call of the check: `lea ecx,[esi+8F0h]; call; cmp eax,ebp; mov [esi+9F4h],eax` | `8D 8E F0 08 00 00 E8 ?? ?? ?? ?? 3B C5 89 86 F4 09 00 00` | the call's rel32 at +7 pointed at the stub; skipped unless found once |
+| `kActorCalls[1]` (`dxvk.cpp:853`) | the door actor's call of the check | `8D 8E 8C 08 00 00 E8 ?? ?? ?? ?? 85 C0 0F 84` | as above, and only when it calls the same check as the character's |
+| `kVertexLock` (`dxvk.cpp:1111`) | the vertex cache's whole-buffer Lock | `8B 46 4C 8D 4C 24 28 53 51 8B 4E 58 8B 10 C1 E1 03 51 53 50 FF 52 2C 85 C0 74 05 53 FF D7 EB` | must be there exactly once; 11 bytes at +12 rewritten |
+
+**CatsEyeXI address:** not checked against the CatsEyeXI build yet.
+**Retail:** from xiperf and VanaCore issue #53, against the 2026-10-05 retail client: the read-back at `+0x6C8B0` (copy `+0x6C8F9`, lock `+0x6C918`, unlock `+0x6C966`), the vertex cache at `+0x2CE20` (its lock `+0x2CE9D`); the character and door calls from the 2026-11-02 client at `+0xCC682` and `+0xAC88E`. Hard-coded: the game object's vertex count at `+0x58` and its system-memory copy at `+0x7A`, each vertex 8 bytes. Missing: `DXVK: the game's 16x16 read-back not found in this FFXiMain.dll` (or the vertex cache's lock); that one waits as before.
+
+#### SSE skinning on AMD CPUs (`src/core/skinsse.cpp`)
+
+**Setting:** `[client] cpu.sse` (default 1); looked for in the first frame it's on, applied and put back live.
+**What it does:** Sets byte 9 (SSE) of the game's CPU feature table when CPUID leaf 1 reports SSE and the game left it 0 (its start-up check reads the SSE bit only for vendors 1 GenuineIntel and 3, so on AMD it stays 0). Both readers of byte 9, the skinning dispatcher and one other vertex routine, then take the game's own SSE paths, as on Intel. No code is patched; turned off, the byte VanaCore set is put back to 0.
+
+| Signature | Finds | Pattern | Then |
+|---|---|---|---|
+| `kGetter` (`skinsse.cpp:26`) | the byte-9 getter: `mov eax,[table pointer]; mov al,[eax+9]; ret` | `A1 ?? ?? ?? ?? 8A 40 09 C3` | `operand` at +1 = the global holding the table pointer; the `call rel32` landing on the getter are counted across FFXiMain's code and must be exactly 2, or the feature is off |
+
+**CatsEyeXI address:** the getter at `+0xD560` (VA `0x1000D560`), table pointer `+0x454578`; callers `+0x2EFE3` (skinning dispatcher at `+0x2EFE0`, x87 path `+0x2F010`) and `+0x30FC8`. The CPU check that fills the table ends at `+0xD4D7`.
+**Retail:** reported by VanaCore issue #38 against the 2026-10-05 retail client with the same getter and two callers. Hard-coded: byte 9 of the table. Missing: "the game's CPU feature getter wasn't found"; another caller count: "has N callers, not 2"; either way nothing is written.
+
+#### Skinning in ordinary memory (`src/core/skinbuf.cpp`)
+
+**Setting:** `[client] cpu.skin` (default 1); looked for in the first frame it's on with the game's own Direct3D 8 or `renderer=d3d9` (never with `d3d12` or `d3d11`, whose locks give ordinary memory). The call stays VanaCore's once it is: at 0 it goes straight on to the game's skinning.
+**What it does:** The game's character drawing locks the model's two vertex buffers (four with two bones a vertex) with `D3DLOCK_DISCARD`, calls the skinning dispatcher and unlocks them. The call's rel32 is pointed at VanaCore's function, which puts buffers of its own in the model's locked pointers, calls the dispatcher, puts the pointers back and copies vertex count x 12 bytes into each.
+
+| Signature | Finds | Pattern | Then |
+|---|---|---|---|
+| `kCall` (`skinbuf.cpp`) | the skinning call, from `mov ecx,ebx` to `mov byte ptr [edx+0B8h],1` | `8B CB E8 ?? ?? ?? ?? 8B 54 24 68 8B 35 ?? ?? ?? ?? C6 82 B8 00 00 00 01` | the call at +2: its rel32 rewritten |
+| `kDispatcher` (`skinbuf.cpp`) | the call's target: the SSE or x87 choice | `56 8B F1 E8 ?? ?? ?? ?? 84 C0 75 ?? E8 ?? ?? ?? ?? 84 C0 75 ?? 8B CE 5E E9` | must be at the target, else another program has the call and it's left alone |
+| `kExpected` (`skinbuf.cpp`) | the four locks, the two-bone check and the model's field | six patterns, all literal | each must be in the 0x200 bytes before the call, else nothing is written |
+
+**CatsEyeXI address:** the call at `+0x2DC04`, in the function at `+0x2DA20`; the dispatcher at `+0x2EFE0`, with no other caller.
+**Retail:** the call at `+0x2DDF4`, the dispatcher at `+0x2F1D0` (VanaCore issue #64). Checked offline on 2026-12-12 against the unpacked builds in `build\sigverify` (stamps `694e5965` CatsEyeXI, `6ae818b4` and `6b113b4b` retail): every pattern there. Hard-coded, and checked by `kExpected`: the object's model at `+0x5E` and two-bone bit at `+0x34`; the model's vertex count at `+0x58` and locked pointers at `+0x8E`, `+0x92`, `+0x96`, `+0x9A`. Missing: `Skinning: the game's skinning call wasn't found in FFXiMain.dll` (or `isn't as expected`); the game's own way stays.
+
+#### Palette textures made uncompressed (`src/core/texplain.cpp`)
+
+**Setting:** `[client] texture.uncompressed` (default 0); looked for in the first frame it's 1, then applied live. The code stays changed once it is: at 0 the changed code stores the game's own formats.
+**What it does:** The game's texture creation sends a palette texture that has a palette to its compressed path before any check of `texture_compression`. That path has two ends, each storing the format it asks D3DX for with `mov dword ptr [esp+..],imm32`: `'DXT3'` (24/32-bit) and `'DXT1'` (16-bit). Each store (8 bytes) becomes a call to a routine of VanaCore's and three nops. The routine stores the format: the game's, or the uncompressed path's (`D3DFMT_A8R8G8B8` 0x15, `D3DFMT_A1R5G5B5` 0x19) for a texture over 32 a side while the setting is 1 and at least a fifth of the address space is free (a quarter, once it has been under a fifth). It reads the two sizes from the stack slots the game stored them in just before; `edx` is free there, `eax` and `ecx` are kept.
+
+| Signature | Finds | Pattern | Then |
+|---|---|---|---|
+| `kDxt3` (`texplain.cpp`) | the 24/32-bit end, from `xor eax,eax; mov al,[esi+2Ah]` to `push 1; push edx` | `33 C0 8A 46 2A 89 4C 24 14 8B 0D ?? ?? ?? ?? C7 44 24 1C 44 58 54 33 89 44 24 18 8D 54 24 1C 8B 41 0C 6A 01 52` | must be there once, with `89 44 24 20` (`mov [esp+20h],eax`, the first size) in the 4 bytes before; the store at +15 is replaced. Sizes at `[esp+20h]` and `[esp+14h]`, format at `[esp+1Ch]` |
+| `kDxt1` (`texplain.cpp`) | the 16-bit end, the same code with other stack slots | `33 C0 8A 46 2A 89 4C 24 18 8B 0D ?? ?? ?? ?? C7 44 24 20 44 58 54 31 89 44 24 1C 8D 54 24 20 8B 41 0C 6A 01 52` | must be there once, with `89 44 24 14` (`mov [esp+14h],eax`) in the 4 bytes before; the store at +15 is replaced. Sizes at `[esp+14h]` and `[esp+18h]`, format at `[esp+20h]` |
+
+**CatsEyeXI address:** the patterns at `+0x39A69` and `+0x39AFA` (one match each, 2026-12-11, in a running game), the stores at `+0x39A78` and `+0x39B09`.
+**Retail:** VanaCore issue #37 gives the same two patterns for the 2026-10-05 client (`+0x39C59`, `+0x39CEA`), each found once there. Checked offline on 2026-12-11 against the unpacked builds in `build\sigverify` (stamps `694e5965` CatsEyeXI, `6ae818b4` and `6b113b4b` retail): one match each, the 4 bytes before as expected. Hard-coded: the stack slots of the two sizes and the format, and that `edx` is dead after the store. Missing, found twice, or the bytes before not as expected: "the game's DXT3 (or DXT1) texture format wasn't found" or "isn't as expected"; either way nothing is written. `itemrarity.cpp` and `itemslot.cpp` read the 32x32 item icon and slot textures as DXT blocks, which is why 32x32 and smaller keep the game's formats.
+
 #### Frame pacing (`src/core/framepacing.cpp`)
 
 **Setting:** `[client] framepacing`, `framepacing.ui`, `framepacing.camera`, `autorun.walk` (default off). Each group of patches goes in while its setting is on and is put back (`take_out`) when it is turned off. Also holds the FrameFix plugin off while any of motion/ui/camera is on.
@@ -877,8 +937,8 @@ under each.
 
 #### World and interface sound volume (`src/core/soundmix.cpp`)
 
-**Setting:** `[client] sound.world`, `sound.interface` (set from the Config > Gameplay window rows, see "Gameplay window" below, via `soundmix::set`). Hooks are made the first time either share is under 100; they stay hooked afterwards (the shares go back to 100, which passes volumes through).
-**What it does:** Detours three of the game's sound functions (`imports::detour`: the menus' sound call, the sounds' request, a playing sound's volume) and scales the volume argument by the share when the call came from a known site (return address matched against sites found by pattern). Menu sounds scale by the interface share; world and event sounds by the world share.
+**Setting:** `[client] sound.world`, `sound.ambient`, `sound.interface` (set from the Config > Gameplay window rows, see "Gameplay window" below, via `soundmix::set`). The mixer tracks eligible effects from playback start, even at full volume.
+**What it does:** Detours three of the game's sound functions (`imports::detour`: the menus' sound call, the sounds' request, a playing sound's volume) and scales the volume argument by the share when the call came from a known site (return address matched against sites found by pattern). Menu sounds use the interface share. The world share applies to eligible effect requests and their subsequent volume updates; the ambient share to those for zone scenery and shared interaction loops, and to the weather's and the scheduler's loops (`kWeatherStart`, `kWeatherVolume`, `kSchedulerStart1`, `kSchedulerStart2`, `kSchedulerVolume`, each found or left to the game).
 
 | Signature | Finds | Pattern | Then |
 |---|---|---|---|
@@ -990,8 +1050,8 @@ Not a pattern: `find_walks` scans every byte from `setup - 0x6000` to `setup + 0
 
 #### Config > Gameplay window extension (`src/core/gamesettings.cpp`)
 
-**Setting:** `[client] gamesettings.extended` (default 0), `sound.world`, `sound.interface` (0-100 each; they feed `soundmix::set` whether or not the window could be put in). Put in only while the setting is on; taken out (layout and sheet removed, game's layout re-added) when it goes off or the menus are let go.
-**What it does:** Adds two slider rows (World Sounds Volume, Interface Sounds Volume) to the game's `menu    conf2win` window (366x296, ROM\119\51.DAT; "FFXiMain 2025-12-26, read live 2026-11-23"): builds a new layout payload and a new sprite sheet (`menu    vcgamset`) from the game's own DAT, swaps them in through `configmenu::menus()`'s list functions, and swaps two slots in the window handler's vtable-like table (slot 4 draw, slot 6 input) for VanaCore's `page_draw` and `page_input`. The table pointer at `handler+0` is pointed at a copy (`g_ours`) and pointed back when off.
+**Setting:** `[client] gamesettings.extended` (default 0), `sound.world`, `sound.ambient`, `sound.interface` (0-100 each; they feed `soundmix::set` whether or not the window could be put in). Put in only while the setting is on; taken out (layout and sheet removed, game's layout re-added) when it goes off or the menus are let go.
+**What it does:** Adds three slider rows (Action, Ambient and Interface Sounds Volume) to the game's `menu    conf2win` window (366x296, ROM\119\51.DAT; "FFXiMain 2025-12-26, read live 2026-11-23"): builds a new layout payload and a new sprite sheet (`menu    vcgamset`) from the game's own DAT, swaps them in through `configmenu::menus()`'s list functions, and swaps two slots in the window handler's vtable-like table (slot 4 draw, slot 6 input) for VanaCore's `page_draw` and `page_input`. The table pointer at `handler+0` is pointed at a copy (`g_ours`) and pointed back when off.
 
 | Signature | Finds | Pattern | Then |
 |---|---|---|---|
@@ -1310,9 +1370,10 @@ Fragile: `kSetLines` literal `[esi+36Ch]`; the five fixed call offsets from `kPr
 |---|---|---|---|
 | `kDisplay` (`chatline.cpp:31`) | `FsTextInputDisplay`'s line draw (`__thiscall`, ret 0x18) | `B8 44 1C 00 00 E8 ?? ?? ?? ?? 8B 84 24 4C 1C 00 00 53 55 8B D9 56 3D 68 01 00 00 57` | `detour(display, 5, display_hook)`; byte at `site+0x129` must be `E8` calling `kText` (`kCaretCall`), whose return address (`site+0x129+5`) marks the pre-caret piece |
 | `kBox` (`chatline.cpp:41`) | the text boxes' line draw (`0x101C4840`, macro editor and text boxes) | `81 EC 5C 0C 00 00 53 55 56 57 8B BC 24 74 0C 00 00 8B D9 81 FF 1A 04 00 00` | `detour(box, 6, box_hook)`; byte at `site+0x10E` must be `E8` calling `kText` (`kBoxCaretCall`) |
+| `kComment` (`chatline.cpp`) | the comment box's draw (`0x101DC410`, `__thiscall`, no arguments: the bazaar's and the search comment's three rows) | `81 EC 14 02 00 00 53 55 56 8B F1 57 8D 44 24 14 8B 4E 08 33 FF 50` | `detour(comment, 6, comment_hook)` (its text box is `this+0x378`, null while it's only read) |
 | `kText` (`chatline.cpp:47`) | the game's text draw (cdecl: x, y, text, colour) | `8B 44 24 10 8B 4C 24 0C 8B 54 24 08 68 00 00 80 3F 68 00 00 80 3F 6A 44 50` | `detour(draw, 8, text_hook)` |
 
-**CatsEyeXI address:** `FFXiMain.dll+0x1B6DC0` (kDisplay), `+0x1C4840` (kBox), `+0x18F2A0` (kText).
+**CatsEyeXI address:** `FFXiMain.dll+0x1B6DC0` (kDisplay), `+0x1C4840` (kBox), `+0x18F2A0` (kText), `+0x1DC410` (kComment).
 **Retail:** no `??` except the `__chkstk` call; stack sizes `1C44h`/`0C5Ch` and compare limits `168h`/`41Ah` are literals. The two hard offsets `0x129` and `0x10E` are validated by `calls()` (E8 and target == kText). If kDisplay/kText fail, nothing is hooked and `True Font: the chat line's draw wasn't found` is logged; if only kBox fails, the macro editor line is laid as window letters (separate log line). If kDisplay's check fails the box hook is not tried either (returns early).
 
 #### Chat history pages (`src/core/chatpages.cpp`)
@@ -1470,7 +1531,7 @@ Fragile: `kTextCall = 54` (end of the pattern, so it is the pattern's own last b
 #### Item sort (`src/core/itemlist.cpp`)
 
 **Setting:** `[client] items.autosort` (default on), `items.sort` (`game` or `az`). Installed by the same `install_hook()` as above, which runs for these too.
-**What it does:** `items.autosort` calls the game's `KmItem::Sort` on a bag's store as its list opens (called, not hooked). `items.sort=az` rewrites the 4-byte comparison function pointer pushed to `qsort` inside the sort to VanaCore's name comparison; going back to `game` writes the game's pointer back, so it is undone on reload.
+**What it does:** `items.autosort` calls the game's `KmItem::Sort` on a bag's store as its list opens (called, not hooked). An addon's order (`vana.sort.items`, `src/core/sortorder.cpp`) uses the same two places while it's held: the sort as a list opens, and a comparison by the addon's ranks. `items.sort=az` rewrites the 4-byte comparison function pointer pushed to `qsort` inside the sort to VanaCore's name comparison; going back to `game` writes the game's pointer back, so it is undone on reload.
 
 | Signature | Finds | Pattern | Then |
 |---|---|---|---|
@@ -1480,6 +1541,27 @@ Fragile: `kTextCall = 54` (end of the pattern, so it is the pattern's own last b
 
 **CatsEyeXI address:** `kSort` = `+0x21AEA0` (FUN_1021aea0); others not recorded.
 **Retail:** both patterns are in the audited set. Sort and `kItemWindow` missing logs `the game's sorting of a bag wasn't found ... items.autosort does nothing`; missing compare logs a separate line and only `items.sort` is lost. Fragile: the sort's `qsort` push must sit within 0x300 bytes of its start; list-store offsets (`+0x60`, `+0x5C`), the table entries (8 bytes: `+0` kind, `+4` id, `+6` slot) and sort key `1` are hard-coded. A retail server sorts on its own (comment, line 130), so this matters mainly for CatsEyeXI.
+
+#### Magic and Abilities sort (`src/core/menusort.cpp`)
+
+**Setting:** none: an addon's order (`vana.sort.magic`, `vana.sort.abilities`). Looked for the first time one is held.
+**What it does:** A list's making walks the character's own order of ids and writes a row for each of the category: 8 bytes, the first four the place in that order. Between that and the list's being told how many rows it has, VanaCore sorts the rows by the addon's ranks; the cursor then goes where its row went. The character's order isn't written to.
+
+| Signature | Finds | Pattern | Then |
+|---|---|---|---|
+| `kMagicMake` (`menusort.cpp:32`) | the making of a Magic list (`KaMenuMagicSel::Create`, FUN_1022aa60), as far as the call `spelllist.cpp` takes | `83 EC 28 53 57 8B F9 89 7C 24 1C C7 47 6C 00 00 00 00 8B 1D ?? ?? ?? ?? 85 DB 89 5C 24 24 0F 84 ?? ?? ?? ?? 8B 0D ?? ?? ?? ?? 55 56 E8` | `operand(+0x26)` = the global with the character's order of spells |
+| `kAbilityMake` (`menusort.cpp:35`) | the making of an Abilities list (FUN_10222580) | `83 EC 1C 55 57 8B F9 33 ED 89 6F 68 A1 ?? ?? ?? ?? 3B C5 89 44 24 18 0F 84 ?? ?? ?? ?? 8B 0D ?? ?? ?? ?? 53 56 E8` | `operand(+0x1F)` = the same for abilities |
+| `kMagicCount` (`menusort.cpp:38`) | in it: the list set up for how many there are | `6A 0C 6A 00 8B CF 8B A8 ?? ?? ?? ?? 55 68` | the dword at `+8` = where in the order the count is (read at each use: `cexislots.dll` rewrites it) |
+| `kAbilityCount` (`menusort.cpp:39`) | the abilities' same | `6A 0C 55 8B CF 8B B0 ?? ?? ?? ?? 56 68` | the dword at `+7` |
+| `kMagicIds` (`menusort.cpp:41`) | in it: the walk's start | `C7 44 24 1C ?? ?? ?? ?? EB 04 8B 5C 24 2C` | the dword at `+4` = where in the order the ids are (read at each use) |
+| `kAbilityIds` (`menusort.cpp:42`) | the abilities' same | `C7 44 24 14 ?? ?? ?? ?? 8B 15 ?? ?? ?? ?? 8B 44 24 14` | the dword at `+4` |
+| `kMagicEnd` (`menusort.cpp:46`) | in it: its last two calls, how many rows (FUN_10220140, ret 8) and the cursor's row (FUN_10220250, ret 4) | `6A 00 52 8B CF E8 ?? ?? ?? ?? BB 01 00 00 00 83 FE FF 89 5F 58 74 08 56 8B CF E8` | both `E8` rel32 (at `+5` and `+26`) pointed at VanaCore's, which sort the rows, then call the game's |
+| `kAbilityEnd` (`menusort.cpp:47`) | the abilities' same | `6A 00 55 8B CF E8 ?? ?? ?? ?? 8B 44 24 1C C7 47 58 01 00 00 00 83 F8 FF 74 08 50 8B CF E8` | at `+5` and `+29` |
+
+All but the first two are searched only in the 0x260 bytes from their list's making. The list: rows `+0x20`, the room for them `+0x44`.
+
+**CatsEyeXI address:** the functions' names above are their addresses in the 2025-12-26 build.
+**Retail:** not checked. A pattern that isn't found logs `Menu sort: the game's making of the ... list wasn't found` and that list stays in the game's order. The rows are left alone if a place in them is past the order's count.
 
 #### Shop purchase total in chat (`src/core/itemlist.cpp`)
 
@@ -1734,6 +1816,20 @@ Values read back from code after `kPartLoaded`: from the actor getter at `+9` (`
 
 ### Macros, map and menus
 
+#### Window Effects (`src/core/windowfx.cpp`)
+
+**Setting:** `[client] window.effects.speed`; above 60 FPS, `[client] framepacing.smooth` (smooth timing running).
+**What it does:** The effects' length is one global in the game's ticks (25 on, 0 off). It's kept at 25 / speed, and while smooth timing runs at 320 times that, with the two countdowns' calls to the tick pointed at VanaCore's, which answer with the frame's real 60ths times 320. Both calls go in together, the first time smooth timing runs, and stay in: with it off they pass on the game's tick.
+
+| Signature | Finds | Pattern | Then |
+|---|---|---|---|
+| `kSetter` (`windowfx.cpp`) | the Config setter that writes the length | `89 41 30 F7 D8 1B C0 24 ?? 83 C0 ?? A3 ?? ?? ?? ?? C2 08 00` | `+11` read as the game's length, `+13` as the global's address, which is written once a frame |
+| `kOpening` (`windowfx.cpp`) | a window's frame piece counting `+26h` down as it opens: `call tick; call ftol; sub [esi+26h],ax` | `E8 ?? ?? ?? ?? E8 ?? ?? ?? ?? 66 29 46 26 66 39 6E 26 7D 04` | the call at the match pointed at `opening_tick` |
+| `kClosing` (`windowfx.cpp`) | a window counting `+64h` down as it closes | `E8 ?? ?? ?? ?? E8 ?? ?? ?? ?? 66 29 46 64 EB` | the call at the match pointed at `closing_tick`; both calls must go to the same function inside FFXiMain.dll |
+
+**CatsEyeXI address:** setter `+0x197C8F`, opening `+0x11926C`, closing `+0x1173A2`, length `+0x36A198`.
+**Retail:** one match each in the unpacked builds in `build\sigverify`: `6ae818b4` `+0x19AB0F`, `+0x11AAFC`, `+0x118C32`, length `+0x36D1CC`; `6b113b4b` `+0x19ABFF`, `+0x11ABEC`, `+0x118D22`, the same length. Hard-coded: the countdowns' offsets (in the patterns). Calls not found or not the game's own: logged, and the effects keep to 60 steps a second.
+
 #### Macro bar key modes (`src/core/macrobar.cpp`)
 
 **Setting:** `[client] macrobar.mode` (`game`/`hold`/`toggle`), `[client] macrobar.nodelay` (also the pre-0.7.14 `macrobar.instant`).
@@ -1802,7 +1898,7 @@ Values read back from code after `kPartLoaded`: from the actor getter at `+9` (`
 
 #### Single main menu (`src/core/singlemenu.cpp`)
 
-**Setting:** `[client] singlemenu` (default 0).
+**Setting:** `[client] singlemenu` (default 0), or an addon's order of the main menu (`vana.sort.menu`), which is one list too.
 **What it does:** Finds the game's menu manager, layout/sheet lists and the two main-menu pages' handlers by pattern, then twice a second (while the main menu isn't open) registers a rebuilt `menu    menuwind` layout (socialme's 12 items appended) and a sprite sheet of VanaCore's own on the game's lists. No game code is patched: menuwind's handler object's vtable pointer (`*handler`) is swapped for a copy (`g_ours`, 17 slots) whose slot 1 (opened) and slot 6 (input) are VanaCore's. Reversed (original layout back, table pointer back) when the setting is off; if any check fails once it logs "Single main menu: ... isn't as VanaCore knows it" and leaves the game alone for the session.
 
 | Signature | Finds | Pattern | Then |
@@ -1820,6 +1916,7 @@ Values read back from code after `kPartLoaded`: from the actor getter at `+9` (`
 | `kSocialInput` (`:84`) | socialme's input function (`0x1014D500`) | `0F BF 44 24 04 83 C0 FD 56 83 F8 19 8B F1 0F 87 ?? ?? ?? ?? 33 C9 8A 88 ?? ?? ?? ?? FF 24 8D ?? ?? ?? ?? 6A 00 6A 01 68 ?? ?? ?? ?? B9 ?? ?? ?? ?? E8` | called (`g_social_input`); `operand(+0x28)` = name (`menu    menuwind`), `operand(+0x2D)` = manager |
 | `kMenuOpened` (`:88`) | menuwind opened (`0x1013FBD0`) | `66 A1 ?? ?? ?? ?? 56 57 33 FF 66 85 C0 8B F1 74 0A 0F BF C0 8B 3C 85 ?? ?? ?? ?? 6A 00 E8` | called; must be handler table slot 1 |
 | `kSocialOpened` (`:92`) | socialme opened (`0x1014D470`) | `56 8B F1 6A 0F 6A 10 8B 4E 08 E8 ?? ?? ?? ?? 8B 4E 08 6A 0E 6A 0F E8 ?? ?? ?? ?? 8B 4E 08 6A 0D 6A 0F E8 ?? ?? ?? ?? 8B 46 08 C6 80 86 00 00 00 00 E8 ?? ?? ?? ?? E8 ?? ?? ?? ?? 84 C0 74 0C 8B 4E 08 6A 05 6A 05 E8` | call at `+0xA` = SetButtonStatus (`0x10118760`), call at `+0x36` = the Monstrosity check (`0x10097B60`), both called by VanaCore |
+| `kSetCursor` (`:98`) | SetCursol (`0x101189B0`, ret 8; `gamewin.cpp`'s) | `83 EC 08 56 57 8B 7C 24 14 8B F1 66 85 FF 7F 05 BF 01 00 00 00 66 8B 46 58 66 3B F8 7E 02 8B F8 66 8B 46 4C` | called to move the cursor off a button an addon hid; not found, the hidden ones are shown |
 
 **CatsEyeXI address:** given in comments only for the 2025-12-26 build: menuwind handler constructor `FFXiMain.dll+0x13F720`, input `+0x13FF40`, opened `+0x13FBD0`; socialme input `+0x14D500`, opened `+0x14D470`; `FUN_101182a0`, `FUN_1015ccb0`, `FUN_1015cd00`, `FUN_1015cd60`, `FUN_1011fe90`, `FUN_1011fed0`, SetButtonStatus `+0x118760`, Monstrosity check `+0x97B60`. The log prints the two handlers' globals at runtime.
 **Retail:** only the manager, sheets, globals, table, and names are read back with `operand()`; the patterns are literal otherwise. Strong cross-checks protect against drift (managers must agree, names must match, table slots must equal the found functions, call targets must lie in the image). Fragile: a hard-coded layout payload format (header 0x20, count at +0x11, block fields +2/+4/+0xA/+0xC, item id +0x12, links +0x15, sprites +0x1B / +0x14, sprite size 20), list node (+0 next, +0x10 item, +0x14 skip), layout (+8 parse, +0x46 name), window +4 layout, sheet name +0x24, handler +8 window, manager lists +0 windows / +0x1C layouts, the handler's 17-slot table (slots 1 and 6), item/event ids. The handler/table are written live (`*handler` swapped), not code.

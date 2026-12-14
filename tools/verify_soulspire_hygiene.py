@@ -84,9 +84,9 @@ BASE_REQUIRED_MARKERS = [
     ("src/core/pivot.cpp", 'L"soulspirexi"'),
     ("src/core/VanaCore.Core.rc", '"CompanyName", "SoulspireXI"'),
     ("src/core/VanaCore.Core.rc", "SoulspireXI Client"),
-    ("README-SOULSPIRE-EXPERIMENTAL.txt", "79a4c6f668fbe9260bf9c5e55f22192b70adaead"),
+    ("README-SOULSPIRE-EXPERIMENTAL.txt", "e5ff4dd5027832823502f2cdf2c2dcda6b3db739"),
     ("LICENSING.md", "https://github.com/Infomatictek/soulspirexi-client"),
-    ("LICENSING.md", "79a4c6f668fbe9260bf9c5e55f22192b70adaead"),
+    ("LICENSING.md", "e5ff4dd5027832823502f2cdf2c2dcda6b3db739"),
     ("src/core/loader_lobby.h", "verify_lobby_peer_key"),
     ("src/launcher/settings.hpp", "key_check = true"),
 ]
@@ -193,7 +193,7 @@ def main() -> int:
     if args.package_dir is not None:
         pkg = args.package_dir
         for req in ("VanaCore.exe", "VanaCore.Core.dll", "LuaCore.dll", "LICENSE.txt", "LICENSING.md", "THIRD_PARTY_NOTICES.md",
-                    "vanacore.soulspire-minimal.ini", "README-SOULSPIRE-EXPERIMENTAL.txt", "scripts/boot.txt"):
+                    "licenses/LICENSE-Mbed-TLS.txt", "vanacore.soulspire-minimal.ini", "README-SOULSPIRE-EXPERIMENTAL.txt", "scripts/boot.txt"):
             if not (pkg / req).is_file():
                 errors.append(f"Built package missing required file: {req}")
         for forbidden_pkg in ("ffximain_functions.bin", "VanaCore.Core.map"):

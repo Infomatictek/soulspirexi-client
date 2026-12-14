@@ -34,8 +34,10 @@ std::wstring record_name(const Options& options)
 }
 
 // The record's key for the server replaced by `presented`, said
-void remember(const Options& options, const std::string& known, const std::string& presented)
+bool remember(const Options& options, const std::string& known, const std::string& presented)
 {
+    if (!trust::remember_key(options.dir, record_name(options), presented))
+        return false;
     if (known.empty())
         out::say(stdout, L"First login to " + options.server.host + L" from this VanaCore: its key, " + ascii(presented) +
                              L", is kept (login\\servers.ini), and later logins are held to it.",
@@ -44,9 +46,7 @@ void remember(const Options& options, const std::string& known, const std::strin
         out::say(stdout, L"The login server's key is now " + ascii(presented) +
                              (options.pinned_key.empty() ? L" (a server on this machine)." : L" ([server] fingerprint=)."),
                  out::kYellow);
-    if (!trust::remember_key(options.dir, record_name(options), presented))
-        out::say(stderr, L"VanaCore: couldn't keep the server's key in " + trust::keys_file(options.dir) +
-                             L" (is the folder writable?).", out::kRed);
+    return true;
 }
 
 // A key that isn't the one on record: always fail closed (no interactive silent acceptance bypass).
@@ -468,8 +468,10 @@ bool verify_server_key(const Options& options, const std::string& presented, std
     case trust::Verdict::Known:
         return true;
     case trust::Verdict::Remember:
-        if (known != presented)
-            remember(options, known, presented);
+        if (known != presented && !remember(options, known, presented) && options.pinned_key.empty()) {
+            message = L"Unable to save the first server key in " + trust::keys_file(options.dir) + L".";
+            return false;
+        }
         return true;
     case trust::Verdict::PinMismatch:
         message = L"The login server's key, " + ascii(presented) + L", isn't the one asked for (" +
@@ -492,7 +494,7 @@ int diagnose(const Options& options, std::uint16_t data_port, std::uint16_t view
     bool fine = diagnose_login(options, result, untrusted);
     if (fine && !result.server_key.empty()) {
         const bool tls = login::lobby_tls(result.version);
-        fine = lobby_port(options, data_port, tls, result.server_key, L"Lobby data port", untrusted) && fine;
+        fine = lobby_port(options, data_port, tls, result.server_key, L"Lobby data port", untrusted);
         fine = lobby_port(options, view_port, tls, result.server_key, L"Lobby view port", untrusted) && fine;
         // its own PlayOnline profile server, which PlayOnline's IRC (51240, always) and profile connections go to
         if (login::profile_relay(result.version)) {

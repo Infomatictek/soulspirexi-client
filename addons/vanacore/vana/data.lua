@@ -723,6 +723,41 @@ function M.daytime.hour()
     hour.lock_if = M.daytime.locked
     return hour
 end
+-- Play (the Time of Day bar's play button, vana.lua M.hy.time_bar): the held hour run on through the day, a whole day every
+-- PLAY_S seconds, round and round, the window open or not (vana.lua's present). M.daytime.play while it plays: the minute it
+-- started from, when, and the last one set. Pause leaves the hour held where it is. It ends by itself when the held hour is
+-- given up (the bar's reset, a zone change, a cutscene's end).
+M.daytime.PLAY_S = 60
+function M.daytime.play_set(on)
+    local lib = M.daytime.lib()
+    M.daytime.play = nil
+    if not on or lib == nil then
+        return
+    end
+    local minute = (lib.held() or lib.now() or lib.zone() or math.floor(M.daytime.at * 60)) % 1440
+    if lib.set(minute) then
+        M.daytime.play = { from = minute, since = vana.time.clock(), last = minute }
+    end
+end
+function M.daytime.tick()
+    local play = M.daytime.play
+    if play == nil then
+        return
+    end
+    local lib = M.daytime.lib()
+    if lib == nil or lib.held() == nil then
+        M.daytime.play = nil
+        return
+    end
+    local minute = math.floor(play.from + (vana.time.clock() - play.since) / M.daytime.PLAY_S * 1440) % 1440
+    if minute ~= play.last then
+        if lib.set(minute) then
+            play.last, M.daytime.at = minute, minute / 60
+        else
+            M.daytime.play = nil
+        end
+    end
+end
 
 -- A sub-panel inside a panel: its heading, a line across the panel with its title (and a tag after it) on it, and an
 -- on/off switch (switch = { get, set }) that greys the rows after it to the next sub-panel or the panel's end
@@ -817,14 +852,15 @@ end
 -- DLSS 5 (neural rendering), in the DLSS panel: [graphics] dlss5 its switch. Where it can't run (vana.graphics.info().dlss5:
 -- an NVIDIA RTX 40 or 50, NVIDIA's DLL, NGX's say) the whole section is locked, its switch shown off, and dlss5_why()'s
 -- callout under the heading says why (VanaCore doesn't ship nvngx_dlssnr.dll: a player adds it); its own rows, each
--- dlss5_why(row), stay in place, locked. It's locked off while DLSS is off too (it runs on DLSS), and switching DLSS (or
--- FSR) on or off sets it off.
+-- dlss5_why(row), stay in place, locked. While DLSS is off it's locked and shown off too, whatever its key says (it runs on
+-- DLSS: a key left on takes effect once DLSS is on), and switching DLSS off (or FSR on) sets it off.
 local function dlss5_on() return (tonumber(vana.config.get('graphics', 'dlss5') or '') or 0) ~= 0 end
 -- The rows are built from what vana.graphics.info() says then: the page is built again when that changes (vana.lua's
--- tick). A DLSS helper just started (DLSS switched on, from FSR) reads as able to till NGX answers, seconds later.
+-- tick), or DLSS goes on or off. A DLSS helper just started (DLSS switched on, from FSR) reads as able to till NGX
+-- answers, seconds later.
 function M.dlss5_seen()
     local info = vana.graphics.info()
-    return tostring(info.dlss5) .. '|' .. tostring(info.dlss5_why)
+    return tostring(info.dlss5) .. '|' .. tostring(info.dlss5_why) .. '|' .. tostring(M.dlss_enabled())
 end
 -- The Client page's Resolution: in a windowed mode, the window's inside while it's maximized (not kept: restored, it's
 -- its size again), else the size its edges were dragged to ([window] lastsize, with Resizable window on: window.cpp's
@@ -860,9 +896,9 @@ local function dlss5_header()
     M.dlss5_built = M.dlss5_seen()
     local can = vana.graphics.info().dlss5 ~= false -- (nil: a VanaCore before it said)
     -- drawn as the DLSS panel's own heading is (headline: vana.lua draw_headline): the title, a Reset button and the switch
-    -- (shown off where it can't run: the key is left as it is, and takes effect once it can)
+    -- (shown off where it can't run, or while DLSS is off: the key is left as it is, and takes effect once it can)
     local row = subheader('DLSS 5', nil, {
-        get = function () return can and dlss5_on() end,
+        get = function () return can and dlss5_on() and M.dlss_enabled() end,
         set = function (on) vana.config.set('graphics', 'dlss5', on and '1' or '0') end,
     }, 'graphics', 'dlss5')
     row.headline = true
@@ -876,8 +912,7 @@ local function dlss5_header()
         end
         M.reset_rows(list)
     end
-    -- locked where it can't run; else while DLSS is off, unless it's on (that's how a DLSS 5 left on is turned off)
-    row.lock_if = function () return not can or (not dlss5_on() and not M.dlss_enabled()) end
+    row.lock_if = function () return not can or not M.dlss_enabled() end
     return row
 end
 local function dlss5_why(row)
@@ -889,8 +924,11 @@ local function dlss5_why(row)
         return row
     end
     -- (without DirectX 12 the DLSS panel's own red bar says so)
-    if info.dlss5 ~= false or info.running ~= 'd3d12' then
+    if info.running ~= 'd3d12' then
         return { kind = 'none' }
+    end
+    if info.dlss5 ~= false then
+        return M.dlss_enabled() and { kind = 'none' } or callout('DLSS 5 is off', 'Needs DLSS on.', 'basic')
     end
     local why = info.dlss5_why ~= '' and info.dlss5_why or 'not available here'
     return callout('DLSS 5 not available', why:sub(1, 1):upper() .. why:sub(2) .. '.', 'warning')
@@ -2029,7 +2067,7 @@ TIPS.rows = {
         .. 'It follows the window as it changes. 75% and 50% make the menus 1.33x and 2x bigger.\n'
         .. '% of the screen: a share of your monitor, whatever the window.',
     ['ui.aspect'] = 'The shape the menus and text keep when the window is another shape. Changes at once.\n'
-        .. 'Game\'s: the game resolution\'s shape, centred.\n'
+        .. 'Game resolution: the game resolution\'s shape, centred.\n'
         .. 'Fill the window: stretched to the window\'s shape.\n'
         .. '5:4 to 48:9: always that shape, centred.\n'
         .. 'Works with UI resolution on Fit the game window (or a size of that shape).',
@@ -2056,6 +2094,8 @@ TIPS.rows = {
         .. 'Unlocked: no limit, so cutscenes play faster. Also applies while you talk to an NPC. /vana fps cutscene sets any rate.',
     ['client.fps.background'] = 'The frame rate while another window is in front.\n'
         .. 'Reduced FPS: 30 frames a second, so the game takes less of your PC while you do something else.',
+    ['client.priority'] = 'Above normal: Windows runs the game ahead of your other programs, even in the background, so a busy PC slows it less.\n'
+        .. 'Normal: Windows\' normal while the game is in front, lowest while it\'s in the background.',
     ['client.framepacing'] = 'At 60 FPS, keeps characters\' motion and weapon skills, spells and effects at real speed when the frame rate drops, instead of slowing down.',
     ['client.framepacing.smooth'] = 'Above 60 FPS (Max FPS 120, 144 and so on, or Unlocked), keeps the game at its normal speed: animations, effects, the camera and the interface. TrueFPS\'s timing, by SQLCommit.\n'
         .. 'Off: above 60 is 60, and Unlocked runs the game fast.',
@@ -2074,8 +2114,9 @@ TIPS.rows = {
     ['window.mouse.scale'] = 'Keeps the mouse lined up when the window is a different size from the game.',
     ['window.dpiaware'] = 'Draws at your screen\'s real pixels so a scaled display (125%) is not blurry. Windows are smaller. Needs a restart.',
     ['graphics.aspect'] = 'The shape of the 3D world.\n'
-        .. 'Game\'s: as the game draws it, so it can look stretched.\n'
-        .. 'Fit the window: matches the window\'s shape, with no stretching.\n'
+        .. 'Fit the window: the true shape for the window.\n'
+        .. 'Original FFXI: fits the window, about 5% wider, as FFXI has always drawn it.\n'
+        .. 'Off: left to the game, so it can look stretched.\n'
         .. '5:4 to 48:9: always that shape, whatever the window.',
     -- Client: Game > Frame rate, the FPS counter
     ['client.fps.display'] = 'Shows the frames per second on screen.',
@@ -2123,8 +2164,8 @@ TIPS.rows = {
         .. 'Off: one line in the log.\n'
         .. 'Normal: a full report in the log and a 15-40 MB .dmp file. Enough for a bug report.\n'
         .. 'Full memory: as Normal, plus all of the game\'s memory (hundreds of MB).',
-    ['logging.frametimes'] = 'Logs where each frame\'s time goes. For finding lag.',
-    ['logging.gpu'] = 'DirectX 12: logs what the graphics card was doing if it crashes. A little slower.',
+    ['logging.frametimes'] = 'Logs where each frame\'s time goes. For finding lag. Reduces FPS.',
+    ['logging.gpu'] = 'DirectX 12: logs what the graphics card was doing if it crashes. Reduces FPS.',
     ['logging.mouse'] = 'Logs the mouse and cursor, for mouse bugs. Stops after 3000 lines.',
     ['pivot.log'] = 'Logs every file Pivot serves from an overlay.',
     ['mcp.enabled'] = 'Lets an AI app on this PC look inside the game. Leave off unless you use one.',
@@ -2134,6 +2175,8 @@ TIPS.rows = {
         .. 'DirectX 9: the game as it is, through DirectX 9. Works with ReShade or DXVK.\n'
         .. 'DirectX 11: VanaCore\'s effects, without DLSS. Try it if DirectX 12 runs badly on your card.\n'
         .. 'DirectX 12: VanaCore\'s effects, DLSS and the fastest frames.',
+    ['graphics.effects.drawthread'] = 'Shares the drawing with a second CPU core. More FPS in crowds when your CPU is the limit.\n'
+        .. 'No change when your graphics card is. Turn it off if anything looks wrong.',
     ['graphics.antialias'] = 'Smooths jagged edges in the 3D world. Menus and text stay sharp.\n'
         .. 'Off: no smoothing.\n'
         .. 'FXAA: smooths edges, costs very little.',
@@ -2228,6 +2271,9 @@ TIPS.rows = {
     ['graphics.drawdistance.objects'] = 'How far away trees, rocks and other objects are drawn, as many times their own distance. '
         .. 'Never farther than Scenery.\n'
         .. 'Game: the game\'s own, about 3x at 10x Scenery. Higher costs frames.',
+    ['graphics.drawdistance.effects'] = 'How far away the zone\'s effects play (lamps\' flames and their light, fountains, smoke), '
+        .. 'as many times their own distance.\n'
+        .. 'Game: the game\'s own, most of them 40 yalms. Higher costs a few frames in busy towns.',
     ['graphics.drawdistance.mobs'] = 'How far away players, NPCs and monsters are drawn. 1x is the game\'s.',
     ['graphics.crowd'] = 'The most characters shown at once. The game shows the nearest and leaves the rest of a crowd out. 50 is the game\'s.',
     ['graphics.crowd.fps'] = 'Shows fewer characters, the farthest first, while the game runs under this frame rate.',
@@ -2257,6 +2303,7 @@ TIPS.rows = {
     ['graphics.hide.trusts'] = 'Trusts of players outside your party are never loaded or drawn.',
     ['graphics.hide.owntrusts'] = 'Your trusts and your party\'s are never loaded or drawn. They still fight.\n'
         .. 'They can\'t be targeted while hidden.',
+    ['graphics.hide.decorations'] = 'The trees, lights and other Christmas decorations in the towns are never loaded or drawn.',
     ['graphics.fog'] = 'Where the distance fog starts.\n'
         .. 'Match distance: moves farther out as you raise the draw distance.\n'
         .. 'Vanilla: stays where the game puts it, even when you see farther.\n'
@@ -2330,13 +2377,19 @@ TIPS.rows = {
     -- Reflections
     ['graphics.effects.refl'] = 'How strong and how wet reflections look, 1 to 10. Low is a soft sheen seen at low angles. High is a dark, sharp mirror.',
     ['graphics.effects.refl_rough'] = 'How blurry the reflections are, 0 to 10.',
-    ['graphics.effects.refl_dist'] = 'How far away reflections are drawn, in world units.',
+    ['graphics.effects.refl_dist'] = 'How far from the ground a reflected thing can be, in world units. Farther things fade out of the reflection.',
+    ['graphics.effects.refl_range'] = 'How far from the camera the ground reflects in full, in world units. Past it the reflection fades out, and is gone a fifth further on: 100 fades out by 120. 0 is no limit.',
     ['graphics.effects.refl_rt'] = 'How reflections are found.\n'
         .. 'Screen Space: from what is on screen, so they change as the camera moves and fade at its edges.\n'
         .. 'Ray Tracing: the zone\'s own buildings, sky and ground are traced, so the floor shows them wherever the camera looks. Players and monsters still come from the screen. Costs more.',
     ['graphics.effects.refl_rt_res'] = 'How sharp the ray traced reflections are: the share of the screen\'s size they are worked out at, 25, 50, 75 or 100%. Higher is sharper and costs more. Only with Ray Tracing.',
     ['graphics.effects.refl_rt_blur'] = 'Softens the ray traced reflections with a Gaussian blur, 0 to 24. It stops at edges, so a building keeps its outline. Only with Ray Tracing.',
     ['graphics.effects.refl_rt_fx'] = 'Shows spells, glows and lamps\' flares in the ray traced reflections, on every floor whatever its height. Only with Ray Tracing.',
+    ['graphics.effects.gear'] = 'How strong the shine on metal gear is: a gloss from the sky and the sun, and the world reflected in it. 0 leaves the game\'s own.',
+    ['graphics.effects.gear_reflect'] = 'How much of the world around shows in shiny gear. 0 leaves the gloss alone.',
+    ['graphics.effects.gear_depth'] = 'How much rivets, edges and engraving break up the shine on gear.',
+    ['graphics.effects.gear_res'] = 'How sharp the world reflected in shiny gear is: the share of the screen\'s size it is worked out at, 25, 50, 75 or 100%. Higher is sharper and costs more.',
+    ['graphics.effects.gear_blur'] = 'Softens the world reflected in shiny gear, 0 to 12. 0 is no blur.',
     ['graphics.effects.refl_sun'] = 'The bright sparkle of the sun on the ground: Off, Low or High.',
     ['graphics.effects.pom_refl'] = 'How far down into the stones the ground reflects: 1 is down to the bottom of the grooves, lower leaves the grooves dry, 0 is only the very tops.',
     ['graphics.effects.refl_bump'] = 'How much the stone\'s own texture bends the reflections: grooves and tile edges give them depth.',
@@ -2397,8 +2450,9 @@ TIPS.rows = {
     ['graphics.effects.elight_lamp'] = 'Torches, lanterns, braziers and crystals light the world round them, from where they stand, street lamps at night too. 0 is off. '
         .. 'With Indoor Light below 0 they are what lights a dungeon.',
     ['graphics.effects.elight_lamp_radius'] = 'How far the light of a lamp reaches, in yalms.',
-    ['graphics.effects.elight_lamp_soft'] = 'How soft the edges of shadows in the light of a lamp or a spell are. 0 is sharp.',
-    ['graphics.effects.elight_lamp_shadow'] = 'How dark the shadows are that characters and walls cast in the light of a lamp. 0 is none.',
+    ['graphics.effects.elight_lamp_count'] = 'How many lamps light the world at once, the nearest the camera: Low 8, Medium 16, High 30, Max 48. More costs more on the graphics card.',
+    ['graphics.effects.elight_lamp_weather'] = 'Outdoors by day, lamps come on when the weather is dark: rain, fog, storms, snow, gloom. The darker it is, the brighter they are. Costs graphics card time on those days.',
+    ['graphics.effects.elight_fire'] = 'How brightly fireplaces, braziers and other flames light the room round them. 0 is none.',
     ['graphics.effects.player_light'] ='How bright the light round you is: at night, and indoors (DirectX 12), where it casts shadows.',
     ['graphics.effects.player_light_radius'] = 'How wide the pool of light round you is.',
     ['graphics.effects.player_light_warm'] = 'The light\'s colour: 0 is white, 1 a torch\'s orange.',
@@ -2434,6 +2488,21 @@ TIPS.rows = {
     ['graphics.water.foam'] = 'How strong the foam line at the shore is. Needs the water pass.',
     ['graphics.water.falls'] = 'How strongly a waterfall churns and foams the water it lands in. 0 is off. Needs the water pass.',
     ['graphics.water.caustics'] = 'The rippling net of light on the bed in shallow water by day. 0 is off. Needs the water pass.',
+    ['graphics.sand'] = 'Desert and beach sand comes alive: fine wind ripples, glinting grains, footprints that sink in and fill again, dust kicked up as you run, sand blowing off the dunes, a warm haze over the far dunes by day, and in dust and sand storms a rolling wall of dust with lightning in it. Only on ground the zone itself calls sand.',
+    ['graphics.sand.ripples'] = 'How strongly the wind ripples show. They are carved into the sand and shade themselves in a low sun.',
+    ['graphics.sand.depth'] = 'How deep the ripples and the footprints are.',
+    ['graphics.sand.grain'] = 'The sand\'s own fine grain near you, with small stones in it, laid over the game\'s blurred sand. It keeps each zone\'s own colour.',
+    ['graphics.sand.glints'] = 'How much the grains sparkle where the sun (or the moon) catches them.',
+    ['graphics.sand.prints'] = 'Footprints where players, NPCs and monsters walk, each the size of its feet.',
+    ['graphics.sand.fade'] = 'Seconds a footprint takes to fill in again. The wind fills it faster.',
+    ['graphics.sand.kick'] = 'The grains and dust thrown up at each step, more when running.',
+    ['graphics.sand.drift'] = 'Sand blowing along the ground and in sheets off the dunes\' crests while the wind blows, most in dust and sand storms, and the storms\' wall of dust on the horizon.',
+    ['graphics.sand.glow'] = 'The sand\'s own light: the sun\'s sheen along the ripples, crests lit against a low sun, a fine gold shimmer of grains in its path, and motes of dust alight in the air.',
+    ['graphics.sand.twisters'] = 'The whirlwinds of the deserts\' dust and sand storms drawn again: churning funnels of dust, wound with streaks, in place of the game\'s flat ones. The dust thrown up round each foot stays the game\'s.',
+    ['graphics.sand.haze'] = 'A warm haze of fine dust over the far dunes in the deserts, glowing toward the sun.',
+    ['graphics.sand.shimmer'] = 'The heat wavering over far sand by day in the deserts, and in hot spells and heat waves.',
+    ['graphics.sand.wet'] = 'Darker, glossy sand along the water\'s edge and in the rain.',
+    ['graphics.sand.quality'] = 'Off skips the parallax and the finest glints, for slower graphics cards.',
     ['graphics.water.relief'] = 'How much the wavelets are lit as slopes, crests bright and troughs dark, and bend what shows through. 0 is a flat sheet.',
     ['graphics.rain'] = "VanaCore's own rain while it rains: streaks the world and the characters hide, splashes where the drops land, a wet sheen on the ground.",
     ['graphics.rain.density'] = 'How much rain falls.',
@@ -2476,7 +2545,7 @@ TIPS.rows = {
     ['graphics.birds.range'] = 'How far from you, in yalms, the birds are fully seen. They fade in from farther out and fade out as they leave.',
     ['graphics.birds.circling'] = 'Birds of prey come too, circling high over you for a while.',
     ['graphics.birds.night'] = 'Birds fly at night too. Off, they keep to the day.',
-    ['graphics.weather.snow.settle'] = 'The snow that falls settles: a coat builds up on rocks, roofs and ledges and on players, NPCs and monsters out in the open, and thaws once it stops. None under roofs. DirectX 12.',
+    ['graphics.weather.snow.settle'] = 'The snow that falls settles: a coat builds up on rocks, roofs and ledges and on players (not NPCs or monsters) out in the open, and thaws once it stops. None under roofs. DirectX 12.',
     ['graphics.weather.snow.zones'] = 'The snow lies only in zones that have snow or blizzards of their own, whatever the weather.',
     ['graphics.weather.snow.in.snow'] = 'The snow settles while it snows.',
     ['graphics.weather.snow.in.clear'] = 'Snow falls and settles in clear weather too.',
@@ -2487,10 +2556,12 @@ TIPS.rows = {
     ['graphics.weather.snow.in.light'] = 'Snow falls and settles in auroras and stellar glare too.',
     ['graphics.weather.snow.in.dark'] = 'Snow falls and settles in gloom and darkness too.',
     ['graphics.weather.snow.cover'] = 'How far the snow builds on the world. 0 is none.',
-    ['graphics.weather.snow.chars'] = 'How far the snow builds on players, NPCs and monsters while they stand still. They shed it as they move. 0 is none.',
+    ['graphics.weather.snow.chars'] = 'How far the snow builds on players while they stand still. They shed it as they move or fight. 0 is none.',
     ['graphics.weather.snow.build'] = 'How many seconds of snowfall cover the world. Blizzards are quicker, and characters three times as quick.',
     ['graphics.weather.snow.melt'] = 'How many seconds the snow on the world takes to thaw once it stops.',
     ['graphics.weather.snow.brightness'] = 'How bright the settled snow is. 1 is as made.',
+    ['graphics.weather.snow.canopy'] = 'Distance from the camera in yalms. Tree clearings keep their full strength to the first pin and fade into open snow by the second.',
+    ['graphics.weather.snow.relief.fade'] = 'Distance from the camera in yalms. Snow shows the paving grooves at full strength to the first pin, then fades to an even coat by the second.',
     ['graphics.weather.snow.relief'] = 'On Stone Relief paving the snow lies on the stones and thins out in the joints between them, deeper in some stretches than others. 0 is an even blanket.',
     ['graphics.weather.snow.relief.scale'] = 'How big the stretches of Stone Relief depth are: higher makes larger patches of bare joints and drifts, lower makes smaller ones. 1 is as made.',
     ['graphics.weather.snow.prints'] = 'Players, NPCs and monsters leave footprints in the settled snow as they walk. How deep they look. 0 is none.',
@@ -2794,8 +2865,8 @@ TIPS.rows = {
     ['client.tips.rarity.gradient'] = 'A soft band of the item\'s rarity colour across the top of its details, fading down. +1 to +4 items only.',
     ['client.tips.rarity.gradient.strength'] = 'How strong the colour is at the very top.',
     ['client.tips.rarity.gradient.height'] = 'How far down the colour fades out, in pixels at the interface\'s size.',
-    ['client.help.font'] = 'What draws the help bar, spell details and comments.',
-    ['client.input.font'] = 'What draws the chat input line and its Say / Shout / Linkshell tab. Follows Menus > Menu Font Style until it\'s set here.',
+    ['client.help.font'] = 'What draws the help bar and spell details.',
+    ['client.input.font'] = 'What draws the chat input line, its Say / Shout / Linkshell tab and bazaar and search comments. Follows Menus > Menu Font Style until it\'s set here.',
     ['client.input.font.family'] = 'This area\'s own font, or the default font.',
     ['client.input.font.size'] = 'The font\'s size, in pixels at the interface\'s size. Each word starts where the game\'s does.',
     ['client.phrases.font'] = 'What draws the auto-translate list (Tab while typing). Follows Menus > Menu Font Style until it\'s set here.',
@@ -3152,8 +3223,9 @@ TIPS.rows = {
     ['graphics.nameplates.gm'] = "Server staff icons in place of the game's GM icon, over names and in the Target window.",
     ['graphics.nameplates.pearl.x'] = 'Moves the linkshell pearl right (closer to the name) or left.',
     ['graphics.nameplates.pearl.y'] = 'Moves the linkshell pearl down or up.',
-    ['graphics.nameplates.pearl.shape'] = 'How wide the icons by names (linkshell pearl, bazaar bag, the game\'s GM icon) are against\n'
-        .. 'their height, in any window. The staff GM icons are always square.',
+    ['graphics.nameplates.pearl.shape'] = 'How wide the icons by names (linkshell pearl, bazaar bag, the game\'s GM icon) and the\n'
+        .. 'mastery stars are against their height, in any window. Auto picks it from your icons: 1:1\n'
+        .. 'for the game\'s own, 16:9 for an HD icon pack. The staff GM icons are always square.',
     ['graphics.nameplates.pearl.size'] = 'How big the linkshell pearl is.',
     ['graphics.nameplates.bazaar.x'] = 'Moves the bazaar bag right or left, from where the pearl settings put it.',
     ['graphics.nameplates.bazaar.y'] = 'Moves the bazaar bag down or up, from where the pearl settings put it.',
@@ -3231,9 +3303,9 @@ TIPS.rows = {
     ['graphics.damage.label.size'] = 'How big the skill name is next to the number.',
     -- Other
     ['addons.boot.follow'] = 'Adds or removes the line in scripts\\boot.txt when you /addon load, /addon unload or /plugin unload, or flip a switch on the Addons page. Off: boot.txt only changes when you edit it.',
+    ['addons.close.escape'] = 'Escape closes the VanaMaps, VanaRadio, VanaSort, VanaStore and Auction House windows, and tucks Party Finder into its beacon.\nOff: only their X, key or command does. Escape still goes back from a settings page.',
     ['addons.delay.login'] ='Waits until a character is in the world before loading addons. Plugins always load at start.',
-    ['client.autologin'] = 'Accepts the terms, picks Select Character, then the character below and Yes. Once per game start. Hold Shift at the title screen to stop it.',
-    ['client.autologin.character'] = 'Which character in the list Auto Login plays: 1 is the first.',
+    ['client.autologin'] = 'Accepts the terms, picks Select Character, then the character picked here (1 is the first in the list) and Yes. Once per game start. Hold Shift at the title screen to stop it.',
     ['client.title.snow'] = 'Snow falling over the title screen and the character select, behind the menus, and lying on the ground (DirectX 12).',
     ['vana.scale'] = 'How big this window is. /vana scale 2 in the chat does it too.',
     ['vana.hud.grid'] = 'While this page (not its Presets) or the HUD Manager is open, a grid over the whole game screen to line the windows up by, laid out from the screen\'s centre, which two 3-pixel lines mark.',
@@ -3294,7 +3366,7 @@ TIPS.rows = {
     ['client.menus.hide'] = 'Hides the menus over the chat (an NPC\'s choices, the Magic and Abilities lists). Their keys still work.',
     ['client.menus.background'] = 'Off: no frame behind the menus over the chat; the choices stay.',
     ['client.singlemenu'] = "The main menu's second page (Missions to Log Out) under the first, one list with no flipping. Applies once the menu is closed.",
-    ['client.gamesettings.extended'] = "Config > Gameplay gets World Sounds Volume and Interface Sounds Volume under Music Volume. English menus only. Applies once the window is closed.",
+    ['client.gamesettings.extended'] = "Config > Gameplay gets Action (footsteps, combat, spells), Ambient (weather, water, doors) and Interface (menus) Sounds Volume under Music Volume. English menus only. Applies once the window is closed.",
     ['client.macrooptions.equipfirst'] = "An equip set's options (Edit, Copy ... Style Lock) with Equip at the top, the cursor starting on it. Applies the next time the box opens.",
     ['vana.hud.names'] = "Writes each window's name in its box's top left corner.",
     ['vana.hud.autosave'] = 'The HUD preset you loaded is kept up to date: every change to the HUD and Game Options settings is saved back into it.',
@@ -3326,6 +3398,7 @@ TIPS.panels = {
     ['Shadows'] = 'Shadows cast by the sun. Turns the game\'s own shadows off.',
     ['Ambient Occlusion'] = 'Darkens corners and creases to add depth.',
     ['Reflections'] = 'Reflections on floors and flat ground.',
+    ['Shiny Gear'] = 'A gloss and the world\'s reflection on metal gear, in place of the game\'s own shine. DirectX 12.',
     ['True Font'] = 'Fonts from your PC, drawn sharp at the screen\'s own size. Chat, Damage Numbers, Item Tooltips, Windows, Inventory and Nameplates have their own.',
     ['Inventory'] = 'The item lists\' letters and rows, the bag count, the item squares and the rarity box.',
     ['Equipment'] = 'The Equipment window\'s item squares, its list of what fits a slot and the stats under it.',
@@ -3446,6 +3519,7 @@ local COMMANDS = {
     { sub = 'The /vana window' },
     { 'hud', 'Open the HUD Manager', "/hud [element] opens or closes the HUD Manager, at that window's settings.\n"
                                      .. "/vana hud manager stays, and the game's Config > HUD runs it." },
+    { 'debug', 'The Debug window', 'Opens or closes the Debug window: debug views, DLSS crash tests, frame recording. /vana debug does the same.' },
     { 'gamepad', 'Client > Gamepads', 'Opens this window at Gamepads. /gamepad test opens the Gamepad Test window.' },
     { 'gamepads', 'Client > Gamepads', 'As /gamepad.' },
     { 'addons', 'The Addons page', 'Opens this window at the Addons page.' },
@@ -3678,6 +3752,15 @@ function M.display_rows()
                    kept(dropdown('Renderer', 'graphics', 'renderer', 'd3d8', { { 'd3d8', "DirectX 8 (game's)" }, { 'd3d9', 'DirectX 9' }, { 'd3d11', 'DirectX 11' }, { 'd3d12', 'DirectX 12' } }, true)),
                    renderer_alert(),
                    dropdown('Mode', 'ffxi', 'mode', unset_mode, modes),
+                   -- DirectX 12's own (gfx_d3d12_rec.h), so there only while the game draws with it; not used while GPU crash data is logged
+                   (function (row)
+                       local function logged() return tonumber(vana.config.get('logging', 'gpu') or '') == 1 end
+                       row.show_if, row.lock_if = dx12, logged
+                       row.tip = function ()
+                           return logged() and TIPS.rows['graphics.effects.drawthread'] .. '\nLocked: GPU crash logging is on.' or nil
+                       end
+                       return row end)(
+                       toggle('Enable Multi-Threading', FX, 'drawthread', true)),
                    subheader('Resolution'),
                    -- shows the dragged window's size ([window] lastsize); a pick takes that out, so the window is
                    -- the size picked (window.cpp)
@@ -3704,9 +3787,9 @@ function M.display_rows()
                        dropdown('Background resolution', 'graphics', 'background', '3072x3072', background_options()))),
                    (function (row) row.show_if = dlss_sized return row end)(note('Set by DLSS or FSR while on.', 'lock')),
                    -- the picture's shape and smoothing (under Picture till asked for here, 2026-11-10)
-                   as_dropdown(choice('Aspect ratio', 'graphics', 'aspect', 'auto', aspects({ { 'off', "Game's" }, { 'auto', 'Fit the window' } }))),
+                   as_dropdown(choice('Aspect ratio', 'graphics', 'aspect', 'auto', aspects({ { 'auto', 'Fit the window' }, { 'original', 'Original FFXI' }, { 'off', 'Off' } }))),
                    dropdown('UI resolution', 'ffxi', 'resolution.ui', '', resolutions('resolution.ui', 'Same as Resolution')),
-                   needs_dx(as_dropdown(choice('UI aspect ratio', 'ui', 'aspect', 'game', aspects({ { 'game', "Game's" }, { 'off', 'Fill the window' } })))),
+                   needs_dx(as_dropdown(choice('UI aspect ratio', 'ui', 'aspect', 'game', aspects({ { 'game', 'Game resolution' }, { 'off', 'Fill the window' } })))),
                    needs_dx(choice('Anti-aliasing', 'graphics', 'antialias', 'off', { { 'off', 'Off' }, { 'fxaa', 'FXAA' } })),
                    -- drag the edges / maximize, in a window (on by default, 2026-11-29; the Resolution sub-panel's last, under Anti-aliasing, 2026-12-06)
                    (function (row) row.show_if = function () return not full end return row end)(
@@ -3716,6 +3799,7 @@ function M.display_rows()
                    hinted(as_dropdown(choice('Max FPS', 'client', 'fps.max', '60', { { '30', '30 FPS' }, { '45', '45 FPS' }, { '60', '60 FPS' }, { '120', '120 FPS' }, { '144', '144 FPS' }, { '165', '165 FPS' }, { '240', '240 FPS' }, { '0', 'Unlocked' } })), 'before frame gen'),
                    choice('Cutscene FPS', 'client', 'fps.cutscene', '', { { '', 'Same' }, { '30', '30 FPS' }, { '60', '60 FPS' }, { '0', 'Unlocked', tip = 'Cutscenes play faster. Use at your own risk - Game was designed for 30/60 FPS' } }),
                    dropdown('Background FPS', 'client', 'fps.background', '30', { { '0', 'Same as Max FPS' }, { '30', 'Reduced FPS' } }),
+                   dropdown('CPU priority', 'client', 'priority', '0', { { '0', 'Normal' }, { '1', 'Above normal' } }),
                    toggle('V-Sync', 'graphics', 'vsync', false),
                    needs_dx(choice('Cutscene V-Sync', 'graphics', 'vsync.cutscene', '', { { '', 'Same' }, { '0', 'Off' } })),
                    subheader(full and 'Monitor' or 'Window') }
@@ -3804,6 +3888,7 @@ function M.settings_rows()
         toggle('Disable left click character movement', 'input', 'mouse.noleftwalk', false),
         toggle('Enable Scaled Display (DPI) Support', 'window', 'dpiaware', true, true),
         toggle('Load addons after character login', 'addons', 'delay.login', true, true),
+        toggle('Close Vana Addons with ESCAPE', 'addons', 'close.escape', false), -- (read by cexi-addons' addons: their gfx.lua, look.lua, pad.lua)
         toggle('Fix Auto Run/Walk', 'client', 'autorun.walk', false),
         toggle('Frame pacing', 'client', 'framepacing', true),
         toggle('Smooth above 60 FPS', 'client', 'framepacing.smooth', true),
@@ -3925,20 +4010,27 @@ local TABS = {
                             .. "Their windows put in the same place, or in proportion on a screen of another size\n"
                             .. "Not Windower addons' own settings, nor files an addon writes itself (LuAshitacast's job files)" },
                 }
-                -- Auto Login at the top, its switch on the bar (greys Character while it's off): the character this game
-                -- logs in with, by its place in the list (autologin.cpp, 1 to kMostCharacters)
-                local places = {}
+                -- Auto Login: Off, or the character this game logs in with, by its place in the list (autologin.cpp, 1 to
+                -- kMostCharacters). One row for two keys: autologin, the switch, and autologin.character
+                local places = { { 'off', 'Off' } }
                 for place = 1, 16 do
-                    places[place] = { tostring(place), tostring(place) }
+                    places[#places + 1] = { tostring(place), 'Character ' .. place }
                 end
-                local rows = { header('Characters'),
-                    subheader('Auto Login', nil, {
-                        get = function () return (tonumber(vana.config.get('client', 'autologin') or '') or 0) ~= 0 end,
-                        set = function (on) vana.config.set('client', 'autologin', on and '1' or '0') end,
-                    }, 'client', 'autologin'),
-                    dropdown('Character', 'client', 'autologin.character', '1', places),
-                    subheader('Title Screen'),
-                    toggle('Snow', 'client', 'title.snow', true) }
+                local login = dropdown('Auto Login', 'client', 'autologin', 'off', places)
+                login.get = function ()
+                    if (tonumber(vana.config.get('client', 'autologin') or '') or 0) == 0 then
+                        return 'off'
+                    end
+                    local place = tonumber(vana.config.get('client', 'autologin.character') or '') or 1
+                    return tostring(math.max(1, math.min(16, math.floor(place))))
+                end
+                login.set = function (value)
+                    if value ~= 'off' then
+                        vana.config.set('client', 'autologin.character', value)
+                    end
+                    vana.config.set('client', 'autologin', value ~= 'off' and '1' or '0')
+                end
+                local rows = { header('Characters'), login, toggle('Title Screen Snow', 'client', 'title.snow', true) }
                 if chars == nil then
                     return rows
                 end
@@ -4345,11 +4437,9 @@ local TABS = {
                 note('What a crash leaves. Off: one line in the log. Normal: a full report in the log and a .dmp file (15-40 MB). '
                      .. "Full memory: as Normal, with all of the game's memory in the .dmp (hundreds of MB)."),
                 logged(toggle('Frame times', 'logging', 'frametimes', false, true)),
-                note("A line every 10 seconds on where the game's frames go: its work, its sleeps, VanaCore and Present. "
-                     .. 'Adds a little overhead.'),
+                note("Reduces FPS while it's on. A line every 10 seconds on where the game's frames go, for finding lag."),
                 logged(toggle('GPU crash data', 'logging', 'gpu', false, true), true, true),
-                note('DirectX 12. If the graphics card stops (AMD\'s "driver timeout"), the log says which pass and operation it '
-                     .. 'was on. A little slower: on to catch a crash, then off again.'),
+                note('Reduces FPS, most in busy towns. Only turn it on if your graphics card keeps stopping.'),
                 logged(needs_dx(toggle('Mass Grass', 'graphics', 'grass.log', false))),
                 logged(toggle('World widgets', 'graphics', 'widgets.log', false)),
                 logged(toggle('Mouse trace', 'logging', 'mouse', false, true), true),
@@ -4362,6 +4452,8 @@ local TABS = {
                 logged(toggle('Zone loading', 'logging', 'zoneload', false)),
                 note('A timeline of each zone change in its own file (logs\\zoneload-<time>.log): the packets in and out while it '
                      .. 'waits for the server, the files the zone reads, the frames. From the next zone change.'),
+                logged(toggle('Extra logs', 'logging', 'extra', false)),
+                note('For old bugs: gear that doesn\'t load, the chat log moving, snow fading. Only turn it on if you\'re asked to.'),
                 note('Chat logs are saved from Game Options > Chat > Save chat logs.'),
             }) do
                 rows[#rows + 1] = row
@@ -4674,6 +4766,12 @@ local TABS = {
                     row.format = function (v) return v < 1 and 'Game' or string.format('%.0fx', v) end
                     return row
                 end)(free(slider('Objects', 'graphics', 'drawdistance.objects', 0, 0, 10, 1, '%.0fx'), 0, 100)),
+                -- the zone's effects (lamps' flames, fountains): times each one's own distance ([graphics] drawdistance.effects;
+                -- 0 or 1 the game's: distance.cpp kEffectReach)
+                (function (row)
+                    row.format = function (v) return v <= 1 and 'Game' or string.format('%.0fx', v) end
+                    return row
+                end)(free(slider('Effects', 'graphics', 'drawdistance.effects', 0, 0, 10, 1, '%.0fx'), 0, 100)),
                 free(slider('Characters', 'graphics', 'drawdistance.mobs', 5, 1, 10, 1, '%.0fx'), 0.1, 100),
                 free(slider('Boat rides', 'graphics', 'drawdistance.ship', 1, 1, 10, 1, '%.0fx'), 0.1, 100),
                 scenery_detail,
@@ -4690,6 +4788,7 @@ local TABS = {
                 toggle('Hide other players\' pets', 'graphics', 'hide.pets', false),
                 toggle('Hide other players\' trusts', 'graphics', 'hide.trusts', false),
                 toggle('Hide your party\'s trusts', 'graphics', 'hide.owntrusts', false),
+                toggle('Hide Christmas decorations', 'graphics', 'hide.decorations', false),
                 -- (Fog is above the Advanced Settings group, which ends the panel: its rows run to the next heading)
                 subheader('Fog'),
                 distance_fog,
@@ -4823,9 +4922,14 @@ local TABS = {
                 -- stands, with shadows from what stands in its way. With Indoor Light below 0 they are what lights a dungeon
                 -- (free: past the slider's end by the number's box)
                 M.indoor(needs_dx12(free(slider('Lamp Lights', FX, 'elight_lamp', 2, 0, 10, 0.1, '%.1f'), 0, 30))),
+                M.indoor(needs_dx12(free(slider('Fire Light', FX, 'elight_fire', 3.6, 0, 10, 0.1, '%.1f'), 0, 10))),
                 M.indoor(needs_dx12(free(slider('Lamp Light Reach', FX, 'elight_lamp_radius', 20, 3, 40, 0.5, '%.1f'), 1, 100))),
-                M.indoor(needs_dx12(slider('Lamp Shadows', FX, 'elight_lamp_shadow', 1, 0, 1, 0.05))),
-                M.indoor(needs_dx12(slider('Lamp Shadow Softness', FX, 'elight_lamp_soft', 0, 0, 3, 0.05))),
+                -- how many of the zone's flames are lit at once, the nearest the camera (gfx_shared.c gfx_lamp_lights)
+                M.indoor(needs_dx12(choice('Lamp Count', FX, 'elight_lamp_count', '16',
+                    { { '8', 'Low' }, { '16', 'Medium' }, { '30', 'High' }, { '48', 'Max' } }))),
+                -- outdoors the lamps go by the zone's street lamps' hours; with this they come on by day too under rain, fog,
+                -- thunder... (gfx_d3d12_lamp_clock.h; graphics_weather.h weather_dark says how far for each)
+                M.indoor(needs_dx12(toggle('Lamps in Dark Weather', FX, 'elight_lamp_weather', false))),
                 -- Night: Off, Dark or Bright on its heading, their sliders side by side under it (see `night` above)
                 night.dark,
                 night.bright,
@@ -4878,6 +4982,7 @@ local TABS = {
                 -- reflections: screen space, a layer at the occlusion's size laid over the finished scene (DirectX 12); on the
                 -- Graphics page since 2026-11-04 (it was the Experimental page's); bounce light's rows follow
                 needs_dx12(effect('Reflections', 'refl', 0, 1)),
+                callout('Resource heavy', 'Reflections cost a lot of FPS. Turn them off if the game runs slowly.', 'warning'),
                 note('On floors and flat ground, from what is on screen: they fade at its edges. DirectX 12.'),
                 -- Screen Space (0) or Ray Tracing (refl_rt 2: the zone's own meshes in a tree the shader walks, so what the floor shows
                 -- doesn't follow the camera; 1, the collision filling only what the screen missed, is an ini edit and shows as Ray Tracing)
@@ -4953,10 +5058,20 @@ local TABS = {
                     end
                     return row
                 end)(),
+                -- shiny gear (gfx_d3d12_gear.h): on the gear the game gives its own reflection picture to (plate, helmets), a gloss
+                -- and the world's reflection in place of that picture. A sub-panel of Reflections above its Advanced Settings (asked
+                -- for, 2026-12-10), greyed by its own switch alone (own_panel 'rows'): it works with the floors' reflections off
+                (function (row) row.own_panel = 'rows' return row end)(needs_dx12(effect_sub('Shiny Gear', 'gear', 0, 1))),
+                callout('Resource heavy', 'Shiny gear costs FPS. Turn it off if the game runs slowly.', 'warning'),
+                needs_dx12(slider('Strength', FX, 'gear', 1, 0, 2, 0.05)),
+                needs_dx12(slider('World Reflection', FX, 'gear_reflect', 0.6, 0, 2, 0.05)),
+                needs_dx12(slider('Surface Depth', FX, 'gear_depth', 1, 0, 2, 0.05)),
                 advanced_group('Fine-tuning for the reflections: how far they reach, how far low rays are tilted up, and which ground '
                                .. 'reflects. Most players never need these.'),
                 advanced_warning(),
                 slider('Reflective Distance', FX, 'refl_dist', 150, 5, 150, 5, '%d'),
+                -- how far from the camera a floor still reflects (fx_ssr's reach); 0 any distance
+                (function (row) row.format = function (v) return v < 1 and 'No limit' or string.format('%d', v) end return row end)(slider('Reflection Range', FX, 'refl_range', 100, 0, 300, 10, '%d')),
                 -- low rays tilted up (fx_ssr): from a low camera a true mirror shows only the walls' dark feet; 1 is the mirror
                 trimmed(shown_as(slider('Lift', FX, 'refl_lift', 1, 1, 10, 1, '%d'), 18, 1)),
                 -- which ground reflects, by the zone's collision (the kind of ground the footsteps sound for, under each pixel: floors.c,
@@ -4968,6 +5083,20 @@ local TABS = {
                 toggle('Only Walkable Floors', FX, 'refl_walkable', true),
                 -- the rain's drops kept out of the reflections (gfx_d3d12_rtfx.h mfx_takes): rising up through the floor, they looked odd
                 toggle('Hide Rain in Reflections', FX, 'refl_no_rain', true),
+                -- shiny gear's reflection of the world (gfx_d3d12_gear.h gear_lay): its layer's size, a share of the scene's each way
+                -- (gear_res 0.25 to 1), and the Gaussian over it, its radius in the layer's texels (gear_blur 0 to 12)
+                (function ()
+                    local row = needs_dx12(choice('Shiny Gear: Resolution', FX, 'gear_res', '0.5', { { '0.25', 'Low' }, { '0.5', 'Medium' }, { '0.75', 'High' }, { '1', 'Max' } }))
+                    row.get = function ()
+                        local value = tonumber(vana.config.get(FX, 'gear_res') or '')
+                        if value == nil then
+                            return row.default
+                        end
+                        return value < 0.375 and '0.25' or value < 0.625 and '0.5' or value < 0.875 and '0.75' or '1'
+                    end
+                    return row
+                end)(),
+                needs_dx12(slider('Shiny Gear: Blur', FX, 'gear_blur', 3, 0, 12, 1, '%d')),
                 effect('Bounce Lighting', 'gi', 0, 0.5),
                 note('Light picked up from lit surfaces nearby: colour on what is beside them, fill in the corners. DirectX 12.'),
                 slider('Strength', FX, 'gi', 0.5, 0, 2, 0.05),
@@ -5173,11 +5302,13 @@ local TABS = {
                 needs_dx12(toggle('In auroras and stellar glare', 'graphics', 'weather.snow.in.light', false)),
                 needs_dx12(toggle('In gloom and darkness', 'graphics', 'weather.snow.in.dark', false)),
                 needs_dx12(slider('On the world', 'graphics', 'weather.snow.cover', 1, 0, 1, 0.05)),
-                needs_dx12(slider('On characters', 'graphics', 'weather.snow.chars', 1, 0, 1, 0.05)),
+                needs_dx12(slider('On players', 'graphics', 'weather.snow.chars', 1, 0, 1, 0.05)),
                 needs_dx12(slider('Build time', 'graphics', 'weather.snow.build', 90, 5, 600, 5, '%d s')),
                 needs_dx12(slider('Thaw time', 'graphics', 'weather.snow.melt', 120, 5, 600, 5, '%d s')),
                 needs_dx12(slider('Brightness', 'graphics', 'weather.snow.brightness', 1, 0.5, 1.5, 0.05)),
+                needs_dx12(M.pinned('Tree clearing fade', 'graphics', 'weather.snow.canopy', 50, 100, 0, 100, 1, '%d y')),
                 needs_dx12(slider('Stone Relief depth', 'graphics', 'weather.snow.relief', 0.7, 0, 1, 0.05)),
+                needs_dx12(M.pinned('Stone Relief depth fade', 'graphics', 'weather.snow.relief.fade', 25, 60, 0, 200, 1, '%d y')),
                 needs_dx12(slider('Stone Relief pattern size', 'graphics', 'weather.snow.relief.scale', 1, 0.25, 4, 0.05)),
                 needs_dx12(slider('Footprints', 'graphics', 'weather.snow.prints', 1, 0, 1, 0.05)),
                 needs_dx12(slider('Footprint fill time', 'graphics', 'weather.snow.prints.fill', 180, 5, 1800, 5, '%d s')),
@@ -5302,6 +5433,33 @@ local TABS = {
                 needs_dx(free(slider('Fill-in time', 'graphics', 'snow.fade', 120, 0, 600, 10, '%d s'), 0, 86400)),
                 needs_dx(slider('Sink into snow', 'graphics', 'snow.sink', 0, 0, 0.6, 0.02, '%.2f')),
                 needs_dx(toggle('Trails in sand', 'graphics', 'snow.sand', false)),
+                -- Living Sand (src/gfx/sand.c): the ground the zone's collision calls sand drawn again over the game's, alive: wind
+                -- ripples, glints, wet shores, footprints, dust kicked up and blown off the crests, haze and heat shimmer ([graphics]
+                -- sand, off by default; both renderers)
+                needs_dx({ kind = 'header', text = 'Living Sand', section = 'graphics', key = 'sand',
+                           switch = { get = function () return tonumber(vana.config.get('graphics', 'sand') or '') == 1 end,
+                                      set = function (on) vana.config.set('graphics', 'sand', on and '1' or '0') end } }),
+                callout('Experimental', 'Still being worked on. Expect it to change.', 'warning'),
+                needs_dx(status('Sand here', function ()
+                    if vana.graphics.sand_here == nil then
+                        return 'needs a newer VanaCore'
+                    end
+                    return vana.graphics.sand_here() and 'yes' or 'none in this zone'
+                end)),
+                needs_dx(slider('Ripples', 'graphics', 'sand.ripples', 1, 0, 2, 0.05)),
+                needs_dx(slider('Depth', 'graphics', 'sand.depth', 1, 0, 2, 0.05)),
+                needs_dx(slider('Fine grain', 'graphics', 'sand.grain', 1, 0, 2, 0.05)),
+                needs_dx(slider('Glints', 'graphics', 'sand.glints', 1, 0, 2, 0.05)),
+                needs_dx(toggle('Footprints', 'graphics', 'sand.prints', true)),
+                needs_dx(free(slider('Fill-in time', 'graphics', 'sand.fade', 240, 10, 900, 10, '%d s'), 5, 3600)),
+                needs_dx(slider('Kicked-up dust', 'graphics', 'sand.kick', 1, 0, 2, 0.05)),
+                needs_dx(slider('Blowing sand', 'graphics', 'sand.drift', 1, 0, 2, 0.05)),
+                needs_dx(slider('Golden glow', 'graphics', 'sand.glow', 1, 0, 2, 0.05)),
+                needs_dx(slider('Desert haze', 'graphics', 'sand.haze', 1, 0, 2, 0.05)),
+                needs_dx(toggle('Twisters', 'graphics', 'sand.twisters', true)),
+                needs_dx(slider('Heat shimmer', 'graphics', 'sand.shimmer', 1, 0, 2, 0.05)),
+                needs_dx(slider('Wet sand', 'graphics', 'sand.wet', 1, 0, 2, 0.05)),
+                needs_dx(toggle('High quality (parallax)', 'graphics', 'sand.quality', true)),
                 -- Mass Birds (src/gfx/birds.c, src/core/birds_assets.cpp): flocks of the game's own bird (Eastern Adoulin's gull, read
                 -- from the player's files) crossing the sky round you from time to time ([graphics] birds, off by default)
                 needs_dx({ kind = 'header', text = 'Mass Birds', section = 'graphics', key = 'birds',
@@ -5359,11 +5517,14 @@ local TABS = {
                 callout('Experimental', 'Still being worked on. Expect it to change.', 'warning'),
                 needs_dx12(toggle('Clouds', 'graphics', 'sky.clouds', true)),
                 needs_dx12(slider('Cloud amount', 'graphics', 'sky.clouds.amount', 1, 0, 2, 0.05)),
-                needs_dx12(slider('Cloud speed', 'graphics', 'sky.clouds.speed', 1, 0, 4, 0.05)),
+                needs_dx12(slider('Cloud speed', 'graphics', 'sky.clouds.speed', 1, 0, 10, 0.5)),
                 needs_dx12(slider('Cloud size', 'graphics', 'sky.clouds.size', 1, 0.25, 4, 0.05)),
                 needs_dx12(slider('Cloud brightness', 'graphics', 'sky.clouds.brightness', 1, 0, 2, 0.05)),
                 needs_dx12(slider('Cloud height', 'graphics', 'sky.clouds.height', 1, 0.5, 3, 0.05)),
                 needs_dx12(slider('Cloud streaks', 'graphics', 'sky.clouds.streaks', 1, 0, 3, 0.05)),
+                needs_dx12(slider('Small clouds', 'graphics', 'sky.clouds.cloudlets', 1, 0, 3, 0.05)),
+                needs_dx12(slider('Thin clouds', 'graphics', 'sky.clouds.veils', 1, 0, 3, 0.05)),
+                needs_dx12(slider('Sunset colours', 'graphics', 'sky.clouds.sunset', 1, 0, 2, 0.05)),
                 needs_dx12(toggle('Clouds below (Sky)', 'graphics', 'sky.clouds.below', true)),
                 needs_dx12(toggle('Hide upper clouds in Sky', 'graphics', 'sky.clouds.hide_upper', true)),
                 needs_dx12(toggle("Game's clouds", 'graphics', 'sky.gameclouds', false)),
@@ -5381,7 +5542,7 @@ local TABS = {
                 -- world, where the row above it is the bleed round the sprite on the screen
                 needs_dx12(slider('Spell lights', FX, 'elight_spell', 0, 0, 4, 0.05)),
                 needs_dx12(slider('Spell light reach', FX, 'elight_spell_radius', 12, 3, 40, 0.5, '%.1f')),
-                needs_dx12(slider('Walls block them', FX, 'elight_spell_block', 1, 0, 1, 0.05)),
+                needs_dx12(slider('Walls block them', FX, 'elight_spell_block', 0, 0, 1, 0.05)),
             }
             return grass_asset_rows(rows)
         end,
@@ -5778,8 +5939,10 @@ local TABS = {
                 end)(M.loadscreen_image_row(slider('Fade out', 'loadscreen', 'image.fadeout', 0.8, 0, 3, 0.05, '%.2f s'))),
                 M.loadscreen_row({ kind = 'action', label = 'Preview', text = 'Preview', icon = 'play', action = 'loadscreen_preview' }),
                 -- sparkles rising from portals ([graphics] sparkles.places; by default the one place, sparkles.cpp's)
+                header('???'),
+                toggle('Big Head', 'client', 'bighead', false),
                 header('Sparkles'),
-                warning('Affects the Nyzul Isle portal in the Alzadaal Undersea Ruins.', 'grey'),
+                warning("By default: the Nyzul Isle portal, the four classic Burning Circles, the Shimmering Circle, the Moon Spiral and Qe'Iov Gate.", 'grey'),
                 needs_dx(toggle('Show sparkles', 'graphics', 'sparkles', true)),
                 needs_dx(slider('Strength', 'graphics', 'sparkles.strength', 1, 0, 2, 0.05, '%.2fx')),
                 needs_dx(free(slider('Size', 'graphics', 'sparkles.size', 1, 0.25, 3, 0.05, '%.2fx'), 0.25, 4)),
@@ -7217,8 +7380,9 @@ local TABS = {
                                  free(slider('Y', 'graphics', 'nameplates.stars.y', 20, -100, 100, 1, '%+.0f'), -100, 100) }),
                 free(slider('Star spacing', 'graphics', 'nameplates.stars.spacing', 40, 0, 150, 5, '%d%%'), 0, 200),
                 free(slider('Star size', 'graphics', 'nameplates.stars.size', 0.65, 0.25, 2, 0.05, '%.2fx'), 0.25, 3),
-                -- (every icon of the game's by a name, not the pearl's alone: nameplates.cpp icon_across, still pearl.shape's key)
-                choice('Nameplate icon ratio', 'graphics', 'nameplates.pearl.shape', '16:9', { { '16:9', '16:9' }, { '4:3', '4:3' }, { 'game', "Game's" } }),
+                -- (every icon of the game's by a name and the stars under it, not the pearl's alone: nameplates.cpp icon_across,
+                -- nameplates_stars.h stars_across, still pearl.shape's key)
+                choice('Nameplate icon ratio', 'graphics', 'nameplates.pearl.shape', 'auto', { { 'auto', 'Auto' }, { '16:9', '16:9' }, { '4:3', '4:3' }, { '1:1', '1:1' }, { 'game', "Game's" } }),
                 subheader('Colours'),
                 colour_pick('Players', 'graphics', 'nameplates.color.players', '#FFFFFF'),
                 colour_pick('NPCs', 'graphics', 'nameplates.color.npcs', '#C2FFC2'),
@@ -7747,7 +7911,7 @@ local function reset_rows(rows, switches)
     end
     -- a switch back to its default: a toggle's key taken out (one with a set of its own given its default: the Hide switches,
     -- which share hide.windows, take out their own name alone); a sub-panel's switch on one key taken out (Night time's
-    -- sun_moon, DLSS 5's dlss5, Auto Login's; one switched as an effect, effect_sub, its strength's .enabled too); a line's
+    -- sun_moon, DLSS 5's dlss5; one switched as an effect, effect_sub, its strength's .enabled too); a line's
     -- switch (a font line's True Font, row.switch with its key; a colours line's, row.toggle) and the switches among its parts
     -- (a colours line's Gradient). A switch whose key its row doesn't name (a get and set of its own alone) stays
     local function switch_back(row)
@@ -7873,7 +8037,9 @@ local layers = {
     list = {
         { 'DLSS', 'graphics', 'dlss', card = 'dlss_card' },
         { 'FSR', 'graphics', 'fsr', card = 'fsr_card' },
-        { 'DLSS 5', 'graphics', 'dlss5', card = 'dlss5' },
+        { 'DLSS 5', 'graphics', 'dlss5', card = 'dlss5', why = function ()
+            return not M.dlss_enabled() and 'Needs DLSS on.' or nil
+        end },
         { 'Anti-aliasing', 'graphics', 'antialias' },
         { 'Colour grade', FX, 'grade' },
         { 'Shadows', FX, 'sun' },
@@ -8785,11 +8951,11 @@ M.DEBUG_VIEW = needs_dx(choice('Debug view', FX, 'debug', '0', {
     { header = 'Rings' },
     { '32', 'Rain rings' }, { '15', 'Shadow rings' },
     { header = 'Shadows' },
-    { '21', 'Edge-on fade' }, { '25', 'Facing the sun' }, { '27', 'Far shadow map' }, { '29', 'Round shadows on rock' },
+    { '38', 'Characters in the sun maps' }, { '21', 'Edge-on fade' }, { '25', 'Facing the sun' }, { '27', 'Far shadow map' }, { '35', 'Lamp light' }, { '36', 'Lamp places' }, { '29', 'Round shadows on rock' },
     { '22', 'Shadow maps alone' }, { '5', 'Shadows' }, { '23', 'Sharp & middle map share' }, { '24', 'Smooth normals' },
     { '28', 'Underside by smooth normal' },
     { header = 'World' },
-    { '19', 'Character mask' }, { '26', 'Grass' } }))
+    { '19', 'Character mask' }, { '26', 'Grass' }, { '37', 'Shiny gear' } }))
 -- ... how a draw's normal maps are shown (the Effects page's Normals row till 2026-11-30: left there on
 -- "Normals as colour" it drew Stone Relief's paving in its normals with Normals itself off, SmartASCII). Never
 -- saved either (ini.cpp session_only)

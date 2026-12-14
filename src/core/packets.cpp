@@ -65,6 +65,7 @@ static_assert(kMaxPacket < kPluginPacket, "a packet and at least one zero after 
 
 Decrypt g_decrypt = nullptr;
 Encrypt g_encrypt = nullptr;
+std::uintptr_t g_game_function[2] = {}; // where they are in the game: sent, received
 bool g_installed = false;
 bool g_logged_first[2] = {};
 
@@ -354,7 +355,7 @@ size_t process(bool incoming, const std::uint8_t* buffer, size_t size, std::uint
         const std::lock_guard lock(g_waiting_lock);
         waiting = !g_waiting[incoming].empty();
     }
-    if (!waiting && !plugins::wants_packets() && !addons::wants_packets() && !(incoming && equipstats::wants_packets()) &&
+    if (!waiting && !plugins::wants_packets() && !addons::wants_packets(incoming) && !(incoming && equipstats::wants_packets()) &&
         !(incoming && soulspire::wants_packets())) {
         remember_all(incoming, buffer, size < capacity ? size : capacity);
         if (out != buffer)
@@ -409,9 +410,8 @@ size_t process(bool incoming, const std::uint8_t* buffer, size_t size, std::uint
             std::memcpy(received, packet, length);
             std::memset(received + length, 0, sizeof(received) - length);
             data = received;
-        }
-        if (incoming)
             soulspire::on_packet_in(static_cast<std::uint16_t>(head & 0x1FF), data, length);
+        }
         const bool by_plugin = plugins::on_packet(incoming, static_cast<std::uint16_t>(head & 0x1FF),
                                                   static_cast<std::uint32_t>(length), data, modified, chunk_size, chunk, false, false);
         if (by_plugin && incoming)
@@ -569,6 +569,8 @@ void install()
         log::write(L"Packets: couldn't hook the game's packet handling: plugins see no packets");
         return;
     }
+    g_game_function[true] = decrypt_at;
+    g_game_function[false] = encrypt_at;
     log::write(L"Packets: hooked (received at %ls, sent at %ls)", describe_address(reinterpret_cast<void*>(decrypt_at)).c_str(),
                describe_address(reinterpret_cast<void*>(encrypt_at)).c_str());
 }
@@ -652,6 +654,11 @@ void log_queued(std::string_view sender, const std::uint8_t* packet, std::uint32
 bool ready()
 {
     return g_decrypt != nullptr && g_encrypt != nullptr;
+}
+
+std::uintptr_t game_function(bool incoming)
+{
+    return g_game_function[incoming];
 }
 
 bool zoning(bool in_world)

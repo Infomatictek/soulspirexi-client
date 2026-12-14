@@ -2,6 +2,7 @@
 """Verify VanaCore LuaCore parity.lua transcript independently without Windower LuaCore.dll."""
 from __future__ import annotations
 
+import re
 import sys
 from pathlib import Path
 
@@ -22,10 +23,10 @@ EXPECTED_ORDERED_CHECKS: list[tuple[str, str, str]] = [
     ("cpcall.global", "exact", "via cpcall"),
     ("known difference, lua_pushfstring %p of NULL and 0x12AB", "nonempty", ""),
     ("locals", "contains", "local=a=5 set=a"),
-    ("upvalues", "startswith", "name=up value=41"),
+    ("upvalues", "exact", "up=up=41 set=up hook=1 unhooked=1 globals=1 setfenv=1"),
     ("upvalues.after", "exact", "42 | 42 | 3"),
-    ("args", "exact", "true | 3 | abc | 2.25 | blue"),
-    ("args.optional", "exact", "true | 3 | abc | 4 | 9 | given | 1.25"),
+    ("args", "exact", "true | i=3 s=abc len=3 n=2.25 option=2 opt=-1,dflt,0.5"),
+    ("args.optional", "exact", "true | i=3 s=abc len=3 n=4 option=1 opt=9,given,1.25"),
     ("args.badinteger", "startswith", "false | "),
     ("args.badstring", "startswith", "false | "),
     ("args.badoption", "startswith", "false | "),
@@ -34,15 +35,17 @@ EXPECTED_ORDERED_CHECKS: list[tuple[str, str, str]] = [
     ("need_table.bad", "startswith", "false | "),
     ("bad_arg", "startswith", "false | "),
     ("bad_type", "startswith", "false | "),
-    ("where", "contains", "parity.lua:"),
-    ("where.lua", "contains", "parity.lua:"),
+    # luacore_test.c loads the script with the explicit chunk name "=parity".
+    ("where", "fullmatch", r"parity:[1-9][0-9]*: ?"),
+    ("where.lua", "fullmatch", r"parity:[1-9][0-9]*: ?"),
     ("raise", "startswith", "false | "),
     ("raise_table", "exact", "false | table what=boom"),
     ("aux", "startswith", "true | "),
     ("aux.globals", "exact", "table | table | one | two"),
     ("widget", "exact", "widget 12 | 12"),
     ("widget.wrong", "startswith", "false | "),
-    ("yield", "exact", "20 | again | done last"),
+    # cyield multiplies lua_tointeger by ten. The second argument, "again", converts to zero.
+    ("yield", "exact", "20 | 0 | done last"),
     ("yield.coroutine", "exact", "true | 40"),
     ("many", "exact", "5000150000"),
     ("gc", "exact", "true"),
@@ -70,6 +73,8 @@ def verify_transcript_text(text: str) -> list[str]:
             errors.append(f"Line {idx} ({key}): expected prefix {expected!r}, got {val!r}")
         elif mode == "contains" and expected not in val:
             errors.append(f"Line {idx} ({key}): expected substring {expected!r}, got {val!r}")
+        elif mode == "fullmatch" and not re.fullmatch(expected, val):
+            errors.append(f"Line {idx} ({key}): expected pattern {expected!r}, got {val!r}")
         elif mode == "nonempty" and not val.strip():
             errors.append(f"Line {idx} ({key}): expected non-empty output")
     return errors

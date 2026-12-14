@@ -36,17 +36,30 @@
 #define SKY_WIND_WRAP 4096.0 /* ... wrapped at this (km), as floats lose detail far out: a jump some 57 hours of wind apart */
 #define SKY_EASE 8.0f      /* seconds the clouds take to follow a change of weather (most of the way) */
 #define SKY_WISP_TURN 3600.0f /* seconds the high wisps take to change through all their shapes: each streak comes and goes twice in it */
+/* A low warm sun (dawn, dusk): the thin sheets (cloudlets, veils) are only its, none under a high sun or the moon. Each one is
+ * the thin sheets' or the main clouds', drawn as it begins. The thin sheets': the main clouds cover this much less of the sky
+ * (times how many sheets the weather has) and the sheets are this much more. The main clouds': the sheets are this much less */
+#define SKY_DUSK_THIN 0.6f /* the share of them that are the thin sheets' */
+#define SKY_DUSK_LESS 0.4f
+#define SKY_DUSK_MORE 0.4f
+#define SKY_DUSK_FEW 0.7f
+#define SKY_TURN_MOST 0.5f /* the cosine of the most the camera turns between the dome's draws and the world's first (view_now): 60 degrees */
 
 /* Each weather's clouds (0x057's id: none, sunshine, clouds, fog, hot spell, heat wave, rain, squall, dust storm, sand storm, wind,
  * gales, snow, blizzards, thunder, thunderstorms, auroras, stellar glare, gloom, darkness): how much of the sky they cover (0 none
- * to 1 all), how dark they are (0 white to 1 storm), what kind (0 a flat deck, 0.5 heaps, 1 towers) and how many high wisps over
- * them (0 none to 1) */
+ * to 1 all), how dark they are (0 white to 1 storm), what kind (0 a flat deck, 0.5 heaps, 1 towers), how many high wisps over
+ * them (0 none to 1), and how many cloudlets (small clouds in rows) and veils (thin streaked sheets) between the two at a dawn
+ * or a dusk (dusk_build) */
 static const float k_cover[20] = { 0.25f, 0.10f, 0.68f, 0.80f, 0.15f, 0.10f, 0.86f, 0.95f, 0.50f, 0.70f,
                                    0.40f, 0.55f, 0.80f, 0.95f, 0.70f, 0.85f, 0.20f, 0.15f, 0.75f, 0.90f };
 static const float k_type[20] = { 0.50f, 0.40f, 0.35f, 0.12f, 0.45f, 0.40f, 0.15f, 0.30f, 0.30f, 0.25f,
                                   0.45f, 0.40f, 0.15f, 0.15f, 0.90f, 1.00f, 0.50f, 0.45f, 0.30f, 0.30f };
 static const float k_high[20] = { 0.60f, 0.80f, 0.55f, 0.00f, 0.65f, 0.50f, 0.15f, 0.00f, 0.30f, 0.15f,
                                   0.90f, 1.00f, 0.15f, 0.00f, 0.30f, 0.10f, 0.40f, 0.30f, 0.30f, 0.15f };
+static const float k_small[20] = { 0.80f, 0.90f, 0.70f, 0.00f, 0.80f, 0.60f, 0.20f, 0.00f, 0.30f, 0.10f,
+                                   0.90f, 0.70f, 0.20f, 0.00f, 0.20f, 0.00f, 0.50f, 0.50f, 0.20f, 0.10f };
+static const float k_thin[20] = { 0.80f, 1.00f, 0.70f, 0.00f, 0.90f, 0.70f, 0.20f, 0.00f, 0.30f, 0.10f,
+                                  0.90f, 0.80f, 0.20f, 0.00f, 0.30f, 0.10f, 0.50f, 0.40f, 0.30f, 0.10f };
 static const float k_dark[20] = { 0.00f, 0.00f, 0.15f, 0.25f, 0.00f, 0.00f, 0.50f, 0.65f, 0.20f, 0.30f,
                                   0.05f, 0.15f, 0.20f, 0.35f, 0.70f, 0.85f, 0.00f, 0.00f, 0.60f, 0.80f };
 
@@ -57,6 +70,9 @@ typedef struct SkyRing
     float az[SKY_SAMPLES];      /* each one's bearing, 0 to 2 pi from +z toward +x */
     float rgba[SKY_SAMPLES][4]; /* ... and colour */
 } SkyRing;
+
+#define SKY_CLOUD_TEX 8   /* the game's cloud layers' textures kept (Lufaise Meadows' five layers have two) */
+#define SKY_CLOUD_KEEP 8u /* ... each for this many scenes after a dish was last drawn with it */
 
 static struct
 {
@@ -74,12 +90,20 @@ static struct
     int weather;               /* the weather shown (sky_weather), -1 not known */
     float cover, dark;         /* the clouds' now, eased toward the weather's */
     float type, high;          /* ... their kind and the high wisps */
+    float small, thin;         /* ... the cloudlets and the veils a dawn or a dusk has */
+    float dusk;                /* how low and warm the sun is, 0 to 1 (eased): 0 a high sun, the moon */
+    int dusk_on, dusk_thin;    /* ... one is on (begun over 0.05, over under 0.02), and it's the thin sheets' (not the main clouds') */
+    uint32_t dusk_roll;        /* ... the draw's last number (xorshift) */
     float phase;               /* the wisps' slow change, 0 to 1 and round */
     double wind[4];            /* how far the wind has carried them (x, z), and their finer detail */
     uint64_t last_ns;          /* the last sky built */
     int clouds_drawn;          /* this frame's sky was drawn with its clouds: the game's left out */
     int before;                /* something was drawn before the sky (sky_addon_draw) */
     int zone;                  /* the zone the player is in (sky_zone), 0 none */
+    float dome_w[16], dome_v[16], dome_p[16]; /* the dome's first strip's world, view and projection (first_strip) */
+    uint32_t scene;                           /* the scenes begun (sky_scene_draw's first draws) */
+    const GfxTex* cloud_tex[SKY_CLOUD_TEX];   /* the textures the game's cloud dishes were drawn with (cloud_note) */
+    uint32_t cloud_at[SKY_CLOUD_TEX];         /* ... and the scene each was last */
 } g = { .weather = -1 };
 
 void sky_weather(int weather) { g.weather = weather >= 0 && weather < 20 ? weather : -1; }
@@ -87,6 +111,28 @@ void sky_zone(int zone) { g.zone = zone; }
 
 /* The Sky zone whose ground floats above the clouds: Ru'Aun Gardens (130). Not Al'Taieu: that's Sea. */
 static int is_sky_zone(int zone) { return zone == 130; }
+
+/* The low warm sun (g.dusk), from the sun just put in g.sky (sun 0: none known): how low it is (as the shader's lowcol has it:
+ * all under 0.06 of height, none over 0.30) times how warm its light is (its red over its blue: none by the moon), eased by k.
+ * As one begins it's drawn whose it is (SKY_DUSK_THIN). Returns what the thin sheets' amounts are times: none but in it, and
+ * in late (its square), so they're a short while of each dawn and dusk */
+static float dusk_build(int sun, float k)
+{
+    const float low = 1.0f - fminf(fmaxf((-g.sky.sun_dir[1] - 0.06f) / 0.24f, 0.0f), 1.0f);
+    const float warm = fminf(fmaxf((g.sky.sun_col[0] - g.sky.sun_col[2]) * 2.5f, 0.0f), 1.0f);
+    const float want = sun ? low * warm : 0.0f;
+    g.dusk += (want - g.dusk) * k;
+    if (g.dusk_on && g.dusk < 0.02f)
+        g.dusk_on = 0;
+    else if (!g.dusk_on && g.dusk > 0.05f)
+    {
+        if (!g.dusk_roll)
+            g.dusk_roll = (uint32_t)gfx_now_ns() | 1u;
+        g.dusk_roll ^= g.dusk_roll << 13, g.dusk_roll ^= g.dusk_roll >> 17, g.dusk_roll ^= g.dusk_roll << 5;
+        g.dusk_on = 1, g.dusk_thin = (float)(g.dusk_roll >> 8) * (1.0f / 16777216.0f) < SKY_DUSK_THIN;
+    }
+    return g.dusk * g.dusk * (g.dusk_thin ? 1.0f + SKY_DUSK_MORE : 1.0f - SKY_DUSK_FEW);
+}
 
 /* the clouds into the sky (sky_build): eased toward the weather's, moved on by the wind, lit by the game's sun or moon */
 static void clouds_build(void)
@@ -100,6 +146,8 @@ static void clouds_build(void)
     const float k = fresh ? 1.0f : 1.0f - expf(-dt / SKY_EASE);
     g.cover += (want_cover - g.cover) * k, g.dark += (want_dark - g.dark) * k;
     g.type += (k_type[w] - g.type) * k, g.high += (fminf(k_high[w] * g.set.streaks, 2.0f) - g.high) * k;
+    g.small += (fminf(k_small[w] * g.set.cloudlets, 2.0f) - g.small) * k;
+    g.thin += (fminf(k_thin[w] * g.set.veils, 2.0f) - g.thin) * k;
     /* the wind: from the north-east, wandering some 25 degrees either side over minutes */
     const float heading = 0.7f + 0.45f * sinf((float)fmod((double)now * 1e-9 / 97.0, (double)SKY_TAU));
     /* ... and the finer detail on a drift of its own, faster and across it, so the shapes change as they go */
@@ -109,17 +157,9 @@ static void clouds_build(void)
         g.wind[a] = fmod(g.wind[a] + (double)(dt * SKY_WIND * fast * g.set.speed * (a & 1 ? sinf(head) : cosf(head))), SKY_WIND_WRAP);
         g.sky.cloud_wind[a] = (float)g.wind[a];
     }
-    g.sky.clouds = g.set.clouds;
-    g.sky.cloud_cover = g.cover, g.sky.cloud_dark = g.dark, g.sky.cloud_type = g.type, g.sky.cloud_high = g.high;
-    g.phase = fmodf(g.phase + dt * g.set.speed / SKY_WISP_TURN, 1.0f); /* (they stand still: only their shapes change) */
-    g.sky.cloud_phase = g.phase;
-    g.sky.cloud_size = g.set.size, g.sky.cloud_bright = g.set.brightness, g.sky.cloud_height = g.set.height;
-    g.sky.cloud_hide = g.set.hide_upper && is_sky_zone(g.zone) ? 1.0f : 0.0f;
-    g.sky.cloud_below = g.set.below >= 2 || (g.set.below == 1 && is_sky_zone(g.zone)) ? 1.0f : 0.0f;
-    g.sky.cloud_below_sun = g.set.below_sun;
-    g.sky.cloud_below_wisps = g.set.below_streaks ? 1.0f : 0.0f;
     float dir[3] = { 0.0f, -1.0f, 0.0f }, col[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
-    if (d3d8_sun_world(dir, col))
+    const int sun = d3d8_sun_world(dir, col);
+    if (sun)
     {
         const float len = sqrtf(dir[0] * dir[0] + dir[1] * dir[1] + dir[2] * dir[2]);
         for (int a = 0; a < 3; ++a)
@@ -127,6 +167,19 @@ static void clouds_build(void)
     }
     for (int a = 0; a < 3; ++a)
         g.sky.sun_dir[a] = dir[a], g.sky.sun_col[a] = fminf(fmaxf(col[a], 0.0f), 2.0f);
+    const float sheets = dusk_build(sun, k);
+    g.sky.clouds = g.set.clouds;
+    g.sky.cloud_cover = g.cover * (g.dusk_thin ? 1.0f - SKY_DUSK_LESS * g.dusk * fminf(fmaxf(g.small, g.thin), 1.0f) : 1.0f);
+    g.sky.cloud_dark = g.dark, g.sky.cloud_type = g.type, g.sky.cloud_high = g.high;
+    g.phase = fmodf(g.phase + dt * g.set.speed / SKY_WISP_TURN, 1.0f); /* (they stand still: only their shapes change) */
+    g.sky.cloud_phase = g.phase;
+    g.sky.cloud_size = g.set.size, g.sky.cloud_bright = g.set.brightness, g.sky.cloud_height = g.set.height;
+    g.sky.cloud_hide = g.set.hide_upper && is_sky_zone(g.zone) ? 1.0f : 0.0f;
+    g.sky.cloud_below = g.set.below >= 2 || (g.set.below == 1 && is_sky_zone(g.zone)) ? 1.0f : 0.0f;
+    g.sky.cloud_below_sun = g.set.below_sun;
+    g.sky.cloud_below_wisps = g.set.below_streaks ? 1.0f : 0.0f;
+    g.sky.cloud_small = fminf(g.small * sheets, 2.0f), g.sky.cloud_thin = fminf(g.thin * sheets, 2.0f);
+    g.sky.cloud_sunset = g.set.sunset;
 }
 
 void sky_set_look(const float slice[8][3], const float elev[8], float k)
@@ -285,10 +338,13 @@ static int invert4(const float* m, float* out)
 }
 
 /* the first strip: the dome's camera (its world-view-projection, inverted), viewport and DLSS's step */
-static int first_strip(const GfxDraw* d)
+static int first_strip(const GfxDraw* d, const SkyCamera* cam)
 {
     if (!invert4(d->u.wvp, g.sky.inv))
         return 0;
+    memcpy(g.dome_w, cam->world, sizeof g.dome_w);
+    memcpy(g.dome_v, cam->view, sizeof g.dome_v);
+    memcpy(g.dome_p, cam->proj, sizeof g.dome_p);
     memcpy(g.sky.vp, d->vp, sizeof g.sky.vp);
     float jit[2] = { 0.0f, 0.0f };
     if (!gfx_dlss_jitter(jit))
@@ -296,6 +352,55 @@ static int first_strip(const GfxDraw* d)
     g.sky.jitter[0] = jit[0], g.sky.jitter[1] = jit[1];
     g.nring = 0;
     return 1;
+}
+
+/* a view matrix's turn alone is a camera's: no projection in it, its three axes a unit long */
+static int is_turn(const float* v)
+{
+    if (v[3] != 0.0f || v[7] != 0.0f || v[11] != 0.0f || v[15] != 1.0f)
+        return 0;
+    for (int r = 0; r < 3; ++r)
+    {
+        const float len = v[r * 4] * v[r * 4] + v[r * 4 + 1] * v[r * 4 + 1] + v[r * 4 + 2] * v[r * 4 + 2];
+        if (!(fabsf(len - 1.0f) < 0.002f))
+            return 0;
+    }
+    return 1;
+}
+
+/* r = a b (4x4, by rows) */
+static void mul4(float* r, const float* a, const float* b)
+{
+    for (int i = 0; i < 4; ++i)
+        for (int j = 0; j < 4; ++j)
+            r[i * 4 + j] = a[i * 4] * b[j] + a[i * 4 + 1] * b[4 + j] + a[i * 4 + 2] * b[8 + j] + a[i * 4 + 3] * b[12 + j];
+}
+
+/* sky_flush: the camera's turn as the world's first draw has it (`view`), in place of the dome's. The game builds its view
+ * once a frame, after the frame is shown, and draws the dome with that; with [camera] view.fresh (camera_view.h) the view is
+ * built again once the camera's update has moved it, which comes after the dome's draws and before the world's. So the world
+ * had this frame's camera and the sky the frame before's: the clouds trailed the world as the camera turned, by that frame's
+ * turn on every frame of it (Josh, 2026-12-10, Lower Jeuno in the rain at 30 FPS: up to 2.2 degrees a frame, measured in the
+ * running game; turned by writing the camera's eye, which the frame's end builds the view from, the two agreed). The dome's
+ * view is the camera's with no translation and its world matrix moves nothing (measured: the two multiplied are the world's
+ * view's turn exactly), so the turn of the view that draw has takes its place. Not one that is no camera's, nor one more than
+ * SKY_TURN_MOST from the dome's (an effect drawn with a view of its own): the dome's stays */
+static void view_now(const float* view)
+{
+    if (!view || !is_turn(view) || !is_turn(g.dome_v))
+        return;
+    float turn[16], wv[16], wvp[16], inv[16];
+    memcpy(turn, view, sizeof turn);
+    turn[12] = turn[13] = turn[14] = 0.0f;
+    if (!memcmp(turn, g.dome_v, sizeof turn))
+        return;
+    for (int c = 1; c < 3; ++c) /* its up and its forward, each against the dome's */
+        if (turn[c] * g.dome_v[c] + turn[4 + c] * g.dome_v[4 + c] + turn[8 + c] * g.dome_v[8 + c] < SKY_TURN_MOST)
+            return;
+    mul4(wv, g.dome_w, turn);
+    mul4(wvp, wv, g.dome_p);
+    if (invert4(wvp, inv))
+        memcpy(g.sky.inv, inv, sizeof g.sky.inv);
 }
 
 /* a ring's colour at each of the sky's bearings: between the two vertices either side of it, round the circle */
@@ -373,10 +478,10 @@ static void say(int what)
         rt_log("[recomp] sky: the dome's strips were taken but VanaCore's sky wasn't drawn (%u rings)\n", g.nring);
 }
 
-int sky_scene_draw(const GfxDraw* d, uint32_t prim, uint32_t nverts, uint32_t number, int round_camera)
+int sky_scene_draw(const GfxDraw* d, uint32_t prim, uint32_t nverts, uint32_t number, int round_camera, const SkyCamera* cam)
 {
     if (number == 1)
-        g.taken = 0, g.over = !g.set.enabled && !(g.look_k > 0.0f), g.clouds_drawn = 0;
+        g.taken = 0, g.over = !g.set.enabled && !(g.look_k > 0.0f), g.clouds_drawn = 0, g.scene++;
     if (g.over || number != g.taken + 1)
         return 0;
     if (!is_dome(d, prim, nverts, round_camera))
@@ -384,7 +489,7 @@ int sky_scene_draw(const GfxDraw* d, uint32_t prim, uint32_t nverts, uint32_t nu
         g.over = 1;
         return g.taken ? 2 : 0;
     }
-    if (!g.taken && (!gfx_sky(NULL) || !first_strip(d)))
+    if (!g.taken && (!gfx_sky(NULL) || !first_strip(d, cam)))
     {
         g.over = 1;
         say(2);
@@ -397,11 +502,12 @@ int sky_scene_draw(const GfxDraw* d, uint32_t prim, uint32_t nverts, uint32_t nu
 
 void sky_addon_draw(void) { g.before = 1; }
 
-void sky_flush(void)
+void sky_flush(const float* view)
 {
     if (!g.taken)
         return;
     int drawn = 0;
+    view_now(view);
     g.sky.behind = g.before, g.before = 0;
     if (g.nring >= 2)
     {
@@ -416,11 +522,29 @@ void sky_flush(void)
 }
 
 #define SKY_DISH_WIDE 100.0f /* the game's cloud layers are dishes some 220 yalms across round the camera; its effects are narrower */
+#define SKY_OVER_OFF 0.02f   /* how far off the camera's own line a layer may be (cloud_over_camera), of its height: about a degree */
+
+/* Whether a model is laid over (not added to) what's behind it and raised straight up or down its own axis from the camera, as a
+ * cloud layer is (70 yalms up, 30 down): its origin, seen from the camera, is along its own y axis, however the view is turned */
+static int cloud_over_camera(const GfxDraw* d, const float* W)
+{
+    const float *t = W + 12, *up = W + 4;
+    const float tt = t[0] * t[0] + t[1] * t[1] + t[2] * t[2], uu = up[0] * up[0] + up[1] * up[1] + up[2] * up[2];
+    const float c[3] = { t[1] * up[2] - t[2] * up[1], t[2] * up[0] - t[0] * up[2], t[0] * up[1] - t[1] * up[0] };
+    return d->pipe.src == 5 && d->pipe.dst == 6 && tt > 100.0f && /* SRCALPHA, INVSRCALPHA; over 10 yalms */
+           c[0] * c[0] + c[1] * c[1] + c[2] * c[2] <= SKY_OVER_OFF * SKY_OVER_OFF * tt * uu;
+}
 
 /* One of the game's cloud layers (Bastok Markets' 2026-11-29 draw log: three or four a frame after the world, round the camera,
  * blended, no depth written, 130 to 320 triangles; a lit and fogged one under them): drawn in a view with no translation, its
  * model a dish - centred on its origin, flat, all of it above (the game's y points down: -1.61 to 0 across 12.5) - and through
- * the world matrix's axes wider than SKY_DISH_WIDE (as fx_wide measures it). The sun and moon are quads, an effect narrower */
+ * the world matrix's axes wider than SKY_DISH_WIDE (as fx_wide measures it). The sun and moon are quads, an effect narrower.
+ * 2: a part of one by its shape alone, flat and all of it above its origin but off its centre or narrower. Lufaise Meadows'
+ * 2026-12-11 draw log: each layer's dish (1,031 vertices, 240 across) comes with sectors of it as draws of their own (140 to
+ * 185 vertices, 109 to 129 across, their middles 14 to 39 off the origin), which were drawn alone over VanaCore's clouds:
+ * flat panels across the sky. A wide one straight over the camera is a cloud (1) with no dish to say so: Misareaux Coast's
+ * 2026-12-12 draw logs have two of 185 vertices, 5 yalms apart, drawn on after the one dish with their texture had gone. Any
+ * other sky_hides takes for a cloud by its texture (cloud_known) */
 static int is_cloud_dish(const GfxDraw* d, uint32_t nverts, const float* V, const float* W)
 {
     if (V[12] != 0.0f || V[13] != 0.0f || V[14] != 0.0f || d->vs.rhw || d->vs.prog || !d->pipe.blend || d->depth.zwrite ||
@@ -447,13 +571,48 @@ static int is_cloud_dish(const GfxDraw* d, uint32_t nverts, const float* V, cons
     }
     const float span = fmaxf(hi[0] - lo[0], hi[2] - lo[2]);
     const float wide = fmaxf(fmaxf(whi[0] - wlo[0], whi[1] - wlo[1]), whi[2] - wlo[2]);
-    return span > 0.0f && wide > SKY_DISH_WIDE && fabsf(lo[0] + hi[0]) < 0.2f * span && fabsf(lo[2] + hi[2]) < 0.2f * span &&
-        hi[1] - lo[1] < 0.4f * span && hi[1] <= 0.02f * span;
+    if (!(span > 0.0f && hi[1] - lo[1] < 0.4f * span && hi[1] <= 0.02f * span))
+        return 0;
+    if (!(wide > SKY_DISH_WIDE))
+        return 2;
+    return (fabsf(lo[0] + hi[0]) < 0.2f * span && fabsf(lo[2] + hi[2]) < 0.2f * span) || cloud_over_camera(d, W) ? 1 : 2;
+}
+
+/* A cloud dish was drawn with this texture: kept, in place of the one longest unseen, for its parts (cloud_known) */
+static void cloud_note(const GfxTex* tex)
+{
+    uint32_t old = 0;
+    for (uint32_t i = 0; i < SKY_CLOUD_TEX; ++i)
+    {
+        if (g.cloud_tex[i] == tex)
+        {
+            g.cloud_at[i] = g.scene;
+            return;
+        }
+        if (g.scene - g.cloud_at[i] > g.scene - g.cloud_at[old])
+            old = i;
+    }
+    g.cloud_tex[old] = tex, g.cloud_at[old] = g.scene;
+}
+
+/* A cloud dish was drawn with this texture in one of the last SKY_CLOUD_KEEP scenes (a dish's parts come before it in the
+ * frame; once its model is let go and the texture's memory is another's, no dish says so again) */
+static int cloud_known(const GfxTex* tex)
+{
+    for (uint32_t i = 0; i < SKY_CLOUD_TEX; ++i)
+        if (g.cloud_tex[i] == tex)
+            return g.scene - g.cloud_at[i] <= SKY_CLOUD_KEEP;
+    return 0;
 }
 
 int sky_hides(const GfxDraw* d, uint32_t nverts, const float* view, const float* world)
 {
-    return g.clouds_drawn && !g.set.gameclouds && is_cloud_dish(d, nverts, view, world);
+    if (!g.clouds_drawn || g.set.gameclouds)
+        return 0;
+    const int is = is_cloud_dish(d, nverts, view, world);
+    if (is == 1 && d->tex[0])
+        cloud_note(d->tex[0]);
+    return is == 1 || (is == 2 && d->tex[0] && cloud_known(d->tex[0]));
 }
 
 #define SKY_OBJECT_FAR 500.0f /* the game's sun and moon are 900 to 1000 yalms from the camera; its effects within 500 */

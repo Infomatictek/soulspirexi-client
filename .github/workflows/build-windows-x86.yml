@@ -2,11 +2,8 @@ name: Windows x86 MSVC Release Build
 
 on:
   push:
-    branches:
-      - '**'
     tags:
       - 'v*'
-  pull_request:
   workflow_dispatch:
 
 permissions:
@@ -115,8 +112,6 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "VanaCore.GfxTest build failed with exit code $LASTEXITCODE" }
           "gfx_test_build=passed" >> $env:GITHUB_OUTPUT
 
-
-
           $vsPath = "${{ steps.toolchain.outputs.vs_path }}"
           $vsDevCmd = Join-Path $vsPath "Common7\Tools\VsDevCmd.bat"
           if (-not (Test-Path -LiteralPath $vsDevCmd)) { throw "Missing VsDevCmd.bat at $vsDevCmd" }
@@ -176,6 +171,7 @@ jobs:
             'THIRD_PARTY_NOTICES.md',
             'licenses\LICENSE-NVIDIA-DLSS.txt',
             'licenses\LICENSE-AMD-FSR-SDK.md',
+            'licenses\LICENSE-Mbed-TLS.txt',
             'vanacore.example.ini',
             'scripts\boot.txt'
           )
@@ -246,8 +242,8 @@ jobs:
             generated_utc = $builtUtc
             upstream_base = [ordered]@{
               repository = "https://github.com/CatsAndBoats/VanaCore"
-              release_tag = "v0.9.47"
-              pinned_commit = "79a4c6f668fbe9260bf9c5e55f22192b70adaead"
+              release_tag = "v0.9.57"
+              pinned_commit = "e5ff4dd5027832823502f2cdf2c2dcda6b3db739"
               base_version = $baseVer
               license = "GPL-3.0-or-later with Section 7 permissions and Term 4"
             }
@@ -284,6 +280,7 @@ jobs:
               }
             )
             vendored_source_dependencies = @(
+              [ordered]@{ name = "Mbed TLS 4.2.0 with TF-PSA-Crypto"; path = "third_party/mbedtls"; license = "Apache-2.0 (licenses/LICENSE-Mbed-TLS.txt)" },
               [ordered]@{ name = "LuaJIT"; path = "third_party/luajit"; license = "MIT" },
               [ordered]@{ name = "LuaSocket"; path = "third_party/luasocket"; license = "MIT" },
               [ordered]@{ name = "SQLite (amalgamation)"; path = "third_party/sqlite"; license = "Public Domain" },
@@ -308,8 +305,8 @@ jobs:
             repository = "${{ github.repository }}"
             ref_name = "${{ github.ref_name }}"
             commit_sha = $fullSha
-            upstream_release_tag = "v0.9.47"
-            upstream_pinned_commit = "79a4c6f668fbe9260bf9c5e55f22192b70adaead"
+            upstream_release_tag = "v0.9.57"
+            upstream_pinned_commit = "e5ff4dd5027832823502f2cdf2c2dcda6b3db739"
             base_version = $baseVer
             solution = "VanaCore.sln"
             solution_configuration = "Release|x86 (Launcher/Core/Gfx/Tests=Win32; VanaCore.Dlss=x64)"

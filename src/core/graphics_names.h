@@ -58,15 +58,15 @@ static void read_names(When when)
     g_names.bazaar_x = number(L"nameplates.bazaar.x", 4.0f, -100.0f, 100.0f);
     g_names.bazaar_y = number(L"nameplates.bazaar.y", -7.0f, -100.0f, 100.0f);
     g_names.bazaar_size = number(L"nameplates.bazaar.size", 1.0f, 0.25f, 4.0f);
-    // nameplates.pearl.shape=16:9 | 4:3 | game | <w:h>: the pearl's and the bag's width over their height on the screen, the same in any window (game: as the game draws them, stretching with the window)
-    const std::wstring pearl_shape = read(L"graphics", L"nameplates.pearl.shape", L"16:9");
-    g_names.pearl_shape = 16.0f / 9.0f;
+    // nameplates.pearl.shape=auto | 16:9 | 4:3 | 1:1 | game | <w:h>: the pearl's, the bag's and the stars' width over their height on the screen, the same in any window (auto, -1: the shape their art is drawn for, measured from the DAT; game: as the game draws them, stretching with the window)
+    const std::wstring pearl_shape = read(L"graphics", L"nameplates.pearl.shape", L"auto");
+    g_names.pearl_shape = -1.0f;
     if (_wcsicmp(pearl_shape.c_str(), L"game") == 0)
         g_names.pearl_shape = 0.0f;
     else if (const float shape = parse_shape(pearl_shape); shape > 0.0f)
         g_names.pearl_shape = shape;
-    else
-        log::write(L"Graphics: nameplates.pearl.shape=%ls isn't game or a shape (16:9); 16:9", pearl_shape.c_str());
+    else if (_wcsicmp(pearl_shape.c_str(), L"auto") != 0)
+        log::write(L"Graphics: nameplates.pearl.shape=%ls isn't auto, game or a shape (16:9); auto", pearl_shape.c_str());
     g_names.centre = flag(L"nameplates.center", true);
     g_names.characters_only = flag(L"nameplates.characteronly", true);
     g_names.plate_x = number(L"nameplates.plate.x", 0.0f, -100.0f, 100.0f);
@@ -89,7 +89,8 @@ static void read_names(When when)
     // (not [client] truefont.disable's: that's the interface's areas alone; the names and damage numbers keep their own
     // switches, 2026-11-09)
     const std::wstring font = read(L"graphics", L"nameplates.font", L"game");
-    g_names.sharp = _wcsicmp(font.c_str(), L"sharp") == 0;
+    g_want_sharp_names = _wcsicmp(font.c_str(), L"sharp") == 0;
+    g_names.sharp = g_want_sharp_names && !xihdui::yielding;
     if (_wcsicmp(font.c_str(), L"sharp") != 0 && _wcsicmp(font.c_str(), L"game") != 0)
         log::write(L"Graphics: nameplates.font=%ls isn't game or sharp; game", font.c_str());
     // its font, as every True Font area's: its own, else the default font ([client] truefont.family)

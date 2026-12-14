@@ -26,6 +26,7 @@
 #include "../gfx_backend.h"
 #include "../gfx_shared.h"
 #include "../snow.h"
+#include "../sand.h"
 #include "../birds.h"
 #include "../sky.h"
 #include "../vanacore_gfx.h"
@@ -472,6 +473,12 @@ void user32_desktop_mode(uint32_t* w, uint32_t* h, uint32_t* hz)
         *w = (uint32_t)GetSystemMetrics(SM_CXSCREEN), *h = (uint32_t)GetSystemMetrics(SM_CYSCREEN), *hz = 60;
 }
 
+uint32_t user32_primary_monitor(void)
+{
+    const POINT origin = { 0, 0 };
+    return (uint32_t)(uintptr_t)MonitorFromPoint(origin, MONITOR_DEFAULTTOPRIMARY);
+}
+
 void user32_set_ui_aspect(float aspect) { g_ui_aspect = aspect; }
 
 void user32_set_window_size(uint32_t w, uint32_t h) { g_made_w = w, g_made_h = h; }
@@ -671,10 +678,16 @@ const unsigned char* vanacore_gfx_occl_result(unsigned* gen, unsigned* seq, unsi
 unsigned vanacore_gfx_occl_gen(void) { return g_gfx_occl.gen; }
 void vanacore_gfx_set_characters(const float* xyzr, unsigned count) { d3d8_set_characters(xyzr, count); }
 void vanacore_gfx_set_character_players(const unsigned char* players, unsigned count) { d3d8_set_character_players(players, count); }
+void vanacore_gfx_set_character_ids(const unsigned* ids, unsigned count) { d3d8_set_character_ids(ids, count); }
 void vanacore_gfx_set_zone_lights(const float* lights, unsigned count, const float* places, unsigned nplaces)
 {
     gfx_zone_lights_set(lights, count, places, nplaces);
 }
+void vanacore_gfx_set_placed_lights(const float* lights, unsigned count) { gfx_placed_lights_set(lights, count); }
+unsigned vanacore_gfx_lamp_flames(float* out, unsigned most) { return gfx_lamp_flames(out, most); }
+void vanacore_gfx_seed_lamp_flames(const float* xyz, unsigned count) { gfx_lamp_flames_seed(xyz, count); }
+void vanacore_gfx_lamp_hours(int lit) { gfx_lamp_flames_hours(lit); }
+void vanacore_gfx_set_lamp_weather(float dark) { gfx_lamp_weather_set(dark); }
 void vanacore_gfx_set_zonelines(const float* boxes, unsigned count, const float color[4], unsigned style, int glow,
                                 float height, float size, float fade)
 {
@@ -692,6 +705,7 @@ void vanacore_gfx_set_moghouse(int in) { d3d8_set_moghouse(in); }
 void vanacore_gfx_set_fixed_light(int on) { d3d8_set_fixed_light(on); }
 void vanacore_gfx_set_warping(int on) { d3d8_set_warping(on); }
 void vanacore_gfx_set_vana_minute(float minute) { d3d8_set_vana_minute(minute); }
+void vanacore_gfx_set_in_sub_area(int in) { d3d8_set_in_sub_area(in); }
 void vanacore_gfx_set_hide_game_shadows(int on) { d3d8_set_hide_game_shadows(on); }
 void vanacore_gfx_set_fill_mode(int mode) { d3d8_set_fill_mode(mode); }
 void vanacore_gfx_set_untextured(int on) { d3d8_set_untextured(on); }
@@ -731,6 +745,7 @@ void vanacore_gfx_set_grass_zone(int zone)
     d3d8_set_grass_zone(zone);
     floors_set_zone(zone); /* the reflections' floors layer lets a zone's floors go as the zone changes (floors.c) */
     snow_set_zone(zone);   /* ... and the snow's trails (snow.c) */
+    sand_set_zone(zone);   /* ... and the sand (sand.c) */
     birds_set_zone(zone);  /* ... and the birds in the sky (birds.c) */
     zonemesh_set_zone(zone); /* ... and the sun's shadows the zone's own meshes (zonemesh.c) */
 }
@@ -759,8 +774,15 @@ void vanacore_gfx_set_grass_floors(const VanaFloors* in)
     grass_set_floors(&f);
     floors_set(&f); /* ... and the reflections' layer of them (floors.c) */
     snow_set_floors(&f); /* ... and the snow ground for the footprints (snow.c) */
+    sand_set_floors(&f); /* ... and the sand ground (sand.c) */
     d3d8_set_water_floors(&f); /* ... and the deep water's surface for VanaCore's water (d3d8_water.h) */
 }
+void vanacore_gfx_set_sand_floors(const VanaFloors* in)
+{
+    const GrassFloors f = floors_of(in);
+    sand_set_floors(&f);
+}
+int vanacore_gfx_sand_floors_wanted(void) { return sand_floors_wanted(); }
 void vanacore_gfx_show_collision(int on) { floors_show_collision(on); }
 void vanacore_gfx_set_collision(const VanaFloors* in)
 {
@@ -773,6 +795,13 @@ void vanacore_gfx_set_snow(const VanaSnow* in)
     const SnowSettings s = { in->enabled, in->depth, in->strength, in->fade, in->sink, in->soft, in->sand };
     snow_configure(&s);
 }
+void vanacore_gfx_set_sand(const VanaSand* in)
+{
+    const SandSettings s = { in->enabled, in->ripples, in->depth, in->glints, in->prints, in->fade, in->kick, in->drift,
+        in->shimmer, in->wet, in->quality, in->view, in->haze, in->glow, in->twisters, in->grain };
+    sand_configure(&s);
+}
+int vanacore_gfx_sand_here(void) { return sand_here(); }
 void vanacore_gfx_set_birds(const VanaBirds* in)
 {
     BirdsSettings s = { in->enabled, in->range, in->brightness, in->swarm, { 0 }, { 0 }, { 0 }, { 0 }, { 0 },
@@ -808,7 +837,8 @@ void vanacore_gfx_birds_count(unsigned* birds, unsigned* flocks) { birds_count(b
 void vanacore_gfx_set_sky(const VanaSky* in)
 {
     const SkySettings s = { in->enabled, in->log, in->clouds, in->amount, in->speed, in->size, in->brightness, in->height,
-        in->streaks, in->gameclouds, in->below, in->hide_upper, in->below_sun, in->below_streaks };
+        in->streaks, in->gameclouds, in->below, in->hide_upper, in->below_sun, in->below_streaks, in->cloudlets, in->veils,
+        in->sunset };
     sky_configure(&s);
 }
 void vanacore_gfx_sky_weather(int weather) { sky_weather(weather); }
@@ -844,7 +874,7 @@ void vanacore_gfx_set_zone_weathers(uint32_t mask) { d3d8_set_zone_weathers(mask
 void vanacore_gfx_set_weather_fx(const VanaWeather* in)
 {
     WeatherSettings s = { in->on, { 0 }, in->preview, in->wind_dir, in->wind, in->drift, in->fixed,
-                          in->settle, in->settle_cover, in->settle_chars, in->settle_build, in->settle_melt, in->prints, in->prints_fill, in->paths, in->paths_fill, in->relief, in->relief_scale, in->bright, in->settle_in, in->settle_zones };
+                          in->settle, in->settle_cover, in->settle_chars, in->settle_build, in->settle_melt, in->prints, in->prints_fill, in->paths, in->paths_fill, in->relief, in->relief_scale, in->bright, in->settle_in, in->settle_zones, in->canopy_start, in->canopy_end, in->relief_start, in->relief_end };
     for (int i = 0; i < WX_KINDS; ++i)
         s.amount[i] = in->amount[i];
     d3d8_set_weather_fx(&s);

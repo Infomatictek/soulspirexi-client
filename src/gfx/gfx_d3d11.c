@@ -1786,7 +1786,11 @@ typedef struct Caster
     uint8_t cull;                  /* its D3DCULL, and whether srv and samp hold every stage's (not an alpha test's alone): */
     uint8_t textured;              /* for the water's mirror, which draws it again in colour (gfx_d3d11_mirror.h) */
     float clip0[4];                /* its first vertex's clip-space position: where it stands (sun_cache_update) */
+    float ball[4], ball_r;         /* a moving one's bounds (has_ball, draw_ball): its centre in clip space, its radius in world units */
+    uint8_t has_ball, ball_map;    /* (ball_map: the innermost map that drew it, the Debug view's 38: gfx_sun_ball_show.h) */
 } Caster;
+#include "gfx_sun_ball.h" /* draw_ball: a moving caster's bounds, which the sun's maps cull it by (sun_ball_out) */
+#include "gfx_sun_ball_show.h" /* the Debug view's 38: the balls and the maps that drew them */
 static int mirror_wanted(void); /* gfx_d3d11_mirror.h: the water asks for the mirror, so the casters are kept for it too */
 
 static Caster* g_casters;
@@ -2213,6 +2217,8 @@ static void draw_main(const GfxDraw* d)
     {
         rec->dead = 0;
         rec->has_clip0 = rec->fixed && (uint8_t)gfx_draw_clip0(d, rec->clip0);
+        rec->has_ball = !rec->fixed && (uint8_t)draw_ball(d, rec->ball, &rec->ball_r);
+        rec->ball_map = BALL_NONE;
         snap_note(d, rec);
     }
 }
@@ -2545,9 +2551,9 @@ typedef struct FxU
         lmatm[16], smapm[4], smapm2[4], // cppcheck-suppress unusedStructMember ; Direct3D 12's middle map (sun_mid): 0 here; smapm2[2] sun_handoff
         toon4[4], /* the lines on VanaCore's grass (gfx_grass_lines) */
         rtx[4], rbf[4], // cppcheck-suppress unusedStructMember ; Direct3D 12's ray-traced reflections' blur and relief fade: 0 here
-        slc[4], slight[GFX_SPELL_LIGHTS][4], // cppcheck-suppress unusedStructMember ; Direct3D 12's spell lights (elight_spell): 0 here
-        llc[4], llc2[4], llight[GFX_LAMP_LIGHTS + GFX_ZONE_LIGHTS][4], lchar[GFX_LAMP_CHARS][4], llc3[4], lcol[GFX_ZONE_LIGHTS][4], lsm[10][4], // cppcheck-suppress unusedStructMember ; Direct3D 12's lamp lights (elight_lamp): 0 here
-        snow[4], snowx[4], snowy[4], snowz[4], snowc[4], snowm[4], snowe[GFX_SNOW_ENTS][4], snowp[4], snowq[4], snowb[4], // cppcheck-suppress unusedStructMember ; Direct3D 12's settling snow (gfx_d3d12_snow_hlsl.h): 0 here
+        lpos[GFX_POINT_LIGHTS][4], lcolr[GFX_POINT_LIGHTS][4], lsha[GFX_POINT_LIGHTS][4], // cppcheck-suppress unusedStructMember ; Direct3D 12's point lights: 0 here
+        llc2[4], lchar[GFX_LAMP_CHARS][4], llc3[4], lsm[10][4], // cppcheck-suppress unusedStructMember ; their layer and characters: 0 here
+        snow[4], snowx[4], snowy[4], snowz[4], snowc[4], snowm[4], snowe[GFX_SNOW_ENTS][4], snowp[4], snowq[4], snowb[4], snowfade[4], // cppcheck-suppress unusedStructMember ; Direct3D 12's settling snow (gfx_d3d12_snow_hlsl.h): 0 here
         smap3[4], smapn3[4], smapm3[4], // cppcheck-suppress unusedStructMember ; Direct3D 12's maps' squares in their still layers (sun_square): 0 here, the maps drawn whole
         smapc[4], smapl[4]; // cppcheck-suppress unusedStructMember ; Direct3D 12's characters' shadows' own softness (sun_soft_movers): 0 here, no layers to tell them by
 } FxU;
@@ -2985,7 +2991,23 @@ static char* fx_source(void)
     return out;
 }
 
-static void up_build(const char* src);
+#define UP_SHADERS 7
+static int up_shaders(GfxFxShader* list, const char* src, ID3DBlob** blobs); /* up_build's, for fx_build's list */
+static void up_build(ID3DBlob* const* blobs);
+
+/* one shader of fx_build's list (gfx_fx_compile_all) */
+static void fx_shader(GfxFxShader* s, const char* src, const char* entry, ID3DBlob** out)
+{
+    s->src = src, s->entry = entry, s->target = strcmp(entry, "fx_vs") ? "ps_5_0" : "vs_5_0";
+    s->words = gfx_fx_words(entry), s->out = (void**)out;
+}
+
+/* ... compiled on gfx_fx_compile_all's threads */
+static void* fx_compile_one(const char* src, const char* entry, const char* target, void* ctx)
+{
+    (void)ctx;
+    return compile(src, entry, target);
+}
 
 /* the functions: on the thread pool the first time a scene asks (the game never waits for the
  * compiler), or in place for the tests */
@@ -2995,29 +3017,37 @@ static void fx_build(void)
     char* src = fx_source();
     if (!src)
         fprintf(stderr, "[recomp] gfx: the scene effects' HLSL isn't in the form Direct3D 11's registers were fitted to\n");
-    /* the vertex shader, each pixel shader but FX_MIP's, then up_build's seven */
-    InterlockedExchange(&g_fx.step, 0);
-    InterlockedExchange(&g_fx.steps, FX_NPS + 7);
-    InterlockedExchangePointer(&g_fx.at, (PVOID)gfx_fx_words("fx_vs"));
-    ID3DBlob* b = src ? compile(src, "fx_vs", "vs_5_0") : NULL;
-    int ok = b && SUCCEEDED(ID3D11Device_CreateVertexShader(g_dev, ID3D10Blob_GetBufferPointer(b), ID3D10Blob_GetBufferSize(b), NULL, &g_fx.vs));
-    if (b)
-        ID3D10Blob_Release(b);
-    InterlockedIncrement(&g_fx.step);
-    for (int i = 0; ok && i < FX_NPS; ++i)
+    /* every shader first, side by side (each D3DCompile most of a second, and this back end keeps none on disk): the vertex
+     * shader, each pixel shader but FX_MIP's, then up_build's seven; then each made into Direct3D 11's */
+    ID3DBlob *vs = NULL, *ps[FX_NPS] = { 0 }, *up[UP_SHADERS] = { 0 };
+    GfxFxShader list[FX_NPS + UP_SHADERS + 1];
+    int n = 0;
+    if (src)
     {
-        if (i == FX_MIP)
-            continue;
-        InterlockedExchangePointer(&g_fx.at, (PVOID)gfx_fx_words(FX_ENTRY[i]));
-        b = compile(src, FX_ENTRY[i], "ps_5_0");
-        ok = b && SUCCEEDED(ID3D11Device_CreatePixelShader(g_dev, ID3D10Blob_GetBufferPointer(b), ID3D10Blob_GetBufferSize(b), NULL,
-                      &g_fx.ps[i]));
-        if (b)
-            ID3D10Blob_Release(b);
-        InterlockedIncrement(&g_fx.step);
+        fx_shader(&list[n++], src, "fx_vs", &vs);
+        for (int i = 0; i < FX_NPS; ++i)
+            if (i != FX_MIP)
+                fx_shader(&list[n++], src, FX_ENTRY[i], &ps[i]);
+        n += up_shaders(&list[n], src, up);
     }
+    InterlockedExchange(&g_fx.step, 0);
+    InterlockedExchange(&g_fx.steps, FX_NPS + UP_SHADERS);
+    gfx_fx_compile_all(list, n, fx_compile_one, NULL, &g_fx.step, &g_fx.at);
+    int ok = vs && SUCCEEDED(ID3D11Device_CreateVertexShader(g_dev, ID3D10Blob_GetBufferPointer(vs), ID3D10Blob_GetBufferSize(vs), NULL, &g_fx.vs));
+    for (int i = 0; ok && i < FX_NPS; ++i)
+        if (i != FX_MIP)
+            ok = ps[i] && SUCCEEDED(ID3D11Device_CreatePixelShader(g_dev, ID3D10Blob_GetBufferPointer(ps[i]), ID3D10Blob_GetBufferSize(ps[i]),
+                              NULL, &g_fx.ps[i]));
     if (ok)
-        up_build(src); /* FSR's passes, from the same HLSL */
+        up_build(up); /* FSR's passes, from the same HLSL */
+    if (vs)
+        ID3D10Blob_Release(vs);
+    for (int i = 0; i < FX_NPS; ++i)
+        if (ps[i])
+            ID3D10Blob_Release(ps[i]);
+    for (int i = 0; i < UP_SHADERS; ++i)
+        if (up[i])
+            ID3D10Blob_Release(up[i]);
     InterlockedExchangePointer(&g_fx.at, NULL);
     free(src);
     gfx_fx_build_end(ok);
@@ -3931,6 +3961,40 @@ static int beyond_map(const SunCascade* k, const float at[3])
     return fabsf(x) > edge || fabsf(y) > edge;
 }
 
+/* The sharp map's cascade while the far map is drawn (sun_map; NULL none), and where its fading edge starts (sun_look's
+ * u.smapm2.z): what moves inside it is looked for there alone (as gfx_d3d12.c's gfx_sun_inner.h, which has the why) */
+static const SunCascade* g_sun_inner;
+static float g_sun_inner_start;
+static const float* g_sun_light = NULL; /* (sun_map's light, toward the sun) */
+
+/* a moving caster with its ball (draw_ball) left out of map k: past its sides, or (g_sun_inner) its square and its shadow, to the
+ * ground under it and SUN_INNER_DROP past, inside where the sharp map alone is looked in. L: the light, toward the sun */
+#define SUN_INNER_DROP 12.0f
+static int sun_ball_out(const Caster* c, const SunCascade* k, const float* clip_world, const float* L)
+{
+    float w[4], at[3], m[3];
+    for (int j = 0; j < 4; ++j)
+        w[j] = c->ball[0] * clip_world[j] + c->ball[1] * clip_world[4 + j] + c->ball[2] * clip_world[8 + j] + c->ball[3] * clip_world[12 + j];
+    if (!c->has_ball || c->fixed || !(fabsf(w[3]) > 1e-20f) || !(k->across > 0.0f))
+        return 0;
+    for (int j = 0; j < 3; ++j)
+        at[j] = w[j] / w[3];
+    for (int j = 0; j < 2; ++j)
+        m[j] = at[0] * k->S[j] + at[1] * k->S[4 + j] + at[2] * k->S[8 + j] + k->S[12 + j];
+    const float edge = 1.0f + 2.0f * c->ball_r / k->across;
+    if (fabsf(m[0]) > edge || fabsf(m[1]) > edge)
+        return 1;
+    const SunCascade* in = g_sun_inner;
+    if (!in || !(in->across > 0.0f))
+        return 0;
+    for (int j = 0; j < 3; ++j)
+        m[j] = at[0] * in->S[j] + at[1] * in->S[4 + j] + at[2] * in->S[8 + j] + in->S[12 + j];
+    m[2] *= in->range;
+    const float r = c->ball_r, run = 2.0f * r / fmaxf(L[1], 0.29f) + SUN_INNER_DROP, pen = 1.0f + fmaxf(g_fxs.sun_soft, 0.0f) * run;
+    const float es = fmaxf(fabsf(m[0]), fabsf(m[1])) + (r + pen) / (0.5f * in->across);
+    return es <= g_sun_inner_start && m[2] - r >= 0.0f && m[2] + r + run < in->range;
+}
+
 /* the casters into one cascade's map: this frame's, and the zone's kept from before (cache); chars 1, this frame's
  * characters alone (as gfx_d3d12.c's) */
 static uint32_t sun_draw(SunMap* m, const GfxScene* s, const float* invP, const float* invV, const SunCascade* k, int cache,
@@ -3972,11 +4036,12 @@ static uint32_t sun_draw(SunMap* m, const GfxScene* s, const float* invP, const 
             if (cs->dead || ((chars || g_fxs.sun_casters == 1.0f) && cs->fixed) || (!chars && g_fxs.sun_casters == 2.0f && !cs->fixed))
                 continue;
             float at[3];
-            if (caster_at(cs, clip_world, at) && beyond_map(k, at))
+            if ((caster_at(cs, clip_world, at) && beyond_map(k, at)) || sun_ball_out(cs, k, clip_world, g_sun_light))
             {
                 g_sst.culled++;
                 continue;
             }
+            ball_drawn(cs);
         }
         else
         {
@@ -4379,41 +4444,32 @@ static void up_say(int state, const char* why)
     }
 }
 
-/* fx_build's, with the effects' own: the passes FSR needs from the same HLSL (on the thread pool) */
-static void up_build(const char* src)
+/* fx_build's, with the effects' own: the passes FSR needs from the same HLSL, then FSR 1's (up_fsr1_run: without them FSR
+ * 1 is off, nothing else) */
+static const char* const UP_ENTRY[UP_SHADERS] = { "fx_dlssz", "fx_dlssmv", "fx_dlssc", "fx_mip", "fx_depthup", "fx_easu", "fx_rcas" };
+
+/* ... their shaders, for fx_build to compile with the effects' (gfx_fx_compile_all) into blobs. How many put in list. */
+static int up_shaders(GfxFxShader* list, const char* src, ID3DBlob** blobs)
 {
-    static const char* const entry[5] = { "fx_dlssz", "fx_dlssmv", "fx_dlssc", "fx_mip", "fx_depthup" };
-    ID3D11PixelShader** ps[5] = { &g_up.ps_z, &g_up.ps_mv, &g_up.ps_color, &g_up.ps_copy, &g_up.ps_zup };
-    for (int i = 0; i < 5; ++i)
+    for (int i = 0; i < UP_SHADERS; ++i)
+        fx_shader(&list[i], src, UP_ENTRY[i], &blobs[i]);
+    return UP_SHADERS;
+}
+
+/* ... made into Direct3D 11's (on the thread pool) */
+static void up_build(ID3DBlob* const* blobs)
+{
+    ID3D11PixelShader** ps[UP_SHADERS] = { &g_up.ps_z, &g_up.ps_mv, &g_up.ps_color, &g_up.ps_copy, &g_up.ps_zup, &g_up.ps_easu,
+                                           &g_up.ps_rcas };
+    for (int i = 0; i < UP_SHADERS; ++i)
     {
-        InterlockedExchangePointer(&g_fx.at, (PVOID)gfx_fx_words(entry[i]));
-        ID3DBlob* b = src ? compile(src, entry[i], "ps_5_0") : NULL;
+        ID3DBlob* b = blobs[i];
         if (!b || FAILED(ID3D11Device_CreatePixelShader(g_dev, ID3D10Blob_GetBufferPointer(b), ID3D10Blob_GetBufferSize(b), NULL,
                       ps[i])))
         {
             *ps[i] = NULL;
-            fprintf(stderr, "[recomp] gfx: FSR (Direct3D 11): %s didn't compile\n", entry[i]);
+            fprintf(stderr, "[recomp] gfx: FSR%s (Direct3D 11): %s didn't compile\n", i >= 5 ? " 1" : "", UP_ENTRY[i]);
         }
-        if (b)
-            ID3D10Blob_Release(b);
-        InterlockedIncrement(&g_fx.step);
-    }
-    /* FSR 1's (up_fsr1_run): without them FSR 1 is off, nothing else */
-    static const char* const fsr1[2] = { "fx_easu", "fx_rcas" };
-    ID3D11PixelShader** ps1[2] = { &g_up.ps_easu, &g_up.ps_rcas };
-    for (int i = 0; i < 2; ++i)
-    {
-        InterlockedExchangePointer(&g_fx.at, (PVOID)gfx_fx_words(fsr1[i]));
-        ID3DBlob* b = src ? compile(src, fsr1[i], "ps_5_0") : NULL;
-        if (!b || FAILED(ID3D11Device_CreatePixelShader(g_dev, ID3D10Blob_GetBufferPointer(b), ID3D10Blob_GetBufferSize(b), NULL,
-                      ps1[i])))
-        {
-            *ps1[i] = NULL;
-            fprintf(stderr, "[recomp] gfx: FSR 1 (Direct3D 11): %s didn't compile\n", fsr1[i]);
-        }
-        if (b)
-            ID3D10Blob_Release(b);
-        InterlockedIncrement(&g_fx.step);
     }
 }
 
@@ -5436,17 +5492,26 @@ static int sun_map(const GfxScene* s, const float* L, FxU* u)
     sun_fit(s, invV, L, 0.5f, dfar, SUN_MAP, NULL, &cfar);
     if (!sun_target(&g_fx.smap, SUN_MAP))
         return 0;
+    /* the sharp map fitted first: the far map leaves out what moves inside it (sun_ball_out) */
+    const uint32_t nsize = sun_size(g_fxs.sun_detail);
+    const int sharp = dnear >= 2.0f && sun_target(&g_fx.smapn, nsize);
+    if (sharp)
+        sun_fit(s, invV, L, 0.5f, dnear, nsize, &cfar, &cnear);
+    g_sun_light = L, g_sun_inner = sharp ? &cnear : NULL;
+    g_sun_inner_start = 0.95f - fminf(fmaxf(g_fxs.sun_handoff, 0.05f), 0.9f);
+    g_ball_which = BALL_FAR;
     uint32_t drawn = sun_draw(&g_fx.smap, s, invP, invV, &cfar, 1, 0);
+    g_sun_inner = NULL, g_ball_which = BALL_NONE;
     memcpy(u->lmat, cfar.lmat, 64);
     u->smap[1] = cfar.texel, u->smap[2] = cfar.bias, u->smap[3] = cfar.soft;
     u->smap2[0] = cfar.slope, u->smap2[3] = cfar.range;
     u->smapn2[1] = 0.0f;
     g_fx.st_near_r = 0.0f;
-    const uint32_t nsize = sun_size(g_fxs.sun_detail);
-    if (dnear >= 2.0f && sun_target(&g_fx.smapn, nsize))
+    if (sharp)
     {
-        sun_fit(s, invV, L, 0.5f, dnear, nsize, &cfar, &cnear);
-        sun_draw(&g_fx.smapn, s, invP, invV, &cnear, 1, 0);
+        g_ball_which = BALL_SHARP;
+        drawn += sun_draw(&g_fx.smapn, s, invP, invV, &cnear, 1, 0);
+        g_ball_which = BALL_NONE;
         memcpy(u->lmatn, cnear.lmat, 64);
         u->smapn[0] = cnear.texel, u->smapn[1] = cnear.bias, u->smapn[2] = cnear.soft, u->smapn[3] = cnear.slope;
         u->smapn2[0] = cnear.range, u->smapn2[1] = 1.0f, u->smapm2[2] = 0.95f - fminf(fmaxf(g_fxs.sun_handoff, 0.05f), 0.9f);
@@ -5455,7 +5520,13 @@ static int sun_map(const GfxScene* s, const float* L, FxU* u)
     g_fx.st_across = cfar.across;
     g_fx.st_cached = g_ncache;
     g_fx.st_far_r = 0.5f * cfar.across, g_fx.st_reach = dnear, g_fx.st_to = to;
+    ball_show_take(g_casters, g_ncasters, invP);
     return drawn != 0;
+}
+
+int gfx11_sun_balls(float* out, int max)
+{
+    return ball_show_read(out, max);
 }
 
 void gfx_trace_dump(const char* path)
@@ -5591,6 +5662,8 @@ int gfx_sky(const GfxSky* s)
     return 0;
 }
 GfxTex* gfx_sky_copy(int want) { return (void)want, NULL; } /* (the water's sky: none here) */
+void gfx_seen_begin(void) {} /* (not asked here: gfx_d3d12_seen.h; everything is taken as seen) */
+uint32_t gfx_seen_end(void) { return 0; }
 /* gfx.h: VanaCore's world timed apart on the GPU: Direct3D 11 has no frame profile */
 int gfx_work_part(int work, int was) { return (void)work, (void)was, 0; }
 
@@ -5656,7 +5729,8 @@ void gfx_scene_world_depth(GfxTex* depth)
  * drawn against; the colour copy is a plain sampled texture of the target's format (gfx_copy wants the formats the same) */
 static GfxTex *g_snap_color, *g_snap_depth;
 static uint32_t g_snap_serial; /* the frame (g_serial) the copies were last taken in: fx_ao's water mask (GfxScene.water_noshadow) */
-int gfx_scene_snapshot(GfxTex* color, GfxTex** colour_copy, GfxTex** depth_copy, uint32_t* w, uint32_t* h)
+static GfxTex *g_snap2_color, *g_snap2_depth; /* gfx_scene_snapshot2's pair */
+static int snap_take(GfxTex* color, GfxTex** keep_color, GfxTex** keep_depth, GfxTex** colour_copy, GfxTex** depth_copy, uint32_t* w, uint32_t* h)
 {
     *colour_copy = *depth_copy = NULL, *w = *h = 0;
     if (!g_dev || !color || color->type != GFX_TEX_2D || color->use != GFX_USE_RT)
@@ -5664,23 +5738,35 @@ int gfx_scene_snapshot(GfxTex* color, GfxTex** colour_copy, GfxTex** depth_copy,
     GfxTex* depth = color->depth_seen;
     if (!depth || depth->use != GFX_USE_DEPTH || depth->type != GFX_TEX_2D || depth->w != color->w || depth->h != color->h || !depth->srv)
         return 0;
-    if (!g_snap_color || g_snap_color->w != color->w || g_snap_color->h != color->h || g_snap_color->dxfmt != color->dxfmt)
+    if (!*keep_color || (*keep_color)->w != color->w || (*keep_color)->h != color->h || (*keep_color)->dxfmt != color->dxfmt)
     {
-        gfx_tex_destroy(g_snap_color);
-        g_snap_color = gfx_tex_create(GFX_TEX_2D, color->fmt, color->w, color->h, 1, GFX_USE_SAMPLE);
+        gfx_tex_destroy(*keep_color);
+        *keep_color = gfx_tex_create(GFX_TEX_2D, color->fmt, color->w, color->h, 1, GFX_USE_SAMPLE);
     }
-    if (!g_snap_depth || g_snap_depth->w != depth->w || g_snap_depth->h != depth->h || g_snap_depth->dxfmt != depth->dxfmt)
+    if (!*keep_depth || (*keep_depth)->w != depth->w || (*keep_depth)->h != depth->h || (*keep_depth)->dxfmt != depth->dxfmt)
     {
-        gfx_tex_destroy(g_snap_depth);
-        g_snap_depth = gfx_tex_create(GFX_TEX_2D, depth->fmt, depth->w, depth->h, 1, GFX_USE_DEPTH);
+        gfx_tex_destroy(*keep_depth);
+        *keep_depth = gfx_tex_create(GFX_TEX_2D, depth->fmt, depth->w, depth->h, 1, GFX_USE_DEPTH);
     }
-    if (!g_snap_color || !g_snap_depth || !g_snap_color->srv || !g_snap_depth->srv)
+    if (!*keep_color || !*keep_depth || !(*keep_color)->srv || !(*keep_depth)->srv)
         return 0;
-    gfx_copy(color, 0, 0, 0, 0, color->w, color->h, g_snap_color, 0, 0, 0, 0);
-    gfx_copy(depth, 0, 0, 0, 0, depth->w, depth->h, g_snap_depth, 0, 0, 0, 0);
-    *colour_copy = g_snap_color, *depth_copy = g_snap_depth, *w = color->w, *h = color->h;
+    gfx_copy(color, 0, 0, 0, 0, color->w, color->h, *keep_color, 0, 0, 0, 0);
+    gfx_copy(depth, 0, 0, 0, 0, depth->w, depth->h, *keep_depth, 0, 0, 0, 0);
+    *colour_copy = *keep_color, *depth_copy = *keep_depth, *w = color->w, *h = color->h;
+    return 1;
+}
+int gfx_scene_snapshot(GfxTex* color, GfxTex** colour_copy, GfxTex** depth_copy, uint32_t* w, uint32_t* h)
+{
+    if (!snap_take(color, &g_snap_color, &g_snap_depth, colour_copy, depth_copy, w, h))
+        return 0;
     g_snap_serial = (uint32_t)g_serial;
     return 1;
+}
+/* gfx.h: a second pair of copies, for a pass that isn't the water's (Living Sand's): the first pair, and the frame it is of
+ * (g_snap_serial), stay as the water pass left them */
+int gfx_scene_snapshot2(GfxTex* color, GfxTex** colour_copy, GfxTex** depth_copy, uint32_t* w, uint32_t* h)
+{
+    return snap_take(color, &g_snap2_color, &g_snap2_depth, colour_copy, depth_copy, w, h);
 }
 
 /* Depth of field's focus distance for the scene s (as gfx_d3d12.c's): dof_focus when it's set; else, with dof_player (the

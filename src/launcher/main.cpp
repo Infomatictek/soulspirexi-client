@@ -186,9 +186,8 @@ bool read_password_stdin(std::wstring& out)
                                 needed);
             ok = true;
         }
-    }
-    if (!raw.empty())
         SecureZeroMemory(raw.data(), raw.size());
+    }
     return ok;
 }
 

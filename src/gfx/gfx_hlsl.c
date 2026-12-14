@@ -104,7 +104,7 @@ static int point_per_vertex(const GfxVsKey* k)
 
 /* the vertex function's output: what the pixel function reads. water: a zone's water tile (GfxFsKey.water) also passes
  * on where the pixel stands in the world and in view space; pool (GfxFsKey.pool), where it stands in view space */
-static void emit_vout(Sb* b, const GfxVsKey* k, int water, int pool)
+static void emit_vout(Sb* b, const GfxVsKey* k, int water, int pool, int lens)
 {
     int ntex = k->ntex;
     const char* fl = k->flat ? "nointerpolation " : "";
@@ -124,7 +124,10 @@ static void emit_vout(Sb* b, const GfxVsKey* k, int water, int pool)
         sb_printf(b, "  float3 wp : WATP;\n  float3 wpe : WATE;\n");
     if (pool)
         sb_printf(b, "  float3 pp : POOLP;\n");
-    sb_printf(b, "  float fog : FOG;\n  float ez : EZ;\n};\n");
+    if (lens) /* the rain pass's: the cells round this one with a droplet on the lens, a bit each, and this cell (gfx_hlsl_rain.h) */
+        sb_printf(b, "  nointerpolation uint3 lens : LENS;\n");
+    sb_printf(b, "  float fog : FOG;\n  float ez : EZ;\n%s};\n",
+        k->clip ? "  float4 cd0 : SV_ClipDistance0;\n  float4 cd1 : SV_ClipDistance1;\n" : "");
 }
 
 /* v# for an element: a float4 read from its stream (shared with gfx_hlsl_shaders.c's vs.1.x) */
@@ -207,6 +210,11 @@ static int depth_only(const GfxVsKey* k) { return k->shadow && k->shadow != GFX_
  * centers' fixup is undone first: it is the camera's viewport's, not the map's. */
 void gfx_hlsl_vs_return(Sb* b, const GfxVsKey* k)
 {
+    /* the user clip planes (d3d8_clip.h), on the position before the pixel centres' fixup; not from the sun or in the mirror,
+     * which leave the distances 0: nothing cut */
+    if (k->clip && !k->shadow)
+        sb_printf(b, "  float4 cq = o.pos + float4(-o.pos.w / u.vp.z, o.pos.w / u.vp.w, 0, 0);\n"
+                     "  o.cd0 = mul(u.texm[6], cq);\n  o.cd1 = mul(u.texm[7], cq);\n");
     if (k->shadow)
         sb_printf(b, "  o.pos.x -= o.pos.w / u.vp.z;\n  o.pos.y += o.pos.w / u.vp.w;\n  o.pos = mul(sun_m, o.pos);\n");
     /* VanaCore's DLSS: the scene's draws moved by this frame's sub-pixel step (gfx_dlss_jitter, in vofs.yz;
@@ -298,7 +306,7 @@ static void emit_lighting(Sb* b, const GfxVsKey* k, int pixel, int which)
             "  float4 lit_s = saturate(float4(cs.rgb * spc, cs.a));\n");
 }
 
-static void emit_ff_vs(Sb* b, const GfxVsKey* k, int water, int pool)
+static void emit_ff_vs(Sb* b, const GfxVsKey* k, int water, int pool, int lens)
 {
     emit_vs_signature(b, k);
     for (int r = 0; r < GFX_NREGS; ++r) /* unused registers are constants the compiler drops */
@@ -311,6 +319,8 @@ static void emit_ff_vs(Sb* b, const GfxVsKey* k, int water, int pool)
             "  o.pos = float4(ndc * w, v0.z * w, w);\n"
             "  float3 pe = float3(0, 0, w);\n"
             "  o.ez = w;\n");
+        if (lens) /* the cell of the lens the vertex's quad covers is in its colour (d3d8_rain.h rain_lens_grid) */
+            sb_printf(b, "  o.lens = rain_lens_cells(floor(v5.rg * 255.0 + 0.5));\n");
     }
     else
     {
@@ -576,8 +586,8 @@ static void hgt_expr(char* out, size_t n, const char* coord)
  * hides what is behind it; the coordinates the draw then reads (vin.t0) are where the ray met the stone. With pom_shadow, a
  * few steps from there toward the sun (sun: u.tfactor for the game's own shaders, the directional light for the lit pixel
  * function) find whether a nearer stone shades it (nm_shadow).
- * T and B are the cotangent frame emit_normal_map builds (the coordinates' gradients times |det|); nm_dip how deep it ended (0
- * the stones' tops, 1 the joints' bottom) */
+ * Tg and Bg are the coordinates' gradients over the face's plane (emit_normal_map's dp1, dp2, du1, du2); nm_dip how deep it
+ * ended (0 the stones' tops, 1 the joints' bottom) */
 static void emit_pom(Sb* b, const char* sun)
 {
     char h0[160], h1[160], h2[160], h3[160];
@@ -585,10 +595,19 @@ static void emit_pom(Sb* b, const char* sun)
     hgt_expr(h1, sizeof h1, "pc");
     hgt_expr(h2, sizeof h2, "pp");
     hgt_expr(h3, sizeof h3, "ph + lO * (dh * f)");
+    /* ... by the face's own plane (Nf, from the position's gradients), not the game's normal: that is smoothed round a wall's
+     * corner, up to 45 degrees off either face near it, and the walk taken along it slid the bricks into a jumbled column down
+     * every corner (Ru'Lude, 2026-12-09). The normal map still bends the smooth one */
     sb_printf(b, "    {\n"
-                 "      float3 Tg = T / max(abs(det), 1e-24), Bg = B / max(abs(det), 1e-24);\n"
                  "      float3 V = normalize(-pe);\n"
-                 "      float vn = dot(V, Ng);\n"
+                 "      float3 Nf = cross(dp1, dp2);\n"
+                 "      Nf = dot(Nf, Nf) > 1e-36 ? normalize(Nf) : Ng;\n"
+                 "      if (dot(Nf, V) < 0.0) Nf = -Nf;\n"
+                 "      float3 q2 = cross(dp2, Nf), q1 = cross(Nf, dp1);\n"
+                 "      float qd = dot(dp1, q2);\n"
+                 "      qd = abs(qd) > 1e-24 ? qd : 1e-24;\n"
+                 "      float3 Tg = (q2 * du1.x + q1 * du2.x) / qd, Bg = (q2 * du1.y + q1 * du2.y) / qd;\n"
+                 "      float vn = dot(V, Nf);\n"
                  "      if (vn > 0.03) {\n"
                  "        float Dw = u.fogcolor.w / max(length(Tg), 1e-12);\n"
                  "        float2 dO = -float2(dot(Tg, V), dot(Bg, V)) / max(vn, 0.2) * Dw;\n"
@@ -606,7 +625,7 @@ static void emit_pom(Sb* b, const char* sun)
         h0, h1, h2);
     if (sun)
         sb_printf(b, "        float3 Ls = normalize(%s);\n"
-                     "        float ln = dot(Ls, Ng);\n"
+                     "        float ln = dot(Ls, Nf);\n"
                      "        if (ln > 0.02 && dh > 0.002) {\n"
                      "          float2 lO = float2(dot(Tg, Ls), dot(Bg, Ls)) / max(ln, 0.15) * Dw;\n"
                      "          float occ = 0.0;\n"
@@ -714,19 +733,46 @@ static void emit_fs_signature(Sb* b, const GfxFsKey* k, const GfxVsKey* vk)
          * them the texture ran straight down in streaks (Garlaige's walls, cut from the same corner of the atlas). A wall's is 0
          * exactly; a floor's falls as it's seen more edge-on, and at 0.35 pixels of the floor near the cut flipped between the
          * world's tiles and the game's as the camera turned - the floor at the player's feet moved */
+        /* ... but that was the angle between the two gradients alone, whatever their lengths: a wall a hair off plumb seen square
+         * on (one gradient along it, the other a sliver across) passed as a floor and was laid in streaks, a plumb one's rounding
+         * noise flickered over 0.03 (static), and a steep chamfer passed too. Now the surface's own normal, from the world's x,
+         * height (the next slot's z, d3d8_kerb.h uvw_begin) and z: a floor within about 47 degrees of level, Lower Jeuno's ramps
+         * (40) kept, Ru'Lude's frieze chamfers (55 and more) left to the game (2026-12-09) */
         sb_printf(b, "  g_uvr_r = float4(%s.t%d.zw, %s.t%d.xy);\n"
+                     "  float uvr_flat = 0.0; float3 uvr_fn = float3(0.0, 1.0, 0.0);\n"
                      "  { float2 a = ddx(%s.t%d.xy), c = ddy(%s.t%d.xy);\n"
-                     "    float flat = abs(a.x * c.y - a.y * c.x) / (length(a) * length(c) + 1e-12);\n"
+                     "    float3 fn = cross(float3(a.x, ddx(%s.t%d.z), a.y), float3(c.x, ddy(%s.t%d.z), c.y));\n"
+                     "    uvr_flat = abs(fn.y) / (length(fn) + 1e-20); uvr_fn = fn;\n"
                      "    float2 g = frac(%s.t0.xy) + 1e-4; float m = 4e-3;\n"
-                     "    g_uvr_in = flat > 0.03 && (%s(all(g >= g_uvr_r.xy - m) && all(g <= g_uvr_r.xy + g_uvr_r.zw + m))) ? 1.0 : 0.0; }\n"
-                     /* the gradients of both, before either is chosen: in a 2x2 block across the join of two pieces some pixels took
-                      * the world's coordinates and some the game's, and their difference made the gradient - a line of wrong mips and
-                      * a bent normal map down every join, crawling as the camera moved */
-                     "  { float2 gd1 = ddx(%s.t0.xy), gd2 = ddy(%s.t0.xy);\n"
+                     "    g_uvr_in = uvr_flat > 0.68 && (%s(all(g >= g_uvr_r.xy - m) && all(g <= g_uvr_r.xy + g_uvr_r.zw + m))) ? 1.0 : 0.0; }\n",
+            v, us, v, us + 1, v, us, v, us, v, us + 1, v, us + 1, v, force ? "true || " : "");
+        /* the gradients of both, before either is chosen: in a 2x2 block across the join of two pieces some pixels took the world's
+         * coordinates and some the game's, and their difference made the gradient - a line of wrong mips and a bent normal map down
+         * every join, crawling as the camera moved */
+        /* ... and a wall (within about 11 degrees of plumb) of a texture laid whole: laid by the world too, its rows by the
+         * height and its columns along the world's axis it runs nearest. The game lays each piece of a wall with its own offset,
+         * a scale a little off its neighbours' and some on a slant (Ru'Lude's bricks: 1/8 of the texture a yalm, and 0.121, 0.148
+         * beside it; 1/32 for the cliff's blocks), so the courses stepped at every join. The game's scales up the wall (kv: v's
+         * change over the height's) and along it (ka: u's over the axis') are kept, each snapped to a power of two, and their signs
+         * (the texture the game's way round); where the game runs the texture's u up the wall instead, it's left as it lays it. Height and the axes are in the map's units (the next slot's z) */
+        sb_printf(b, "  { float2 gd1 = ddx(%s.t0.xy), gd2 = ddy(%s.t0.xy);\n"
                      "    float2 wd1 = ddx(%s.t%d.xy) * g_uvr_r.zw, wd2 = ddy(%s.t%d.xy) * g_uvr_r.zw;\n"
-                     "    g_uvr_d1 = g_uvr_in > 0.5 ? wd1 : gd1; g_uvr_d2 = g_uvr_in > 0.5 ? wd2 : gd2; }\n"
+                     "    float hz = %s.t%d.z; float2 gh = float2(ddx(hz), ddy(hz));\n"
+                     "    float hh = dot(gh, gh);\n"
+                     "    float kv = dot(float2(gd1.y, gd2.y), gh) / max(hh, 1e-30), ku = dot(float2(gd1.x, gd2.x), gh) / max(hh, 1e-30);\n"
+                     "    float ks = (kv < 0.0 ? -1.0 : 1.0) * exp2(round(log2(max(abs(kv), 1e-30))));\n"
+                     "    bool alv = abs(uvr_fn.x) > abs(uvr_fn.z);\n"
+                     "    float along = alv ? %s.t%d.y : %s.t%d.x;\n"
+                     "    float2 ga = alv ? float2(wd1.y, wd2.y) : float2(wd1.x, wd2.x);\n"
+                     "    float ka = dot(float2(gd1.x, gd2.x), ga) / max(dot(ga, ga), 1e-30);\n"
+                     "    float ksu = abs(ka) > 1e-6 ? (ka < 0.0 ? -1.0 : 1.0) * exp2(round(log2(abs(ka)))) : abs(ks);\n"
+                     "    float wl = g_uvr_in < 0.5 && uvr_flat < 0.2 && hh > 1e-14 && abs(kv) > 1e-4 && abs(ku) <= abs(kv) &&\n"
+                     "      all(abs(g_uvr_r - float4(0.0, 0.0, 1.0, 1.0)) < 1e-4) ? 1.0 : 0.0;\n"
+                     "    g_uvr_d1 = g_uvr_in > 0.5 ? wd1 : wl > 0.5 ? float2(ksu * ga.x, ks * gh.x) : gd1;\n"
+                     "    g_uvr_d2 = g_uvr_in > 0.5 ? wd2 : wl > 0.5 ? float2(ksu * ga.y, ks * gh.y) : gd2;\n"
+                     "    if (wl > 0.5) %s.t0.xy = float2(ksu * along, ks * hz); }\n"
                      "  if (g_uvr_in > 0.5) %s.t0.xy = g_uvr_r.xy + %s.t%d.xy * g_uvr_r.zw;\n",
-            v, us, v, us + 1, v, us, v, us, v, force ? "true || " : "", v, v, v, us, v, us, v, v, us);
+            v, v, v, us, v, us, v, us + 1, v, us, v, us, v, v, v, us);
     }
     if (pix)
     {
@@ -742,7 +788,7 @@ static void emit_fs_signature(Sb* b, const GfxFsKey* k, const GfxVsKey* vk)
             emit_normal_map(b, k->nmap, pom, shade ? sun : NULL);
         if (k->wet) /* the rain's wet look (gfx_hlsl_rain.h emit_wet) starts from the lit normal and the position */
             sb_printf(b, "  wet_N = N; wet_pe = pe;\n");
-        if (k->nmap >= 4 && k->nmap <= 6) /* the detail pass: the bent normal goes out (emit_fs_tail); the smooth-normal pass, the normal itself */
+        if ((k->nmap >= 4 && k->nmap <= 6) || k->nmap == 8) /* (8: shiny gear's layer, as 6) the detail pass: the bent normal goes out (emit_fs_tail); the smooth-normal pass, the normal itself */
             sb_printf(b, "  nm_N = normalize(N)%s;\n", POM_DIP(pom, k->nmap));
         emit_lighting(b, vk, 1, point_per_vertex(vk) ? 1 : 0);
         if (shade) /* a nearer stone between it and the sun */
@@ -813,6 +859,19 @@ static void emit_hfog(Sb* b, const char* col, int mode)
     sb_printf(b, "  }\n");
 }
 
+/* shiny gear's layer's return (nmap 8, emit_fs_tail; vn: the smooth normal is had) */
+static void emit_gear_layer(Sb* b, int vn)
+{
+    if (vn)
+        sb_printf(b, "  if (dot(vn_n, vn_n) < 1e-20 || dot(vn_g, vn_g) < 1e-30) discard;\n"
+                     "  vn_n = normalize(vn_n);\n"
+                     "  if (dot(vn_g, vn_p) > 0.0) vn_g = -vn_g;\n"
+                     "  if (dot(vn_n, vn_g) < 0.0) vn_n = -vn_n;\n"
+                     "  return float4(vn_n, gear_shine);\n}\n");
+    else
+        sb_printf(b, "  discard;\n  return float4(0.0, 0.0, 0.0, 0.0);\n}\n");
+}
+
 /* wfog: the fog's colour is the water's wfog (emit_water_fs declares it), not the zone's */
 static void emit_fs_tail(Sb* b, const GfxFsKey* k, const GfxVsKey* vk, const char* col, int wfog)
 {
@@ -821,7 +880,7 @@ static void emit_fs_tail(Sb* b, const GfxFsKey* k, const GfxVsKey* vk, const cha
      * a lit fixed-function draw's the one it's lit by (nm_N, emit_fs_signature) - turned to the side of the face the camera sees
      * (the face's own normal from where its pixels are: before the alpha test, whose discard would leave the derivatives without
      * neighbours) */
-    const int vn = k->nmap == 6 && !depth_only(vk) ? (vk->cpos >= 2 ? 2 : pixel_lit(vk) ? 1 : 0) : 0;
+    const int vn = (k->nmap == 6 || k->nmap == 8) && !depth_only(vk) ? (vk->cpos >= 2 ? 2 : pixel_lit(vk) ? 1 : 0) : 0;
     if (vn == 2)
         sb_printf(b, "  float3 vn_p = vin.cp.xyw * sun_f.xyz;\n"
                      "  float3 vn_g = cross(ddx(vn_p), ddy(vn_p));\n"
@@ -899,6 +958,13 @@ static void emit_fs_tail(Sb* b, const GfxFsKey* k, const GfxVsKey* vk, const cha
         sb_printf(b, "  return float4(saturate(%s.rgb), 1.0);\n}\n", col);
         return;
     }
+    /* shiny gear's layer (nmap 8, gfx_d3d12_gear.h gear_replay): the model's smooth normal, as above but a normal's length, and
+     * the strength the game's reflection stage adds its picture by (gear_shine, emit_ff_fs) */
+    if (k->nmap == 8)
+    {
+        emit_gear_layer(b, vn);
+        return;
+    }
     if (k->nmap == 6)
     {
         if (vn)
@@ -944,15 +1010,30 @@ static void emit_fs_tail(Sb* b, const GfxFsKey* k, const GfxVsKey* vk, const cha
             "      float3 wn = cross(ddx(vin.wp), ddy(vin.wp));\n"
             "      float wl = dot(wn, wn) > 1e-20 ? abs(normalize(wn).y) : 1.0;\n"
             "      return float4(wc * (0.4 + 0.6 * wl), 1.0); } }\n");
+    /* debug view 37, Shiny gear (gfx_gear.h): the draw in grey, yellow where the game's reflection is on it, by its strength
+     * (any at all shows). The alpha test, coverage and the blend still use the game's final alpha. Views 1 and 2 alone: 3 is
+     * shiny gear's own draw, in its own colours (in grey too, a plate's gold trim was silver with Shiny Gear on) */
+    if ((k->gear_view == 1 || k->gear_view == 2) && !strcmp(col, "cur"))
+        sb_printf(b, "  { float gear_l = dot(cur.rgb, float3(0.299, 0.587, 0.114));\n"
+                     "    cur.rgb = %s; }\n",
+            k->gear_view == 2 ? "gear_shine > 0.004 ? lerp(gear_l.xxx, float3(1.0, 0.85, 0.1), 0.35 + 0.65 * gear_shine) : gear_l.xxx"
+                              : "gear_l.xxx");
     sb_printf(b, "  return %s;\n}\n", col);
 }
 
 #include "gfx_hlsl_water.h" /* emit_water_functions, emit_water_fs: VanaCore's water (GfxFsKey.water) */
 #include "gfx_hlsl_rain.h"  /* emit_rain_functions, emit_wet: the characters wet in the rain (GfxFsKey.wet) */
+#include "gfx_hlsl_sand.h"  /* emit_sand_functions, emit_sand_fs: Living Sand's passes (GfxFsKey.sand) */
 
 static void emit_ff_fs(Sb* b, const GfxFsKey* k, const GfxVsKey* vk)
 {
     emit_fs_signature(b, k, vk);
+    if (k->sand && !depth_only(vk)) /* Living Sand's surface, shimmer or grains (gfx_hlsl_sand.h) */
+    {
+        emit_sand_fs(b, k->sand);
+        emit_fs_tail(b, k, vk, "col", 0);
+        return;
+    }
     if ((k->rain == 1 || k->rain == 3) && !depth_only(vk)) /* VanaCore's rain pass over the scene, or its wet ground's mask (gfx_hlsl_rain.h) */
     {
         emit_rain_fs(b, k->rain == 3);
@@ -973,6 +1054,8 @@ static void emit_ff_fs(Sb* b, const GfxFsKey* k, const GfxVsKey* vk)
     {
         const GfxStage* s = &k->st[i];
         char coord[64];
+        if (i == 1 && (k->gear_view == 2 || k->nmap == 8)) /* the alpha the reflection stage adds its picture by (gfx_gear.h) */
+            sb_printf(b, "  float gear_shine = saturate(cur.a);\n");
         if (s->tex == 1)
         {
             if (s->projected)
@@ -1002,6 +1085,8 @@ static void emit_ff_fs(Sb* b, const GfxFsKey* k, const GfxVsKey* vk)
         arg_expr(a2, sizeof a2, s->ca2);
         arg_expr(a0, sizeof a0, s->ca0);
         op_expr(ce, sizeof ce, s->cop, a1, a2, a0);
+        if (i == 1 && k->gear_view == 3) /* shiny gear: the game's reflection picture left out, its alpha as the stage has it (gfx_gear.h) */
+            snprintf(ce, sizeof ce, "cur");
         const char* dst = s->result == 5 ? "tmp" : "cur";
         if (s->cop == 24) /* DOTPRODUCT3 goes to every channel, alpha too */
         {
@@ -1019,6 +1104,8 @@ static void emit_ff_fs(Sb* b, const GfxFsKey* k, const GfxVsKey* vk)
         else /* alpha disabled: the alpha carries on unchanged */
             sb_printf(b, "  { float3 c = saturate(%s.rgb); %s = float4(c, %s.a); }\n", ce, dst, i ? "cur" : "vin.d");
     }
+    if (k->nmap == 8 && k->nstages < 2) /* (no such stage: gear_replay draws none like it) */
+        sb_printf(b, "  float gear_shine = 0.0;\n");
     if (k->specular_add)
         sb_printf(b, "  cur.rgb = saturate(cur.rgb + vin.s.rgb);\n");
     if (k->rain == 2 && !depth_only(vk)) /* the rain's splashes, where the scene is (gfx_hlsl_rain.h) */
@@ -1070,20 +1157,24 @@ char* gfx_hlsl_generate(const GfxVsKey* vk, const GfxFsKey* fk, const uint32_t* 
     /* the player light's pool (GfxFsKey.pool): a fixed-function draw's view-space position goes on to the pixel function */
     /* ... and the height fog's (GfxFsKey.hfog) */
     const int pool = (fk->pool || fk->hfog) && !vk->prog && !fk->prog && !vk->rhw;
-    emit_vout(&b, vk, water, pool);
+    /* VanaCore's rain pass (GfxFsKey.rain): its functions come before the vertex function, which looks for the lens's droplets */
+    const int rain = fk->rain && !fk->prog && !vk->prog && !depth_only(vk), lens = rain && fk->rain == 1 && vk->rhw;
+    emit_vout(&b, vk, water, pool, lens);
+    if (rain)
+        emit_rain_functions(&b), emit_rain_pass_functions(&b);
     if (vk->prog)
     {
         if (!gfx_hlsl_vs1(&b, vk, vs_tokens))
             goto fail;
     }
     else
-        emit_ff_vs(&b, vk, water, pool);
+        emit_ff_vs(&b, vk, water, pool, lens);
     if (water && !depth_only(vk)) /* the water's own functions, before the pixel function (gfx_hlsl_water.h) */
         emit_water_functions(&b);
     if (fk->wet && !fk->prog && pixel_lit(vk) && !depth_only(vk) && !vk->motion && fk->nmap < 4) /* the rain's (gfx_hlsl_rain.h) */
         emit_rain_functions(&b);
-    if (fk->rain && !fk->prog && !vk->prog && !depth_only(vk)) /* the rain pass's (gfx_hlsl_rain.h) */
-        emit_rain_functions(&b), emit_rain_pass_functions(&b);
+    if (fk->sand && !fk->prog && !vk->prog && !depth_only(vk)) /* Living Sand's (gfx_hlsl_sand.h) */
+        emit_sand_functions(&b, fk->sand);
     if (fk->prog)
     {
         emit_fs_signature(&b, fk, vk);

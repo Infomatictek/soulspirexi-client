@@ -453,8 +453,8 @@ int main()
 
         // P0 TLS Security: Application trust callback, loopback fail-closed, downgrade blocking, and lobby verification
         {
-            const std::wstring trust_dir = temp_dir(L"vc_trust_test");
-            CreateDirectoryW(trust_dir.c_str(), nullptr);
+            const std::wstring trust_dir = base + L".trust";
+            check(CreateDirectoryW(trust_dir.c_str(), nullptr) != FALSE, "isolated trust record directory created");
 
             vanacore::account::Options opts{};
             opts.dir = trust_dir;
@@ -489,6 +489,19 @@ int main()
             trust_msg.clear();
             check(!vanacore::account::verify_server_key(opts, "", trust_msg) && !trust_msg.empty(),
                   "account::verify_server_key rejects empty presented key");
+            auto missing_store = opts;
+            missing_store.dir += L"\\absent\\profile";
+            trust_msg.clear();
+            check(!vanacore::account::verify_server_key(missing_store, key_a, trust_msg) && !trust_msg.empty(),
+                  "first contact requires a durable key record when no pin is configured");
+            missing_store.pinned_key = key_a;
+            trust_msg.clear();
+            check(vanacore::account::verify_server_key(missing_store, vanacore::trust::normalize(key_a), trust_msg),
+                  "explicit matching pin authenticates even when the key store is unavailable");
+            trust_msg.clear();
+            check(!vanacore::account::verify_server_key(missing_store, vanacore::trust::normalize(key_b), trust_msg) &&
+                      !trust_msg.empty(),
+                  "unavailable key store never bypasses an explicit pin mismatch");
 
             check(!login::allow_protocol_negotiation({3, 0, 0}, {2, 0, 1}) &&
                       !login::allow_protocol_negotiation({3, 0, 0}, {2, 2, 0}),
@@ -1061,7 +1074,7 @@ int main()
         check(rebrand_echoes_text("\x1E\x43Trust magic\x1E\x01 cannot be used while having gained enmity.") ==
                   "\x1E\x43Soul Echoes\x1E\x01 cannot be used while having gained enmity.",
               "FFXI alphanumeric color-code prefix 0x1E 0x43 does not block Trust magic rebranding");
-        check(rebrand_echoes_text("You have called forth your maximum number of \x1E\x31alter egos\x1E\x01.") ==
+        check(rebrand_echoes_text("You have called forth your maximum number of \x1E\x31" "alter egos\x1E\x01.") ==
                   "You have called forth your maximum number of \x1E\x31Soul Echoes\x1E\x01.",
               "FFXI alphanumeric color-code prefix 0x1E 0x31 does not block alter egos rebranding");
         check(rebrand_echoes_text("\x1F\x79Trust\x1E\x01: Commander joins the party.") ==

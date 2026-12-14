@@ -55,8 +55,8 @@ set "OUT=%ROOT%build\obj\luacoretest"
 if not exist "%OUT%" mkdir "%OUT%"
 copy /y "%RELEASE%\LuaCore.dll" "%OUT%\" >nul || exit /b 1
 set "CL_FLAGS=/nologo /MT /O1 /W3 /I "%LUAJIT%\src" /I "%ROOT%src\shared""
-cl %CL_FLAGS% /LD "%HERE%testmod.c" /Fo"%OUT%\testmod.obj" /link /OUT:"%OUT%\testmod.dll" >"%OUT%\build.log" || goto :build_failed
-cl %CL_FLAGS% /LD "%HERE%paritymod.c" /Fo"%OUT%\paritymod.obj" /link "%RELEASE%\LuaCore.lib" /OUT:"%OUT%\paritymod.dll" >>"%OUT%\build.log" || goto :build_failed
+cl %CL_FLAGS% /LD "%HERE%testmod.c" /Fo"%OUT%\testmod.obj" /link /OUT:"%OUT%\testmod.dll" /IMPLIB:"%OUT%\testmod.lib" >"%OUT%\build.log" || goto :build_failed
+cl %CL_FLAGS% /LD "%HERE%paritymod.c" /Fo"%OUT%\paritymod.obj" /link "%RELEASE%\LuaCore.lib" /OUT:"%OUT%\paritymod.dll" /IMPLIB:"%OUT%\paritymod.lib" >>"%OUT%\build.log" || goto :build_failed
 cl %CL_FLAGS% "%HERE%luacore_test.c" /Fo"%OUT%\luacore_test.obj" /link "%LUAJIT%\lua51.lib" /OUT:"%OUT%\luacore_test.exe" >>"%OUT%\build.log" || goto :build_failed
 
 rem The first python on PATH that runs (as lint.bat finds it), else the py launcher
@@ -80,8 +80,9 @@ if errorlevel 1 (
     exit /b 1
 )
 echo luacoretest: parity.lua ran under VanaCore's LuaCore.dll ^(build\obj\luacoretest\vanacore.txt^)
-%PY% -I "%HERE%verify_transcript.py" "%OUT%\vanacore.txt" || set "FAILED=1"
+%PY% -I "%HERE%verify_transcript.py" "%OUT%\vanacore.txt" || exit /b 1
 if not defined THEIRS (
+    if defined FAILED exit /b 1
     echo luacoretest: standalone transcript verification passed ^(no external Windower LuaCore.dll required^)
     goto :done
 )

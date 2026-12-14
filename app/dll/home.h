@@ -28,6 +28,9 @@ namespace vcapp {
 namespace net {
 class Http;
 }
+namespace json {
+struct Value;
+}
 
 // `path`'s ProductVersion (its version resource's string), "" when it has none
 std::wstring product_version(const std::wstring& path);
@@ -98,6 +101,7 @@ private:
         kOpenBoot,
         kOpenAddons,
         kBundledCheck = 5920, // the Addons tab's: a bundled addon's status, to check again
+        kOtpGuide = 5930,     // Retail's profile form's Open Instructions: the One-Time Password key's setup page (GitHub)
         kScrollBar = 5950,  // a scroll bar under the mouse: + its place in bars_
         kLogRow = 6000,     // the Logs tab's rows: + the log
         kRail = 8000,       // the rail's servers: + the server (0 Retail)
@@ -107,7 +111,7 @@ private:
     static constexpr int kAccountParts = 6; // (kAccountRow's ids a row)
     // the Graphics tab's six (kMode to kBackgroundFps), then the Settings tab's, then the server form's, then the Settings
     // tab's VanaCore version
-    enum Drop { kMode, kResolution, kUiResolution, kMaxFps, kCutsceneFps, kBackgroundFps, kAddonFont, kLoginVersion, kVanaCoreVersion, kPolSlot, kDrops };
+    enum Drop { kMode, kResolution, kUiResolution, kMaxFps, kCutsceneFps, kBackgroundFps, kAddonFont, kLoginVersion, kVanaCoreVersion, kPolSlot, kAutoGap, kDrops };
     // A drop-down's choice: what's written, what's shown; sep: a line between groups
     struct Choice {
         std::wstring value, label;
@@ -120,7 +124,7 @@ private:
     enum AddTab { kDirectory, kInstall, kByHand };
     enum AppTab { kAppSettings, kAppLogs, kAppTabs };
     // The text fields: the server form's, then the account form's
-    enum Field { kFieldName, kFieldHost, kFieldLink, kFieldUser, kFieldPassword, kFields };
+    enum Field { kFieldName, kFieldHost, kFieldLink, kFieldUser, kFieldPassword, kFieldOtp, kFields };
     // A log file (logs\, chatlogs\: .txt and .csv): its path from the app's folder, when it was last written, its size
     struct Log {
         std::wstring path;
@@ -132,6 +136,7 @@ private:
     struct Install {
         std::wstring ffxi, pol, region, pad, config; // (pad: FFXiPadConfig.exe, config: FINAL FANTASY XI Config.exe; "" when there's none)
         bool registry = false;
+        bool partial = false; // Retail's, with no FFXiMain.dll in `ffxi`: PlayOnline's there to put it back, so START stays
     };
     // A Pivot overlay: its name as [pivot.order] has it (a folder under the root, or a path), on when it's in the order
     struct Overlay {
@@ -261,9 +266,10 @@ private:
         bool applied = false; // (kDone: the head's version read again)
         bool picked = false;  // a version picked ([app] vanacore.version), not the newest: kCurrent is that one's there
     };
-    // home_bundled.cpp: the bundled addons (bundled.h), checked after VanaCore on the same thread
+    // home_bundled.cpp: our own addons kept up to date (bundled.h), checked after VanaCore on the same thread
     struct Bundled {
-        enum Stage { kNone, kChecking, kUnknown, kCurrent, kDownloading, kInstalling, kWaiting, kFailed }; // (kUnknown: no feed)
+        enum Stage { kNone, kChecking, kUnknown, kCurrent, kDownloading, kInstalling, kWaiting, kFailed }; // (kNone: off, not
+        // checked; kUnknown: no answer)
         struct Item {
             Stage stage = kNone;
             std::wstring installed, version, note; // the version there ("" none), the newest, what went wrong
@@ -281,8 +287,9 @@ private:
     void start_updates(bool vanacore, bool addons = true);
     static void update_vanacore(const std::shared_ptr<Update>& state, bool fresh, const std::wstring& installed, const std::wstring& picked,
                                 const std::wstring& dir, HWND window);
-    static Bundled::Item update_bundled(net::Http& http, const std::wstring& dir, std::size_t index, const std::function<bool(const Bundled::Item&)>& set);
-    static void run_bundled(const std::shared_ptr<Bundled>& state, const std::wstring& dir, HWND window);
+    static Bundled::Item update_bundled(net::Http& http, const json::Value& catalogue, const std::wstring& dir, std::size_t index, const std::function<bool(const Bundled::Item&)>& set);
+    static void run_bundled(const std::shared_ptr<Bundled>& state, const std::wstring& dir, const std::vector<bool>& wanted, HWND window);
+    std::vector<bool> wanted_addons() const; // of bundled::list(): those any server or profile loads, and VanaStore
     static constexpr float kShareBusy = 2.0f;        // a bar's share while installing: no amount, the bar a marquee
     static constexpr UINT_PTR kMarqueeTimer = 2;     // (home.cpp's kTipTimer is 1)
     static constexpr UINT kMarqueeFrame = 16;        // ms till a marquee's drawn again
@@ -346,6 +353,7 @@ private:
         migrate::Result result;
     };
     std::wstring boot_name(const Server& s) const;
+    static std::wstring boot_in(const std::wstring& ini); // the boot script a settings file names
     void ensure_boot(const Server& s, bool fresh);
     void load_addons();
     bool ini_on(const std::wstring& name) const;
@@ -363,14 +371,19 @@ private:
 
     // home_autostart.cpp: AUTO START, beside START on Retail: every profile with Auto Start on started, one after another, the
     // App shut after the last. A run: the profiles (their names and files as it began), the next to start, the VanaCore.exe last
-    // started till it's done (and the pol.exe there were before it), its PlayOnline once it's up (0 till then) and when, when
-    // the last one began or was done with, what didn't start
+    // started till it's done (and the pol.exe there were before it), when the last one began or was done with, what didn't
+    // start. A profile whose PlayOnline went as it started is put at the queue's end, to start once more
     struct AutoRun {
         struct Item {
             std::wstring user, file;
+            unsigned long pol = 0; // its PlayOnline while it's watched (0: not up yet, or watched long enough)
+            ULONGLONG up = 0;      // when that came up
+            bool again = false;    // its second go
         };
         std::vector<Item> queue;
         std::size_t next = 0;
+        ULONGLONG gap = 0;     // ms from one's PlayOnline coming up to the next being started ([app] autostart.gap)
+        bool starting = false; // inside launch()
         HANDLE process = nullptr;
         std::vector<unsigned long> before; // the pol.exe running before the one waited for was started
         ULONGLONG since = 0;
@@ -380,9 +393,13 @@ private:
     };
     std::vector<int> auto_list() const; // Retail's profiles with Auto Start on
     bool can_auto_start() const;
+    int auto_gap() const; // seconds from one's PlayOnline coming up to the next being started ([app] autostart.gap)
+    static constexpr int kAutoGapUnset = 2, kAutoGapMost = 120;
     bool start_auto(); // (false: the App's shut)
     bool auto_step();
     bool auto_waiting(ULONGLONG now);
+    bool auto_watch(ULONGLONG now);
+    void auto_gone(std::size_t index);
     bool draw_auto(float x, float w, float mid);
     static constexpr UINT_PTR kAutoTimer = 3; // (home.cpp's kTipTimer is 1, kMarqueeTimer 2)
     static constexpr UINT kAutoTick = 250;    // ms between looks at the VanaCore.exe last started
@@ -425,6 +442,7 @@ private:
     int account_form_ = -2;
     std::wstring account_user_, account_password_;
     std::wstring account_slot_; // a Retail profile's PlayOnline member slot ("" none, "1" to "20"): [client] retail.slot
+    std::wstring account_otp_;  // ... and that slot's One-Time Password key as typed (plain, till saved; "" keeps the one saved)
     int field_ = -1; // the field being typed in (Field), -1 none
     std::wstring note_; // the Profiles tab's line after something was done (a shortcut made), till the tab's left
     std::vector<Log> logs_; // newest first, read again each time the tab opens

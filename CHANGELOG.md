@@ -1,6 +1,223 @@
 # Changelog
 
-What's new in each VanaCore release. A release's notes on GitHub are its section here (`## 0.9.47
+What's new in each VanaCore release. A release's notes on GitHub are its section here (`## 0.9.57
+
+### Changed
+- DirectX 12: each draw costs the processor less, with the same picture
+- vana.gamedata is retail's on retail; vana.game.item reads an item from the game's own files (#69)
+- Rain: Lens drops cost far less, with the same picture
+- Addon packages: VanaCam can be installed from VanaStore
+
+## 0.9.56
+
+### Changed
+- Addons can sort the game's lists and main menu (vana.sort) (#67)
+- /vana: Close Vana Addons with ESCAPE, off by default (Game Options > Settings)
+
+## 0.9.55
+
+### Changed
+- Overlay: the window's title and the screenshots have a function of their own, out of present
+- /vana: Multithreaded drawing is now Enable Multi-Threading, under the window's Mode
+- Bazaar and search comments are in one font on every line, while you type and when you read them
+- Windower addons: a burst of packets from the server costs less, for a smaller hitch in a busy zone (issue #59)
+- /vana stats: the game's functions have the right names on retail's client
+- VanaCore's addons keep their windows and tooltips in place after the game's window is resized
+- Window title: the character's name is set at login and stays through zoning
+- Addon packages: a .vcaddon replaces the addon or plugin of its name whatever put it there
+- Hide Christmas decorations (/vana > Graphics > Draw distance): hide.decorations leaves them out
+- map.background and map.border: nothing is drawn while an addon hides the map
+
+### Fixed
+- Action Menu: its labels are whole True Font text, so Switch Target is no longer squashed
+- Windower addons: a player not in Monstrosity has no monster name, so battlemod shows names again (issue #66)
+
+## 0.9.54
+
+### Changed
+- The install and update prompt stays in front of every addon's window: VanaCam could cover it, and no click landed there
+- Windower addons: item lookups and reading the player cost less, for a smaller hitch each second with Trust (issue #59)
+- Multithreaded drawing is on by default: more frames in a crowd where the processor is the limit (issue #60)
+- Multithreaded drawing has a switch in /vana > Graphics > Display (issue #60)
+- The graphics driver's share of the drawing can run on a thread of its own: more frames where the processor is the limit (issue #60)
+- Characters are skinned in ordinary memory on Direct3D 8 and 9: more frames in a crowd (issue #64)
+
+### Fixed
+- /freecam: Alt+Q and Alt+E roll the camera, and Alt doesn't open the macro bar while it's on
+- /freecam: a key one of your binds takes doesn't fly the camera as well
+- Character creation should no longer stay black, or freeze as another race is picked, on a slow computer or a Mac (issue #35)
+
+### Misc
+- README: petreman in Special Thanks, each person on a line of their own
+
+## 0.9.53
+
+### Changed
+- VanaCore App 0.1.19
+- True Sky: Cloud speed goes up to 10
+- Frame pacing comes back when fps.max is lowered to 60 with a camera offset set
+- Credit petreman for the Direct3D 8 differences (issue #62)
+- Direct3D 8 for plugins: surfaces, depth buffers and clip planes answer as Direct3D 8 does (#62)
+- Ashita plugins: key binds work for plugins built for 4.30
+- True Sky: cloud parts whose dish has gone are left out too
+- Settling snow: on players alone, and not while they fight
+- Manual: how VanaStore checks an addon update it downloads
+- Tab's endless target search: ended without a line in the log
+- Lamp lights go by the street lamps' hours, and can come on in dark weather
+- /freecam: a key already down as it comes on does nothing until it's let go
+- /vana: Auto Login is one drop-down, Off or the character
+- VanaCore App: CatsEyeXI's addons update from the files in cexi-addons
+- API Explorer: the HP example shows the raw answers, and /vana's tabs
+- /vana: the banners have a glass shine, and no line down their left side
+
+### Fixed
+- Seven small fixes: settings resets, crashed addons, boot.txt, long chat lines and frame pacing (issue #63)
+
+## 0.9.52
+
+### Changed
+- VanaCore App 0.1.18
+- Scripts: /exec and /include run a script whose file has no extension, as Windower does
+- Reflections: the ray traced one goes first, and the search of the screen stops where it hit
+- Window Effects: above 60 FPS windows open and close smoothly, a step every frame (issue 58)
+- Plugins and addons: their interface goes to the graphics card in far fewer draws (issue 59)
+- Shiny gear: off by default and reset for everyone once, and it costs less when it's on Shiny gear has been on by default since 0.9.49. Its passes ran over the whole scene however little gear was on the screen: about 1.1 ms of the graphics card's frame at 3072x3072 and 0.4 ms at 1920x1080 (RTX 5070 Ti laptop, Lower Jeuno), most of what was left of issue 57's slowdown on default settings.
+- DLSS 5: its panel shows off while DLSS is off, and says why DLSS 5 runs on DLSS. With DLSS off its switch could still show on, though it did nothing.
+- DLSS 5: when it can't start, the message gets to Windows' own reason
+
+### Fixed
+- Characters: draws alike but for their triangles go to the graphics card as one The game draws a character a few triangles at a time, with the same state set again before each run of them, and a draw costs the processor the same for 5 triangles as for 5,000. Such draws are now kept and joined, up to eight at once, as the game draws a mesh in turn with its mirrored half. Only opaque ones are gathered side by side; a blended one is joined only by the draw right after it. Anything else drawn, or a buffer the game locks, sends what's kept first.
+- Logging: GPU crash data is off by default, the fight watch is gone, and old bugs' logs are behind one switch
+
+### Misc
+- Lint: cppcheck back under the baseline
+- Docs: how to send your support files, from the VanaCore App and the CatsEyeXI Launcher
+
+## 0.9.51
+
+### New
+- Reflection Range: a saved value is reset once, to the new default of 100
+
+### Changed
+- VanaCore App 0.1.17
+- DLSS and FSR: a crowd's characters are matched to the frame before with less work
+- Sun shadows: characters are drawn only into the shadow maps that need them, less work in a crowd
+- Window icon: VanaCore's from the moment the game's window appears
+- Water: the sea's sheet is laid out without the C library's min and max
+- Direct3D 12: a crowd's draws find their pipelines without hashing
+- VanaCore App: the One-Time Password key's own row in the profile form, Open Instructions to its setup page
+- Lamp shadows opt-in, snow prints where feet land, the sea's sums off the render thread, dawn and dusk high clouds
+- /vana stats and recordings: state calls timed one in 16
+- The game's process ends after its window closes, even when something won't let go
+- PlayOnline login: a slot's One-Time Password key, the six digits made by VanaCore
+- Releases: pre-release first, players after approval (#56)
+- Nameplates: the mastery stars take the icons' ratio, picked from your icons
+
+### Fixed
+- Menus: the keys and gamepad no longer stop moving the cursor when the game loses a mouse release
+- Effects: a summon's light no longer lays a hard-edged white square on the ground
+- Ashita plugins: a draw isn't handed to a plugin that does nothing with it
+- DXVK fixes on renderer=d3d9 too: the read-back and the vertex cache's lock
+
+### Misc
+- Tools: a benchmark of the lamp lights' per-pixel loop
+
+## 0.9.50
+
+### Changed
+- VanaCore App 0.1.16
+- Lamp lights: outdoors they go out by day
+- Reflections: a range from the camera, and less work where nothing reflects
+- /vana: the Time of Day bar plays the day through
+- True Sky: small clouds in rows, thin sheets and sunset colours
+- VanaCore App: AUTO START watches each PlayOnline, and its delay is a setting
+- True Sky: the game's clouds drawn in parts are left out whole
+
+### Fixed
+- Equipment window: a slot's square no longer goes missing
+
+## 0.9.49
+
+### Changed
+- VanaCore App 0.1.15
+- Its changes are already in 7616dcd, with the Ambient Sounds Volume slider on top: this merge changes no files and keeps By-T0r's commits in the history. (#36)
+- Ambient Sounds Volume: weather, water, doors and lifts on a slider of their own
+- Living Sand: the storm stands round the zone, twisters before it draw over it
+- Stone Relief: walls free of streaks, corners and brick courses lined up (#48)
+- Living Sand: desert and beach sand comes alive (#30)
+- True Font chat: auto-translate brackets stay with their phrase
+- Config menu labels: Z and 0-9 in the docs
+- Menu font: Z and the digits 0-9
+- Lower Jeuno's lamps cast no shadows
+- Lamp lights: far light at half size, not a quarter
+- Palette textures can be made uncompressed: [client] texture.uncompressed The game DXT-encodes its palette textures (most of its textures) with D3DX on its main thread as they load, whatever texture_compression is: its texture creation sends a palette texture to the compressed path before it looks at that setting. texture.uncompressed=1 makes those textures A8R8G8B8 (A1R5G5B5, a 16-bit one), so nothing is encoded: shorter loading freezes and sharper textures, for 4 times the memory (2 times, 16-bit). Default 0.
+- Shiny gear: Resolution and Blur settings for its reflection of the world
+- UI aspect ratio's and CPU priority's "Game's" renamed Game resolution and Normal
+- Aspect ratio: Original FFXI, the window's shape at the width FFXI has always drawn the world
+- Credit petreman and xiperf for SSE skinning on AMD CPUs (issue #38)
+- Shiny gear, SSE skinning on AMD CPUs, state blocks hold what they save, water mirror skipped while unseen, effect shaders compiled side by side, screenshots at the window's shape
+- Windower images: fit to texture as on Windower, sized as set after (Trust's menus, issue #26)
+- Credit XIris in the third-party notices
+- Publish the core files' SHA-256 beside the installer
+- Count LuaCore.dll when checking VanaCore is in use before an update
+- Keep START for a Retail install that has lost FFXiMain.dll
+- Work out distant lamp light at lower resolution and steady the flames' brightness
+- Pause frame generation while a zone loads
+- Set the game window's class icons
+- Make DXT textures' mipmaps in VanaCore instead of D3DX's encoder
+- Keep True Sky's clouds in step with the camera as it turns
+- Add a distance fade for Stone Relief depth in snow
+- Pause True Font while xihdui is loaded
+- Align Stats and Keybinds scrollbars with the window edge
+- Let XIUIplus use native chat and draw its HUD above True Font
+- Blend snow beneath trees and track snow on moving actors
+- Hide overhead nameplates with the F11 UI toggle
+- Resolve the selected item name offset for retail Ashita plugins (#51)
+
+### Fixed
+- DXVK fixes in the build: [graphics] dxvk.fixes
+- DXVK fixes: the source, not yet in the build
+- Log GPU crash data by default
+- Fix the VanaWeather struct's closing brace
+
+### Misc
+- Lint: d3d11fx reads FSR's shaders from UP_ENTRY, where fx_build compiles them with the effects' since f5254c4
+
+## 0.9.48
+
+### Changed
+- VanaCore App 0.1.14
+- Dim the Hall of the Gods elevator lights
+- Extend battlefield sparkles, tune zone lighting and suppress misplaced snow and water
+- Force Throne Room scenery draw distance to 1x
+- Scale player heads and helmets to 2.2x and keep ??? last in Mods
+- Dim Waughroon Shrine’s lanterns and add a shadowed center light and Burning Circle sparkles.
+- API Explorer lists the Windower and Ashita compatibility layers and runs their calls; vana.addons.run; Windower get_abilities().mounts reads CatsEyeXI's shorter mount packet. The Reference tab has windower.* (blue headings) and ashita.* (purple: ashita.*, AshitaCore, LogManager) tables, each call with what it does (from the comments in compat\windower.lua and ashita.lua, A-Z in the list), and Try it runs the call in a small Windower or Ashita addon the window writes and loads (apiexplorer_windower, apiexplorer_ashita). vana.addons.run(name, code[, depth]) -> ok, output, error runs code in another loaded addon's own Lua state, as the MCP lua tool does (not the caller's own). windower.ffxi.get_abilities().mounts needed a 16-byte 0x0AE; CatsEyeXI sends 12 (64 bits), so it came back empty: it now reads the bits that are there. [addons\vanacore\apiexplorer, tools\gen_apiexplorer_reference.py, src\core\lua_api.cpp, src\core\lua\compat\windower.lua, docs\addons\15-api-reference.md]
+- Login: a server that takes only TLS 1.3 is reached on Windows 10 and older, whose own TLS (Schannel) has no TLS 1.3 client. VanaCore.exe's login (54231), the lobby's data and view links, and PlayOnline's IRC (51240) and profile (51220) relays failed the handshake there. tls::connect now tries Mbed TLS 4.2.0 (vendored unmodified in third_party/mbedtls, built as the VanaCore.Tls library) offering TLS 1.3 alone, only after Windows' own three handshakes have failed, so a server that connects today connects as before; a server reached only that way goes straight to it for the rest of the run. Mbed TLS is built without its threading layer: every call holds one lock, records pass through buffers and the socket is read and written outside it. The server's key is read from its certificate as before. [src\shared\vanacore\tls.hpp, src\shared\vanacore\tls_bundled.hpp, src\tls\bundled.cpp, src\tls\VanaCore.Tls.vcxproj, src\core\VanaCore.Core.vcxproj, src\launcher\VanaCore.Launcher.vcxproj, VanaCore.sln, third_party\mbedtls, docs\reference.md, THIRD_PARTY_NOTICES.md, LICENSING.md] (#47)
+- /debug opens or closes the Debug window, a switch in Client > Commands; Fire Light slider and Lamp light debug view; frame timing's stubs come out of the device's slots when timing goes off (issue 43); stats window breakdown arrow; lamp light and graphics changes in src\gfx
+- HUD Manager: a game window's Position row and the Scale row after it read as an addon window's do: X, Y and Scale on one line with their values under the tracks (view_of folds the two rows into a copy of the Position row; the page's own rows are untouched)
+- VanaCore App: a failed VanaCore install says why in logs\vanacore.log: the installer runs with /LOG beside it, and on a non-zero exit the App writes the code and what it means (Inno Setup's codes), the log's path, and the log's lines that say why (the file it was on, then its error, exception, failed and abort lines, up to 12); the player's failed line goes there too
+- VanaCore's windows: the body's scrollbar sits 6 px from the window's edge instead of a margin's width in, and the resize corner's drawn lines take the mouse (ImGui's own grip only reached 13 px in, short of them, so the corner worked only on and past the edge)
+- /vana stats: a Breakdown switch beside Pause widens the window to show where the frame's time goes beside the numbers: the power and clocks in a line, the CPU's and the GPU's parts as stacked bars, the search and the tree (each addon, pass and call; the sampled game code while recording), each side scrolling on its own; the fold arrows by the close button while it shows
+- Windower: mob tables read the party once a frame (get_mob_by_id, get_mob_by_name, get_mob_array, get_mob_by_index), with its members' ids in a set for in_party and in_alliance: game.party() took ~9 us and ran for every table. Bars' focus target check (get_mob_array, then by id and by name for every entity, 20 times a second) took 11.5 ms a check in East Adoulin's ~320 entities, 3.3 ms with this
+
+### Fixed
+- A Keybinds button in /vana, CPU priority held in the background, the world's width and the character creator's shape put right, and lamps' character shadows no longer coming and going.
+- Characters' shadows in lamp light no longer come and go as the player walks, and the Lamp light debug view shows where each light is and how far it reaches. A character's shadow in a lamp's light reached as far as the ground was from the light (whole to 3 yalms, gone by 5): a lamp hung 4.8 over a Mog House floor or a fireplace across the room put it there only where it happened to fall near enough. It now reaches 5 yalms past the character who casts it, whole to 3 of them, wherever the light is (lights.json's character_reach the same). Debug > Views > Lamp light (35): the world near black, each point light's reach drawn on what it lights in its own colour (orange for a flame's or a spell's) - a faint disc, a line at each quarter of the reach and a bright one at its end, a pixel or two wide on any surface's slant - the light it gives faintly over that, and an orb where each light stands; it was the light alone, which in a lit room was the whole room in one colour. [src\gfx\gfx_d3d12_lamp_hlsl.h, src\gfx\gfx_d3d12_lights.h, src\gfx\gfx_d3d12.c, docs\reference.md]
+- Lamps light up all round the camera, not only what it has looked at, and their number can be raised. Every flame VanaCore finds in a zone (up to 256) is remembered, and the nearest the camera are lit whether or not it faces them, a newly found one in a warm colour until its own is read from its effect. Lamp Count (/vana > Graphics > Lighting, [graphics.effects] elight_lamp_count) picks how many at once: Low 8, Medium 16 (the default; it was 8), High 30, Max 48; the shaders have room for 76 point lights in all (4 spells, 48 flames, 24 zone and placed). The flames found are kept in cache\flames\<zone>.txt and lit from zone-in on the next visit: at night by themselves, by day only once the game draws them (a street lamp's hours come from the zone's own lights), so street lamps don't burn by day. A flame undrawn for 3 seconds ahead of the camera within 35 yalms goes out (was 10 seconds within 20). A lamp's effects close together across (its glow over its flame) make one light, not two. Draw distance > Effects ([graphics] drawdistance.effects, 0 or 1 the game's): the zone's effects play out to that many times their own distance (the game's effect generator's distance check, FFXiMain's opcode 0x0A, scaled). [src\gfx\gfx_shared.c, src\gfx\gfx_shared.h, src\gfx\gfx_d3d12.c, src\gfx\gfx_d3d12_lights.h, src\gfx\gfx_d3d12_lamp_hlsl.h, src\gfx\gfx_d3d12_slight_hlsl.h, src\gfx\native\native.c, src\gfx\vanacore_gfx.h, src\core\zonelights.cpp, src\core\zonelights.hpp, src\core\distance.cpp, src\core\distance.hpp, src\core\graphics.cpp, addons\vanacore\vana\data.lua, docs\reference.md]
+- Less waiting on the game's main thread: a CPU priority option, the Network window's byte counts read off the game's thread, and Bump Mapping's normal maps made faster. CPU priority ([client] priority, /vana > Graphics > Display > CPU priority): 1 runs the game at Windows' above normal priority, so on a busy PC its main loop (which also makes the Direct3D calls) isn't kept waiting behind every other normal program; a game started at high or real time is left as it is, 0 puts back the class it had, and it changes while the game runs. The Network window: polcore.dll asked IPHLPAPI's GetIfTable for the adapters' byte counts from the game's thread, which takes milliseconds on a PC with virtual adapters (WSL, Hyper-V); its GetProcAddress import hands it a stand-in that copies a table a VanaCore thread reads every 500 ms (the first call, another sort order, and the first after 5 s idle go to Windows' own; the thread stops when the calls do). Bump Mapping: the game's normal-map generator (x87, calling __ftol three times a texel) is replaced, when found as expected, by the same sums in SSE single precision, giving the same texels bit for bit, so zones with bump textures load faster. [src\core\priority.cpp, src\core\priority.hpp, src\core\polnet.cpp, src\core\polnet.hpp, src\core\bumpgen.cpp, src\core\bumpgen.hpp, src\core\bumpmap.cpp, src\core\client.cpp, src\core\overlay.cpp, src\core\VanaCore.Core.vcxproj, addons\vanacore\vana\data.lua, docs\reference.md, vanacore.example.ini]
+- The numpad zoom (and the wheel's) no longer judders above 60 FPS, most visibly while moving. With smooth timing on (fps.max over 60), the game's step accessor answers a caller it has no rule for with whole 60ths carried over frames: at 144 FPS that's 0 on most frames and 1 on the rest. The zoom's code read its 60ths from that accessor, so the zoom distance, its easing and the field of view's easing moved on about 4 frames in 10 and stood still on the others, while the camera's own follow and the walking character moved every frame. smoothfps::frame_ticks() gives the frame's real fraction, as the game's camera loops get it, while smooth timing runs, and the game's own value otherwise; zoom_free and locked_scrz (locked on) use it. [src\core\camera.cpp, src\core\smoothfps.cpp, src\core\smoothfps.hpp]
+- Point lights: every light VanaCore adds is one point light with the same properties, and lights can be placed. The zone's own lights, the flames it has no light for, spells and the player's indoor light are all lit and shadowed the same way (src\gfx\gfx_d3d12_lights.h): position, reach, colour and intensity, shadow strength 0 to 1, softness, character shadow reach. Each light's shadows take only its own light, and the 4 lights that matter most to the camera cast the world's shadows. Lamp Shadows and Lamp Shadow Softness are gone: lamps' shadows follow Graphics > Shadows' Strength and Softness. Placed lights come from addons\vanacore\vana\data\lights.json (by zone id or Mog House room, reread within a second of a save) and addons' vana.world.lights. They have x, y, z, radius, color, intensity, shadows, source_radius and character_reach, plus three special kinds: copy (takes after the zone's own light nearest it; dim scales that light itself), flame (scales and tints the nearest flame light) and a place's "lamps" (scales every own light's intensity and reach). lights.json sets the Jeuno Mog House (a pale light in front of the Moogle, the fireplace a little brighter and redder) and Lower Jeuno (its lamps 1.25 times as bright and far). The lamp layer is drawn at full screen size with sharp shadows: at half size, chimneys and grate bars came out as coarse, shimmering squares. The Debug window's Lamp places view (36) marks each light in its own colour and no longer hides the lamp light. [src\gfx\gfx_d3d12_lights.h, src\gfx\gfx_d3d12.c, src\gfx\gfx_d3d12_lamp_hlsl.h, src\gfx\gfx_d3d12_lamp_maps.h, src\gfx\gfx_d3d12_slight_hlsl.h, src\gfx\gfx_d3d12_floors.h, src\gfx\gfx_shared.c, src\gfx\gfx_shared.h, src\gfx\gfx_d3d11.c, src\gfx\native\native.c, src\gfx\vanacore_gfx.h, src\core\lights.cpp, src\core\lights.hpp, src\core\graphics.cpp, src\core\widgets.cpp, src\core\addons.cpp, addons\vanacore\vana\data\lights.json, addons\vanacore\vana\data.lua, docs\reference.md, docs\addons\18-widgets.md, docs\addons\15-api-reference.md, vanacore.example.ini]
+- The lobby's world list no longer gives a garbled server name: a 0x23 reply whose name bytes aren't text is ignored instead of having its bytes shown as '?', so VanaStore's PLAYING ON no longer reads W???+??&??i$O???. [src\core\loader.cpp]
+- XIUI+: numpad + focuses its chat again with a Chat Filters channel on Hold. The hold windows ("menu    spoolmsg", "menu    splmsg2") passed XIUI+'s test for an open game menu, so it gave numpad + to the game; around the game's window draw (chat.cpp ctrl_draw_hook) and the plugins' Present (host.cpp) their layout names start "Menu" (xiuiplus::HoldMask, the window list found by XIUI+'s own pattern), put back after
+- Lamp lights: lit against the surfaces' own colour at a quarter strength, so Lamp Lights 2 lights a room as 0.5 did (2 blew a Mog House out to flat orange); type 2 NPCs (a Mog House's Moogle, many town NPCs, but also home points) are passed as -2 and the lamps' shadows take one only where a character's draw stands there (lamp_has_body), so the Moogle casts a shadow and a home point doesn't
+- PlayOnline's own music and sounds are muted ([client] retail.mute, default 1; polsound.cpp): app.dll's DirectSoundCreate8 import hands it its real device with every sound buffer held at silence, nothing changed in Windows and the game's own device untouched. PolHook.dll's desktop-wide mouse hook is left out again: user32's SetWindowsHookExA is detoured instead of PolHook's import of it, which input.cpp's patch of every module's import had been replacing since 0.9.47 (the hook went in and other programs' mouse still hitched)
+
+### Misc
+- Lint passes again on main: the effects' light pass is split and the stats window's plots moved out, so pull requests touching src\ stop failing the lint check. el_run (CCN 54, over the 50 limit) hands the strength easing (el_strength) and the lanterns', dimmed effects' and characters' effects' inputs (el_part_inputs) to their own functions; the draw-encode's cull constant is passed as its bit pattern instead of casting a float's address (cppcheck invalidPointerCast); stats.cpp's colour, stacked_bar and timeline_plot move to stats_plots.hpp, taking the file from 2329 lines to 2238, under its allowance. [src\gfx\gfx_d3d12.c, src\core\stats.cpp, src\core\stats_plots.hpp, src\core\VanaCore.Core.vcxproj] (#46)
+- README: Beta testers is BETA Testers & Special Thanks, with a thanks to petreman and more testers' names
+
+## 0.9.47
 
 ### Fixed
 - Lamp lights light the surfaces' own colour: once the scene is drawn, its opaque draws are drawn again against its finished depth with their stages' colour and no light on it (alb_replay, GfxFsKey.nmap 7), and fx_elc adds the lamp's light times that colour, with the same falloff, facing and traced shadows. Added over the finished picture as a gain, a lamp was a brightness pushed up, and a dark room (Dark interiors) had next to no colour left for it to light. Where nothing was drawn (the sky, what's blended, the grass) it's as before; with DLSS on, as before for now (gfx_d3d12.c, gfx_hlsl.c, gfx.h)

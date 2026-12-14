@@ -27,9 +27,9 @@
 #include "../../input.hpp"
 #include "../../log.hpp"
 #include "../../packets.hpp"
-#include "../../pivot.hpp"
 #include "../../plugins.hpp"
 #include "../../scan.hpp"
+#include "../../sigs.hpp"
 #include "../../window.hpp"
 #include "backend.hpp"
 #include "host.hpp"
@@ -72,61 +72,9 @@ Function system_function(const wchar_t* dll, const char* name)
     return module != nullptr ? reinterpret_cast<Function>(GetProcAddress(module, name)) : nullptr;
 }
 
-// cexidats (before its 1.17) and cexislots look for CatsEyeXI's overlays at <install>\polplugins\DATs\<overlay>\ themselves.
-// Ashita's folder has that; VanaCore's doesn't (the launcher mirrors plugins, addons, resources and config, and the overlays
-// are too big to copy). So for those two the install path is the folder whose polplugins\DATs is the pivot root, as in
-// Ashita; every other plugin keeps VanaCore's, where its config and resources are. nullptr: the pivot root isn't in that
-// shape (or pivot is off), and they get VanaCore's.
-const char* overlay_install_path()
-{
-    static std::mutex lock;
-    static std::string path;
-    static bool tried = false;
-    const std::lock_guard guard(lock);
-    if (tried)
-        return path.empty() ? nullptr : path.c_str();
-
-    const std::wstring& root = pivot::overlay_root();
-    if (root.empty())
-        return nullptr; // pivot isn't installed yet (or it's off): ask again later
-    tried = true;
-
-    constexpr std::wstring_view tail = L"\\polplugins\\DATs";
-    if (root.size() <= tail.size() || _wcsicmp(root.c_str() + root.size() - tail.size(), tail.data()) != 0) {
-        log::write(L"Ashita plugins: [pivot] rootfolder %ls doesn't end in polplugins\\DATs: cexidats and cexislots get VanaCore's folder",
-                   root.c_str());
-        return nullptr;
-    }
-    const std::wstring parent = root.substr(0, root.size() - tail.size()) + L"\\";
-    BOOL lossy = FALSE;
-    BOOL* check = GetACP() == CP_UTF8 ? nullptr : &lossy;
-    const int length = WideCharToMultiByte(CP_ACP, 0, parent.c_str(), -1, nullptr, 0, nullptr, check);
-    if (length <= 1 || lossy) {
-        log::write(L"Ashita plugins: %ls can't be told to cexidats and cexislots in the ANSI code page", parent.c_str());
-        return nullptr;
-    }
-    path.assign(static_cast<size_t>(length), '\0');
-    WideCharToMultiByte(CP_ACP, 0, parent.c_str(), -1, path.data(), length, nullptr, nullptr);
-    path.pop_back();
-    log::write(L"Ashita plugins: cexidats and cexislots are told the install path is %ls (their polplugins\\DATs is the pivot root)",
-               parent.c_str());
-    return path.c_str();
-}
-
-bool reads_overlays(std::string_view)
-{
-    return false;
-}
-
 struct CoreImpl {
     static HMODULE GetHandle(void*) { return self(); }
-    static const char* GetInstallPath(void*)
-    {
-        if (reads_overlays(calling()))
-            if (const char* path = overlay_install_path())
-                return path;
-        return install_path().c_str();
-    }
+    static const char* GetInstallPath(void*) { return install_path().c_str(); }
     static void* GetDirect3DDevice(void*) { return device(); }
     static void* GetProperties(void* c) { return links(c).properties; }
     static void* GetChatManager(void* c) { return links(c).chat; }
@@ -343,26 +291,26 @@ struct ChatImpl {
 
     // The chat line's text set: the raw text the game edits (and its length and caret), its parsed copy and what it
     // shows, each the text given (plain text: auto-translate phrases aren't made up here)
-    static void put(std::uintptr_t offset, const char* text, size_t length)
+    static constexpr size_t kInputMost = 0x1C3; // each buffer's room (the raw text's, to its length's field), less the NUL
+    // Returns how much of it went in
+    static uint32_t put(std::uintptr_t offset, std::string_view text, size_t most)
     {
+        const size_t length = chat::fitting(text, most);
         const std::uintptr_t object = chat::input_object();
         if (object == 0)
-            return;
-        constexpr size_t kCapacity = 0x1C4; // each buffer's room (the raw text's, to its length's field)
-        length = std::min(length, kCapacity - 1);
+            return 0;
         auto* to = reinterpret_cast<char*>(object + offset);
-        std::memcpy(to, text, length);
+        std::memcpy(to, text.data(), length);
         to[length] = 0;
+        return static_cast<uint32_t>(length);
     }
     static void SetInputTextRaw(void*, const char* text, uint32_t length)
     {
         if (text == nullptr)
             return;
-        const size_t n = std::min<size_t>(length, std::strlen(text));
-        put(kInputRaw, text, n);
+        const uint32_t stored = put(kInputRaw, {text, strnlen(text, length)}, chat::kInputLine);
         const std::uintptr_t object = chat::input_object();
         if (object != 0) {
-            const uint32_t stored = static_cast<uint32_t>(std::min<size_t>(n, 0x1C3));
             std::memcpy(reinterpret_cast<void*>(object + kInputRawLength), &stored, 4);
             std::memcpy(reinterpret_cast<void*>(object + kInputRawCaret), &stored, 4);
         }
@@ -371,18 +319,15 @@ struct ChatImpl {
     {
         if (text == nullptr)
             return;
-        const size_t n = std::strlen(text);
-        put(kInputParsed, text, n);
+        const uint32_t stored = put(kInputParsed, text, kInputMost);
         const std::uintptr_t object = chat::input_object();
-        if (object != 0) {
-            const uint32_t stored = static_cast<uint32_t>(std::min<size_t>(n, 0x1C3));
+        if (object != 0)
             std::memcpy(reinterpret_cast<void*>(object + kInputParsedLength), &stored, 4);
-        }
     }
     static void SetInputTextDisplay(void*, const char* text)
     {
         if (text != nullptr)
-            put(kInputDisplay, text, std::strlen(text));
+            put(kInputDisplay, text, kInputMost);
     }
     static void SetInputText(void*, const char* text)
     {
@@ -818,7 +763,6 @@ constexpr KnownOffset kKnownOffsets[] = {
     {"inventory.selecteditem", "name.offset1", 0x0000},
     {"inventory.selecteditem", "name.offset2", 0x000C},
     {"inventory.selecteditem", "name.offset3", 0x001C},
-    {"inventory.selecteditem", "name.offset4", 0x0CC8},
     {"inventory.selecteditem", "id.offset1", 0x0000},
     {"inventory.selecteditem", "id.offset2", 0x000C},
     {"inventory.selecteditem", "id.offset3", 0x001C},
@@ -850,6 +794,7 @@ void seed_offsets()
     const std::lock_guard lock(g_offsets_lock);
     for (const KnownOffset& known : kKnownOffsets)
         g_offsets.try_emplace({known.section, known.key}, known.offset);
+    g_offsets.try_emplace({"inventory.selecteditem", "name.offset4"}, sigs::item_name_offset());
 }
 
 struct OffsetImpl {
@@ -1124,6 +1069,40 @@ struct KeyboardImpl {
     static bool IsBound(void*, uint32_t key, bool down, bool alt, bool apps, bool ctrl, bool shift, bool win)
     {
         return binds::bound(key, modifiers(alt, apps, ctrl, shift, win), !down);
+    }
+    // 4.30's, with requireInputClosed and requireInputOpened after `win`: /bind's % and $. One that asks for both never
+    // runs in Ashita, so none is made.
+    struct Key430 {
+        uint32_t key = 0;
+        bool down = false, alt = false, apps = false, ctrl = false, shift = false, win = false;
+        bool closed = false, opened = false;
+        const char* command = nullptr;
+        unsigned held() const { return modifiers(alt, apps, ctrl, shift, win); }
+        bool runs() const { return !closed || !opened; }
+        char when() const { return closed ? 'c' : opened ? 'o' : 'a'; }
+    };
+    template <typename... Args>
+        requires(sizeof...(Args) == 10)
+    static void Bind(void*, Args... args)
+    {
+        const Key430 k{args...};
+        if (k.runs())
+            binds::add(k.key, k.held(), !k.down, k.command != nullptr ? k.command : "", k.when());
+    }
+    template <typename... Args>
+        requires(sizeof...(Args) == 9)
+    static void Unbind(void*, Args... args)
+    {
+        const Key430 k{args...};
+        if (k.runs())
+            binds::remove(k.key, k.held(), !k.down, k.when());
+    }
+    template <typename... Args>
+        requires(sizeof...(Args) == 9)
+    static bool IsBound(void*, Args... args)
+    {
+        const Key430 k{args...};
+        return k.runs() && binds::bound(k.key, k.held(), !k.down, k.when());
     }
     // DirectInput key codes are keyboard scan codes (DIK_*); 0x80 and up are the extended keys.
     static uint32_t V2D(void*, uint32_t key)

@@ -229,7 +229,7 @@ bool find(const wchar_t* path, std::wstring& out, Use use, bool hooked = false)
     if (use == Use::Search && std::wcspbrk(path, L"*?<>\"") != nullptr)
         return false;
     // Absolute, '\' only, runs of them as one, . and .. resolved: the game asks for FFXI//ROM/1/2.DAT.
-    wchar_t full[MAX_PATH * 2];
+    wchar_t full[MAX_PATH * 2]{};
     const DWORD length = GetFullPathNameW(path, static_cast<DWORD>(std::size(full)), full, nullptr);
     if (length <= ffxi->size() || length >= std::size(full))
         return false;

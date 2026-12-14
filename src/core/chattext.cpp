@@ -13,7 +13,10 @@
 #include "chatfont.hpp"
 #include "gametext.hpp"
 #include "gamewin.hpp"
+#include "imports.hpp"
 #include "listtext.hpp"
+#include "log.hpp"
+#include "scan.hpp"
 
 namespace vanacore::chattext {
 namespace {
@@ -46,6 +49,7 @@ Letter g_letters[kLettersMost];
 int g_count = 0;
 int g_depth = 0;            // chat rows being drawn, nested
 bool g_take = false;        // the row's letters are taken (the chat's True Font on as it started)
+bool g_typed = false;       // the comment box's rows being drawn, the caret's not (Typed)
 Align g_align = Align::Left; // the game's text draw printing now (right-aligned, centred; Aligned)
 
 std::uint32_t corner_colour(const void* renderer)
@@ -85,6 +89,9 @@ bool numeral(wchar_t c)
     return (c >= L'0' && c <= L'9') || c == L'+' || c == L'-' || c == L'.' || c == L',' || c == L'%' || c == L'/';
 }
 
+// Text laid as it was typed, from its first letter's pen: no columns in it, no number lined up by its end
+bool typed(int area) { return area == VANA_FONT_CHAT || area == VANA_FONT_INPUT; }
+
 // The spaces the gap between letters `p` and `l` (l after p) stands for; -1 where l starts a run of its own (another row,
 // colour, scale, area, window or draw, a step back, a gap wider than the area's, or a number after a word in the menus)
 int spaces_between(const Letter& p, const Letter& l)
@@ -99,11 +106,12 @@ int spaces_between(const Letter& p, const Letter& l)
         return gap > 1.5f ? -1 : 0;
     const float spaces = gap / p.space;
     const int n = spaces < 0.5f ? 0 : static_cast<int>(std::lround(spaces));
-    if (spaces > (l.area == VANA_FONT_CHAT ? kChatGap : kMenuGap))
+    // (a typed row's run goes on over any gap: the caret's row does)
+    if (l.area != VANA_FONT_INPUT && spaces > (l.area == VANA_FONT_CHAT ? kChatGap : kMenuGap))
         return -1;
     // (a number after a word, a space between: the game's column of numbers, lined up by its end, "Cure II   12")
     const bool spaced = n > 0 || p.c == L' ';
-    return l.area != VANA_FONT_CHAT && l.align == Align::Left && spaced && numeral(l.c) && !numeral(p.c) ? -1 : n;
+    return !typed(l.area) && l.align == Align::Left && spaced && numeral(l.c) && !numeral(p.c) ? -1 : n;
 }
 
 bool numeric(const std::wstring& text)
@@ -128,20 +136,48 @@ void hand_on(int from, int to, const std::wstring& text)
     run.area = first.area, run.index = first.index, run.x = first.x, run.y = first.y, run.colour = first.colour, run.s = first.s;
     run.end = last.x + static_cast<int>(std::lround(last.advance));
     // (a number in the menus lined up by its end, as the game's columns of them are; the chat's from their pens)
-    run.align = first.align != Align::Left || first.area == VANA_FONT_CHAT || !numeric(text) ? first.align : Align::Right;
+    run.align = first.align != Align::Left || typed(first.area) || !numeric(text) ? first.align : Align::Right;
     run.clipped = first.clipped;
     std::memcpy(run.clip, first.clip, sizeof run.clip);
     listtext::keep_run(run, text);
 }
 
-// Whether `area`'s letters are taken outside a chat row: the menus' and Menu Lists' (the other areas are still the graphics
-// layer's letters: d3d8_chatfont.h)
+// Whether `area`'s letters are taken outside a chat row: the menus' and Menu Lists', and the comment box's rows (the other
+// areas are still the graphics layer's letters: d3d8_chatfont.h)
 bool taken(int area)
 {
-    return (area == VANA_FONT_MENUS || area == VANA_FONT_LISTS) && listtext::runs_wanted(area);
+    return (area == VANA_FONT_MENUS || area == VANA_FONT_LISTS || (area == VANA_FONT_INPUT && g_typed)) && listtext::runs_wanted(area);
+}
+
+// The game's draw of a letter at its pen (0x1011BB40, __cdecl, the caller cleans up: the cell, its colour, a flag, sx, sy),
+// which the chat rows' drawing (0x10160C00) calls for each cell of a row. A cell below 0x2115 goes on to the letter printer;
+// 0x2115 to 0x2143 are the icons (an auto-translate phrase's braces 0x211D and 0x211E, the elements), each a shape drawn there
+// and then (0x1011F760), never the printer's. So letter() below saw no icon, the words either side of one were one run, the gap
+// it left guessed as spaces, and each brace of a row stood further left of its words ("venture | Party|  sync 49| Do you need
+// it?", reported 2026-12-11). Hooked so a run ends at an icon and the next starts at the game's pen after it. mov eax,
+// [renderer]; mov ecx,[esp+8]; mov [eax+64h],ecx; mov [eax+48h],ecx; mov [eax+2Ch],ecx; mov [eax+10h],ecx; mov eax,[esp+4];
+// cmp ax,2115h
+constexpr char kPenLetter[] = "A1 ?? ?? ?? ?? 8B 4C 24 08 89 48 64 89 48 48 89 48 2C 89 48 10 8B 44 24 04 66 3D 15 21";
+constexpr int kIcons = 0x2115;
+using PenLetter = void(__cdecl*)(int, std::uint32_t, int, float, float);
+PenLetter g_pen_letter = nullptr;
+
+void __cdecl pen_letter_hook(int code, std::uint32_t colour, int flag, float sx, float sy)
+{
+    if (static_cast<short>(code) >= kIcons) // (the game reads the cell as a short)
+        flush();
+    g_pen_letter(code, colour, flag, sx, sy);
 }
 
 } // namespace
+
+void install(HMODULE game)
+{
+    const std::uintptr_t pen = scan::find(game, kPenLetter);
+    if (pen == 0 || !imports::detour(reinterpret_cast<PenLetter>(pen), 5, &pen_letter_hook, g_pen_letter)) // (mov eax,[renderer]: 5 bytes)
+        log::write(L"True Font: the game's draw of a letter at its pen wasn't found in FFXiMain.dll: in a chat row with an icon in it "
+                   L"(an auto-translate phrase's braces), the words after the icon aren't placed by the game's");
+}
 
 void flush()
 {
@@ -190,6 +226,16 @@ Aligned::~Aligned()
     g_align = was_;
 }
 
+Typed::Typed(bool take) : was_(g_typed)
+{
+    g_typed = take;
+}
+
+Typed::~Typed()
+{
+    g_typed = was_;
+}
+
 bool letter(const void* renderer, int code, int x, int y, std::uint32_t colour, float sx, float sy)
 {
     int area = VANA_FONT_CHAT;
@@ -201,7 +247,7 @@ bool letter(const void* renderer, int code, int x, int y, std::uint32_t colour, 
     }
     const wchar_t c = char_of(code);
     if (c == L'\0') {
-        flush(); // (an icon, the auto-translate braces: the game's own, and the run before it ends there)
+        flush(); // (a letter that's none of the font's: the game's own, and the run before it ends there; an icon: pen_letter_hook)
         return false;
     }
     const int index = listtext::run_window();

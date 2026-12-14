@@ -1,3 +1,4 @@
+#include "xihdui.hpp"
 #include "chatfont.hpp"
 
 #include <windows.h>
@@ -404,7 +405,8 @@ bool windowed(int which)
 
 // The windows whose font sheet text is an area's own, by their layout's name after "menu    " (its first letters): the item
 // lists (Items and its bags, the Mog House's storage, Equipment's list, the bank, a trade's, a delivery's, a shop's, the
-// auction house's), the help (the help bar and its title, a spell's details, a comment), the chat input line (the window
+// auction house's), the help (the help bar and its title, a spell's details; a comment's rows
+// are the chat input line's: chatline.cpp comment_hook), the chat input line (the window
 // Enter opens, its Say / Shout / Linkshell tab with it), the party list and the alliance lists (their names and numbers are the
 // name plates' big letters and the labels', not the font sheet's: d3d8_chatfont.h cf_list_area), the auto-translate list
 // ("fep", Tab while typing: its rows, its count's labels the game's). An item's details, "iteminfo"
@@ -768,6 +770,7 @@ void find_table()
         log::write(L"True Font: the game's right-aligned text draw wasn't found in FFXiMain.dll: the skill panels' levels and the "
                    L"Status window's numbers are laid as words, each where the game's starts or ends");
     chatline::install(game);
+    chattext::install(game); // an icon in a chat row ends the run before it
     macrotext::install(game); // the macro bar's names with a space or a symbol in them: drawn whole too
     const std::uintptr_t site = scan::find(game, kWidthTable);
     if (site == 0) {
@@ -1226,7 +1229,7 @@ void reload(const wchar_t* ini)
     // [client] truefont.disable=1: every area's True Font off at once (their size 0's letters left out with it), each area's
     // settings kept for when it's taken out. Turning Menus & Lists off kept on those following it, the buttons' and the
     // Equipment window's among them, whose switches are on Interface (reported in game 2026-11-08)
-    if (GetPrivateProfileIntW(L"client", L"truefont.disable", 0, ini) != 0)
+    if (xihdui::yielding || GetPrivateProfileIntW(L"client", L"truefont.disable", 0, ini) != 0)
         for (Want& want : g_want)
             want.on = false, want.none = false;
     // [client] truefont.gdi=1: every True Font text drawn with GDI, none with DirectWrite (text.cpp)

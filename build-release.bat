@@ -132,6 +132,7 @@ for %%f in (msvcp140.dll vcruntime140.dll vcruntime140_1.dll) do copy /y "%CRT%\
 copy /y "%ROOT%LICENSE" "%STAGE%\LICENSE.txt" >nul || exit /b 1
 copy /y "%ROOT%LICENSING.md" "%STAGE%\" >nul || exit /b 1
 copy /y "%ROOT%THIRD_PARTY_NOTICES.md" "%STAGE%\" >nul || exit /b 1
+copy /y "%ROOT%third_party\mbedtls\LICENSE" "%STAGE%\licenses\LICENSE-Mbed-TLS.txt" >nul || exit /b 1
 copy /y "%DLSS%\LICENSE.txt" "%STAGE%\licenses\LICENSE-NVIDIA-DLSS.txt" >nul || exit /b 1
 copy /y "%FSR%\license.md" "%STAGE%\licenses\LICENSE-AMD-FSR-SDK.md" >nul || exit /b 1
 copy /y "%ROOT%third_party\ashita-sdk\LICENSE-*.md" "%STAGE%\licenses\" >nul || exit /b 1

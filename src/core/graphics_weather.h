@@ -29,7 +29,7 @@ static void read_weather(When when)
     // zone, picks a heading of its own
     wx.fixed = flag(L"weather.wind.fixed", false) ? 1 : 0;
     // weather.snow.settle=0|1 (on by default; Direct3D 12 with the effects on): the snow that falls settles - a coat of snow builds
-    // up on the world's rocks, roofs and ledges and on players, NPCs and monsters where they're open to the sky, over
+    // up on the world's rocks, roofs and ledges and on players (not NPCs or monsters) where they're open to the sky, over
     // weather.snow.build seconds (the characters' three times as fast), and thaws over weather.snow.melt once it stops.
     // weather.snow.cover and weather.snow.chars (0 none to 1): how far it builds on the world and on the characters
     wx.settle = flag(L"weather.snow.settle", true) ? 1 : 0;
@@ -51,6 +51,10 @@ static void read_weather(When when)
     wx.relief_scale = number(L"weather.snow.relief.scale", 1.0f, 0.25f, 4.0f);
     // weather.snow.brightness (0.5 to 1.5, 1 as made): the settled snow's colour, times
     wx.bright = number(L"weather.snow.brightness", 1.0f, 0.5f, 1.5f);
+    wx.canopy_start = number(L"weather.snow.canopy.min", 50.0f, 0.0f, 100.0f);
+    wx.canopy_end = std::max(wx.canopy_start, number(L"weather.snow.canopy.max", 100.0f, 0.0f, 100.0f));
+    wx.relief_start = number(L"weather.snow.relief.fade.min", 25.0f, 0.0f, 200.0f);
+    wx.relief_end = std::max(wx.relief_start, number(L"weather.snow.relief.fade.max", 60.0f, 0.0f, 200.0f));
     // weather.snow.in.<weather>=0|1: the weathers the snow lies in. snow (snow and blizzards) and clouds, on as made, and off
     // as made: clear, sun, fog, wind (wind and gales), light (auroras, stellar glare), dark (gloom, darkness). In one that is
     // not snow, snow falls too and settles as in a snowfall (d3d8_weather.h wx_snow_too). weather.snow.zones=1 (off as
@@ -93,6 +97,18 @@ static void read_weather(When when)
     vanacore_gfx_set_weather_fx(&wx);
 }
 
+// How dark a weather (0x057's id) makes the day, 0 to 1: how far the lamps come on under it ([graphics.effects] elight_lamp_weather)
+static float weather_dark(int weather)
+{
+    switch (weather) {
+    case 3: case 8: case 12: return 0.5f;            // fog, a dust storm, snow
+    case 6: return 0.6f;                             // rain
+    case 9: case 13: case 14: case 18: return 0.8f;  // a sandstorm, a blizzard, thunder, gloom
+    case 7: case 15: case 19: return 1.0f;           // a squall, a thunderstorm, darkness
+    default: return 0.0f;
+    }
+}
+
 // The look of a weather the zone has none of (a Weather preview, or a server's weather its files lack), borrowed from a zone
 // that has it (zoneweather::look, read in the background) and handed over each frame (vanacore_gfx_set_weather_look,
 // d3d8_weather_look.h); none in the meantime or where it isn't wanted, the last one fading out. From track_rain_weathers.
@@ -102,6 +118,7 @@ static void track_weather_look(unsigned zone)
     windower::state_world(server, weather);
     const int shown = g_weather_preview >= 0 ? g_weather_preview : server != 0 ? static_cast<int>(weather) : -1;
     vanacore_gfx_sky_weather(shown); // the sky's clouds as this weather has them ([graphics] sky.clouds)
+    vanacore_gfx_set_lamp_weather(weather_dark(shown));
     double minute = vanaclock::server_minute(server);
     vanaclock::held_minute(minute);
     zoneweather::Look look;
