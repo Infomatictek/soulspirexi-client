@@ -1,0 +1,45 @@
+import unittest
+from unittest.mock import patch
+import retail_audit as qa
+
+
+class RetailTests(unittest.TestCase):
+    def setUp(self):
+        self.profile = qa.CONFIG['profiles'][1]
+        self.head = ['VanaCore.Core v0.9.57 loaded into process 8',
+                     'Signatures: FFXiMain.dll is retail (header 6B113B4B, image C17000)',
+                     'Soulspire: loaded 66 Soul identities from test (hash=abc)',
+                     'Soulspire: retail adapter dec26 (offline validation)']
+        self.hooks = [f'Soulspire hook [{name}] (test): OK' for name in qa.CONFIG['features']]
+        self.end = ['Soulspire: VanaCore-native hooks ready (37/37 active, caps=0x3F7FFF)']
+
+    def audit(self, lines, known=True):
+        with patch.object(qa,'identify',return_value=(self.profile,self.profile if known else None)), \
+             patch.object(qa,'text_section'), patch.object(qa,'static_checks',return_value=[]):
+            return qa.report(b'', ['date time [8] '+s for s in lines], registry='abc')
+
+    def test_historical_regression(self):
+        hooks = [h for h in self.hooks if not any('['+k+']' in h for k in self.profile['calls'])]
+        result = self.audit(self.head+hooks+['Soulspire: VanaCore-native hooks ready (30/30 active, caps=0x3F7FFD)'])
+        self.assertEqual((30,37,'0x2'),(result['active'],result['required'],result['missingCapabilities']))
+        self.assertFalse(result['startupPassed'])
+
+    def test_startup_is_not_certification(self):
+        r = self.audit(self.head+self.hooks+self.end)
+        self.assertTrue(r['startupPassed'])
+        self.assertFalse(r['releaseReady'])
+        self.assertEqual('UNVERIFIED',r['gameplay'])
+
+    def test_negative(self):
+        good = self.head+self.hooks+self.end
+        for case in [good[:-1],good+self.head,good+['CRASH: the game crashed'],
+                     good+self.hooks[:1],self.head+self.hooks[1:]+self.end,
+                     good[:-1]+[good[-1].replace('7FFF','7FFD')],
+                     [line.replace('OK','FAIL') for line in good]]:
+            self.assertFalse(self.audit(case)['startupPassed'])
+        self.assertFalse(self.audit(good,False)['startupPassed'])
+        self.assertFalse(qa.report(b'bad',[])['offline'])
+
+
+if __name__ == '__main__':
+    unittest.main()

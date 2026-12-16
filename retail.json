@@ -1,0 +1,574 @@
+{
+  "version": 1,
+  "core": "0.9.57",
+  "mask": "0x3F7FFF",
+  "features": {
+    "packet_lifecycle": {
+      "group": "packets",
+      "capability": 19
+    },
+    "magic_row_name": {
+      "group": "actions",
+      "capability": 2
+    },
+    "magic_desc": {
+      "group": "actions",
+      "capability": 3
+    },
+    "magic_target": {
+      "group": "actions",
+      "capability": 4
+    },
+    "magic_icon": {
+      "group": "actions",
+      "capability": 5
+    },
+    "ability_row_name": {
+      "group": "actions",
+      "capability": 6
+    },
+    "ability_desc": {
+      "group": "actions",
+      "capability": 7
+    },
+    "ability_target": {
+      "group": "actions",
+      "capability": 8
+    },
+    "ability_icon": {
+      "group": "actions",
+      "capability": 9
+    },
+    "can_use_spell": {
+      "group": "visibility",
+      "capability": 10
+    },
+    "magic_list_filter": {
+      "group": "visibility",
+      "capability": 10
+    },
+    "ability_list_filter": {
+      "group": "visibility",
+      "capability": 11
+    },
+    "missing_spell_bit": {
+      "group": "visibility",
+      "capability": 12
+    },
+    "menu_spell_elig": {
+      "group": "visibility",
+      "capability": 12
+    },
+    "tooltip_equipment_jobs": {
+      "group": "equipment",
+      "capability": 0
+    },
+    "compare_equipment_eligibility": {
+      "group": "equipment",
+      "capability": 14
+    },
+    "item_job_label": {
+      "group": "equipment",
+      "capability": 0
+    },
+    "inspect_main_job": {
+      "group": "identity",
+      "capability": 1
+    },
+    "search_decode": {
+      "group": "identity",
+      "capability": 1
+    },
+    "search_request": {
+      "group": "identity",
+      "capability": 1
+    },
+    "search_job_sprite": {
+      "group": "identity",
+      "capability": 1
+    },
+    "search_master_job_sprite": {
+      "group": "identity",
+      "capability": 1
+    },
+    "full_job_name_1": {
+      "group": "identity",
+      "capability": 1
+    },
+    "full_job_name_2": {
+      "group": "identity",
+      "capability": 1
+    },
+    "menuwind_restore_cached": {
+      "group": "commands",
+      "capability": 16
+    },
+    "menuwind_restore_fresh": {
+      "group": "commands",
+      "capability": 16
+    },
+    "menuwind_next_button": {
+      "group": "commands",
+      "capability": 16
+    },
+    "menuwind_key_item": {
+      "group": "commands",
+      "capability": 16
+    },
+    "can_equip_in_slot": {
+      "group": "models",
+      "capability": 14
+    },
+    "sub_weapon_equip": {
+      "group": "models",
+      "capability": 13
+    },
+    "sub_menu_filter": {
+      "group": "models",
+      "capability": 14
+    },
+    "sub_2h_main_equip": {
+      "group": "models",
+      "capability": 14
+    },
+    "pc_sub_model_resolve": {
+      "group": "models",
+      "capability": 17
+    },
+    "attach_equip_model": {
+      "group": "models",
+      "capability": 18
+    },
+    "model_part_add_mesh": {
+      "group": "models",
+      "capability": 18
+    },
+    "model_part_mark_sub_bone": {
+      "group": "models",
+      "capability": 18
+    },
+    "model_mesh_draw": {
+      "group": "models",
+      "capability": 18
+    }
+  },
+  "profiles": [
+    {
+      "id": "nov26",
+      "status": "offline",
+      "sha256": "D809EBE333019395AD43AB7EC1D94D9F58FE1F62C2AE730334F730FA8E7D48FB",
+      "size": 2905680,
+      "stamp": "0x6ae818b4",
+      "image": "0xc17000",
+      "functions": {
+        "menu_text": [
+          "0x1cad80",
+          "0x0",
+          "0xf1969e07"
+        ],
+        "orig_ffxi_new": [
+          "0x3131fb",
+          "0x0",
+          "0x7effaf8d"
+        ],
+        "orig_ffxi_delete": [
+          "0x3131f0",
+          "0x0",
+          "0xdad441a6"
+        ],
+        "orig_play_confirm_sound": [
+          "0x37b90",
+          "0x3c",
+          "0xc3097fb5"
+        ],
+        "orig_frame_update_box": [
+          "0x11a9e0",
+          "0x0",
+          "0x60790e46"
+        ],
+        "orig_btn_ctor": [
+          "0x11ad60",
+          "0x0",
+          "0x4d11ee9b"
+        ],
+        "orig_btn_init": [
+          "0x11aee0",
+          "0x0",
+          "0x3d6b4e21"
+        ],
+        "orig_btn_recalc_rect": [
+          "0x11af60",
+          "0x0",
+          "0x51a849f3"
+        ],
+        "orig_btn_update_sprite": [
+          "0x11b090",
+          "0x0",
+          "0x22fd050a"
+        ],
+        "orig_btn_set_state": [
+          "0x11ae00",
+          "0x0",
+          "0xfd5b0605"
+        ],
+        "orig_prim_set_selected": [
+          "0x11a320",
+          "0x0",
+          "0x7479d076"
+        ],
+        "orig_list_push_back": [
+          "0x127910",
+          "0x0",
+          "0xc0075d8a"
+        ],
+        "orig_list_remove_node": [
+          "0x127a10",
+          "0x3c0",
+          "0x55be4798"
+        ],
+        "orig_close_menu": [
+          "0x15fd60",
+          "0x0",
+          "0x98e3774c"
+        ],
+        "inspect_main_job_target": [
+          "0x1544c0",
+          "0x0",
+          "0x4e871bb5"
+        ],
+        "search_decode_target": [
+          "0x106300",
+          "0x0",
+          "0xbe55e82e"
+        ],
+        "search_request_target": [
+          "0x104330",
+          "0x0",
+          "0xb67f9e2a"
+        ],
+        "search_job_sprite_target": [
+          "0x121110",
+          "0x0",
+          "0x9a25752c"
+        ],
+        "search_master_job_sprite_target": [
+          "0x121110",
+          "0x0",
+          "0x9a25752c"
+        ],
+        "full_job_name_1_target": [
+          "0x1544c0",
+          "0x0",
+          "0x4e871bb5"
+        ],
+        "full_job_name_2_target": [
+          "0x1544c0",
+          "0x0",
+          "0x4e871bb5"
+        ]
+      },
+      "globals": {
+        "ability_list_slot": [
+          "0x668308",
+          "0x223ff3"
+        ],
+        "menuwind_singleton_slot": [
+          "0x5793f4",
+          "0x12ce66"
+        ],
+        "menu_manager_instance": [
+          "0x6229f0",
+          "0x1d94"
+        ],
+        "item_res_mgr_slot": [
+          "0x6229c0",
+          "0x7b2c2"
+        ]
+      },
+      "calls": {
+        "inspect_main_job": "0x13508b",
+        "search_decode": "0xe2282",
+        "search_request": "0xd8ccd",
+        "search_job_sprite": "0x1cbd4c",
+        "search_master_job_sprite": "0x1cc086",
+        "full_job_name_1": "0x1dee6d",
+        "full_job_name_2": "0x1deefb"
+      }
+    },
+    {
+      "id": "dec26",
+      "status": "offline",
+      "sha256": "B450DD1FE70208AF15B3FFB4E39B1F30F5FCCEB44229647CC4A3EE45A9A9758C",
+      "size": 2918224,
+      "stamp": "0x6b113b4b",
+      "image": "0xc17000",
+      "functions": {
+        "menu_text": [
+          "0x1cae70",
+          "0x0",
+          "0xf1969e07"
+        ],
+        "orig_ffxi_new": [
+          "0x3132fb",
+          "0x0",
+          "0x7effaf8d"
+        ],
+        "orig_ffxi_delete": [
+          "0x3132f0",
+          "0x0",
+          "0xdad441a6"
+        ],
+        "orig_play_confirm_sound": [
+          "0x37b90",
+          "0x3c",
+          "0xc3097fb5"
+        ],
+        "orig_frame_update_box": [
+          "0x11aad0",
+          "0x0",
+          "0x60790e46"
+        ],
+        "orig_btn_ctor": [
+          "0x11ae50",
+          "0x0",
+          "0x4d11ee9b"
+        ],
+        "orig_btn_init": [
+          "0x11afd0",
+          "0x0",
+          "0x3d6b4e21"
+        ],
+        "orig_btn_recalc_rect": [
+          "0x11b050",
+          "0x0",
+          "0x51a849f3"
+        ],
+        "orig_btn_update_sprite": [
+          "0x11b180",
+          "0x0",
+          "0x22fd050a"
+        ],
+        "orig_btn_set_state": [
+          "0x11aef0",
+          "0x0",
+          "0xfd5b0605"
+        ],
+        "orig_prim_set_selected": [
+          "0x11a410",
+          "0x0",
+          "0x7479d076"
+        ],
+        "orig_list_push_back": [
+          "0x127a00",
+          "0x0",
+          "0xc0075d8a"
+        ],
+        "orig_list_remove_node": [
+          "0x127b00",
+          "0x3c0",
+          "0x55be4798"
+        ],
+        "orig_close_menu": [
+          "0x15fe50",
+          "0x0",
+          "0x98e3774c"
+        ],
+        "inspect_main_job_target": [
+          "0x1545b0",
+          "0x0",
+          "0x4e871bb5"
+        ],
+        "search_decode_target": [
+          "0x1063f0",
+          "0x0",
+          "0xbe55e82e"
+        ],
+        "search_request_target": [
+          "0x104420",
+          "0x0",
+          "0xb67f9e2a"
+        ],
+        "search_job_sprite_target": [
+          "0x121200",
+          "0x0",
+          "0x9a25752c"
+        ],
+        "search_master_job_sprite_target": [
+          "0x121200",
+          "0x0",
+          "0x9a25752c"
+        ],
+        "full_job_name_1_target": [
+          "0x1545b0",
+          "0x0",
+          "0x4e871bb5"
+        ],
+        "full_job_name_2_target": [
+          "0x1545b0",
+          "0x0",
+          "0x4e871bb5"
+        ]
+      },
+      "globals": {
+        "ability_list_slot": [
+          "0x668308",
+          "0x2240f3"
+        ],
+        "menuwind_singleton_slot": [
+          "0x5793f4",
+          "0x12cf56"
+        ],
+        "menu_manager_instance": [
+          "0x6229f0",
+          "0x1d94"
+        ],
+        "item_res_mgr_slot": [
+          "0x6229c0",
+          "0x7b3b2"
+        ]
+      },
+      "calls": {
+        "inspect_main_job": "0x13517b",
+        "search_decode": "0xe2372",
+        "search_request": "0xd8dbd",
+        "search_job_sprite": "0x1cbe3c",
+        "search_master_job_sprite": "0x1cc176",
+        "full_job_name_1": "0x1def5d",
+        "full_job_name_2": "0x1defeb"
+      }
+    }
+  ],
+  "groups": {
+    "packets": {
+      "interface": "VanaCore native API v2 / packets",
+      "dependencies": [
+        "packet lifecycle",
+        "registry",
+        "server protocol"
+      ],
+      "profiles": [
+        "nov26",
+        "dec26"
+      ],
+      "tests": [
+        "login",
+        "enter_world",
+        "reconnect",
+        "server_sync"
+      ],
+      "failure": "withhold capability and block release"
+    },
+    "actions": {
+      "interface": "VanaCore native API v2 / actions",
+      "dependencies": [
+        "action rows",
+        "descriptions",
+        "targets",
+        "icons"
+      ],
+      "profiles": [
+        "nov26",
+        "dec26"
+      ],
+      "tests": [
+        "abilities",
+        "magic",
+        "ability_descriptions",
+        "spell_descriptions",
+        "targeting"
+      ],
+      "failure": "withhold capability and block release"
+    },
+    "visibility": {
+      "interface": "VanaCore native API v2 / visibility",
+      "dependencies": [
+        "spell table and ability list"
+      ],
+      "profiles": [
+        "nov26",
+        "dec26"
+      ],
+      "tests": [
+        "custom_abilities",
+        "spellbooks",
+        "ability_menu",
+        "magic_menu"
+      ],
+      "failure": "withhold capability and block release"
+    },
+    "identity": {
+      "interface": "VanaCore native API v2 / identity",
+      "dependencies": [
+        "inspect",
+        "search records",
+        "job strings",
+        "sprites"
+      ],
+      "profiles": [
+        "nov26",
+        "dec26"
+      ],
+      "tests": [
+        "examine",
+        "search",
+        "names",
+        "abbreviations",
+        "icons"
+      ],
+      "failure": "withhold capability and block release"
+    },
+    "commands": {
+      "interface": "VanaCore native API v2 / commands",
+      "dependencies": [
+        "menu helpers",
+        "ROM/118/111.DAT"
+      ],
+      "profiles": [
+        "nov26",
+        "dec26"
+      ],
+      "tests": [
+        "main_commands",
+        "soulspire_menu",
+        "keyboard",
+        "controller"
+      ],
+      "failure": "withhold capability and block release"
+    },
+    "equipment": {
+      "interface": "VanaCore native API v2 / equipment",
+      "dependencies": [
+        "item fields and equipment registry"
+      ],
+      "profiles": [
+        "nov26",
+        "dec26"
+      ],
+      "tests": [
+        "equipment",
+        "eligibility",
+        "item_descriptions"
+      ],
+      "failure": "withhold capability and block release"
+    },
+    "models": {
+      "interface": "VanaCore native API v2 / models",
+      "dependencies": [
+        "inventory",
+        "resource manager",
+        "mesh and DAT tables"
+      ],
+      "profiles": [
+        "nov26",
+        "dec26"
+      ],
+      "tests": [
+        "models",
+        "weapons",
+        "animations",
+        "overlays"
+      ],
+      "failure": "withhold capability and block release"
+    }
+  }
+}

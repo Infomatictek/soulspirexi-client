@@ -22,6 +22,7 @@
 #include "../scan.hpp"
 #include "commands_menu.hpp"
 #include "state.hpp"
+#include "retail.hpp"
 
 namespace vanacore::soulspire::hooks {
 namespace {
@@ -2358,19 +2359,28 @@ void install_if_ready()
     g_attempted = true;
     const auto base = reinterpret_cast<std::uintptr_t>(ffxi);
 
+    const auto* adapter = retail::select(ffxi);
+    if (!adapter) {
+        log::write(L"Soulspire: retail adapter UNVERIFIED (fingerprint or live dependency mismatch)");
+    } else {
+        log::write(L"Soulspire: retail adapter %hs (offline validation)", adapter->id);
+    }
     // Guard: refuse to double-patch if legacy external soulspire_native.dll is already loaded.
-    if (GetModuleHandleW(L"soulspire_native.dll") != nullptr) {
-        log::write(L"Soulspire: legacy soulspire_native.dll is loaded; skipping VanaCore-native FFXiMain hook patching to prevent double-hooking (packet & Lua state bridge remain active)");
+    if (!adapter || GetModuleHandleW(L"soulspire_native.dll") != nullptr) {
+        if (adapter)
+            log::write(L"Soulspire: legacy soulspire_native.dll is loaded; skipping VanaCore-native FFXiMain hook patching to prevent double-hooking (packet & Lua state bridge remain active)");
         std::vector<HookStatus> statuses;
         statuses.push_back({"packet_lifecycle", "packets", "vanacore_shared", "replaced", 0, true, 0, "vanacore::packets integrated"});
-        statuses.push_back({"legacy_guard", "guard", "soulspire", "pending", 0, false, 0, "skipped: soulspire_native.dll loaded"});
-        engine().set_hook_statuses(std::move(statuses), kCapVanaCoreNative | kCapNativeTextures | kCapNativeInputOwnership);
+        unsigned shared = kCapVanaCoreNative | kCapNativeTextures | kCapNativeInputOwnership;
+        retail::reconcile(statuses, shared);
+        engine().set_hook_statuses(std::move(statuses), shared);
+        log::write(L"Soulspire: retail hooks withheld (1/%u active)", static_cast<unsigned>(std::size(retail::required)));
         return;
     }
 
     std::vector<HookStatus> statuses;
     std::uint32_t caps = kCapVanaCoreNative | kCapNativeTextures | kCapNativeInputOwnership;
-    g_ability_list_slot = reinterpret_cast<std::uint8_t**>(base + 0x668308u);
+    g_ability_list_slot = reinterpret_cast<std::uint8_t**>(base + adapter->ability_list_slot);
 
     // 1. Coordinated VanaCore-owned packet pipeline (zero competing detours on 0xDD6C0/0xDF7C0).
     statuses.push_back({"packet_lifecycle", "packets", "vanacore_shared", "replaced", 0, true, 0, "coordinated via vanacore::packets::process"});
@@ -2559,43 +2569,40 @@ void install_if_ready()
                  reinterpret_cast<void*>(&hook_item_job_label), kCapEquipSoulName, g_orig_item_job);
     // The adapters use retail register and record layouts. Check the image
     // fingerprint and the original CALL target before enabling each site.
-    const auto* dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(base);
-    const auto* pe = reinterpret_cast<const IMAGE_NT_HEADERS32*>(base + dos->e_lfanew);
-    if (pe->FileHeader.TimeDateStamp == 0x6ae818b4 && pe->OptionalHeader.SizeOfImage == 0xc17000) {
-        g_menu_text = reinterpret_cast<MenuTextFn>(base + 0x1cad80);
+    {
+        g_menu_text = reinterpret_cast<MenuTextFn>(base + adapter->menu_text);
         auto menu_call = [&](const char* id, unsigned site, unsigned target, auto replacement,
                              CallPatch& patch, auto& original, unsigned cap = 0u) {
             const auto* op = reinterpret_cast<const std::uint8_t*>(base + site);
             const bool valid = op[0] == 0xe8 && site + 5 + read_u32_le(op + 1) == target;
-            original = reinterpret_cast<std::remove_reference_t<decltype(original)>>(base + target);
             return install_call(id, "identity", valid ? base + site : 0, patch,
                                 reinterpret_cast<void*>(replacement), cap, original);
         };
-        menu_call("inspect_main_job", 0x13508b, 0x1544c0, inspect_full_job, g_inspect_patch, g_inspect_lookup);
-        if (menu_call("search_decode", 0xe2282, 0x106300, decode_player_search, g_search_decode_patch, g_search_decode))
-            menu_call("search_request", 0xd8ccd, 0x104330, encode_player_search, g_search_encode_patch, g_search_encode);
-        menu_call("search_job_sprite", 0x1cbd4c, 0x121110, normal_search_sprite, g_normal_patch, g_normal_sprite, kCapSearchSoulLabels);
-        menu_call("search_master_job_sprite", 0x1cc086, 0x121110, master_search_sprite, g_master_patch, g_master_sprite);
-        menu_call("full_job_name_1", 0x1dee6d, 0x1544c0, search_full_job, g_full_job1_patch, g_orig_full_job1);
-        menu_call("full_job_name_2", 0x1deefb, 0x1544c0, search_full_job, g_full_job2_patch, g_orig_full_job2);
+        menu_call("inspect_main_job", adapter->inspect_main_job, adapter->inspect_main_job_target, inspect_full_job, g_inspect_patch, g_inspect_lookup);
+        if (menu_call("search_decode", adapter->search_decode, adapter->search_decode_target, decode_player_search, g_search_decode_patch, g_search_decode))
+            menu_call("search_request", adapter->search_request, adapter->search_request_target, encode_player_search, g_search_encode_patch, g_search_encode);
+        menu_call("search_job_sprite", adapter->search_job_sprite, adapter->search_job_sprite_target, normal_search_sprite, g_normal_patch, g_normal_sprite, kCapSearchSoulLabels);
+        menu_call("search_master_job_sprite", adapter->search_master_job_sprite, adapter->search_master_job_sprite_target, master_search_sprite, g_master_patch, g_master_sprite);
+        if (menu_call("full_job_name_1", adapter->full_job_name_1, adapter->full_job_name_1_target, search_full_job, g_full_job1_patch, g_orig_full_job1))
+            menu_call("full_job_name_2", adapter->full_job_name_2, adapter->full_job_name_2_target, search_full_job, g_full_job2_patch, g_orig_full_job2);
     }
 
     // Native Commands menu ("menu    menuwind") hooks #28-#31 (Status -> Soulspire -> Equipment).
-    g_menuwind_singleton_slot = reinterpret_cast<std::uint8_t**>(base + 0x5793F4u);
-    g_menu_manager_instance   = reinterpret_cast<void*>(base + 0x6229F0u);
-    g_orig_ffxi_new           = reinterpret_cast<FfxiOpNewFn>(base + 0x3131FBu);
-    g_orig_ffxi_delete        = reinterpret_cast<FfxiOpDeleteFn>(base + 0x3131F0u);
-    g_orig_play_confirm_sound = reinterpret_cast<FfxiPlayConfirmSoundFn>(base + 0x037B90u);
-    g_orig_frame_update_box   = reinterpret_cast<FfxiFrameUpdateBoxFn>(base + 0x11A9E0u);
-    g_orig_btn_ctor           = reinterpret_cast<FfxiBtnCtorFn>(base + 0x11AD60u);
-    g_orig_btn_init           = reinterpret_cast<FfxiBtnInitFn>(base + 0x11AEE0u);
-    g_orig_btn_recalc_rect    = reinterpret_cast<FfxiBtnRecalcRectFn>(base + 0x11AF60u);
-    g_orig_btn_update_sprite  = reinterpret_cast<FfxiBtnUpdateSpriteFn>(base + 0x11B090u);
-    g_orig_btn_set_state      = reinterpret_cast<FfxiBtnSetStateFn>(base + 0x11AE00u);
-    g_orig_prim_set_selected  = reinterpret_cast<FfxiPrimSetSelectedFn>(base + 0x11A320u);
-    g_orig_list_push_back     = reinterpret_cast<FfxiListPushBackFn>(base + 0x127910u);
-    g_orig_list_remove_node   = reinterpret_cast<FfxiListRemoveNodeFn>(base + 0x127A10u);
-    g_orig_close_menu         = reinterpret_cast<FfxiCloseMenuFn>(base + 0x15FD60u);
+    g_menuwind_singleton_slot = reinterpret_cast<std::uint8_t**>(base + adapter->menuwind_singleton_slot);
+    g_menu_manager_instance   = reinterpret_cast<void*>(base + adapter->menu_manager_instance);
+    g_orig_ffxi_new           = reinterpret_cast<FfxiOpNewFn>(base + adapter->orig_ffxi_new);
+    g_orig_ffxi_delete        = reinterpret_cast<FfxiOpDeleteFn>(base + adapter->orig_ffxi_delete);
+    g_orig_play_confirm_sound = reinterpret_cast<FfxiPlayConfirmSoundFn>(base + adapter->orig_play_confirm_sound);
+    g_orig_frame_update_box   = reinterpret_cast<FfxiFrameUpdateBoxFn>(base + adapter->orig_frame_update_box);
+    g_orig_btn_ctor           = reinterpret_cast<FfxiBtnCtorFn>(base + adapter->orig_btn_ctor);
+    g_orig_btn_init           = reinterpret_cast<FfxiBtnInitFn>(base + adapter->orig_btn_init);
+    g_orig_btn_recalc_rect    = reinterpret_cast<FfxiBtnRecalcRectFn>(base + adapter->orig_btn_recalc_rect);
+    g_orig_btn_update_sprite  = reinterpret_cast<FfxiBtnUpdateSpriteFn>(base + adapter->orig_btn_update_sprite);
+    g_orig_btn_set_state      = reinterpret_cast<FfxiBtnSetStateFn>(base + adapter->orig_btn_set_state);
+    g_orig_prim_set_selected  = reinterpret_cast<FfxiPrimSetSelectedFn>(base + adapter->orig_prim_set_selected);
+    g_orig_list_push_back     = reinterpret_cast<FfxiListPushBackFn>(base + adapter->orig_list_push_back);
+    g_orig_list_remove_node   = reinterpret_cast<FfxiListRemoveNodeFn>(base + adapter->orig_list_remove_node);
+    g_orig_close_menu         = reinterpret_cast<FfxiCloseMenuFn>(base + adapter->orig_close_menu);
 
     const bool mw_c = install_call("menuwind_restore_cached", "commands_menu", scan::find(ffxi, kPatMenuWindRestoreCached),
                                    g_menuwind_restore_cached_patch, reinterpret_cast<void*>(&thunk_menuwind_restore_cursor),
@@ -2638,12 +2645,12 @@ void install_if_ready()
     }
 
     // Phase D weapon equipment & 3D presentation hooks (#22, #25-#27, #32-#35).
-    g_item_res_mgr_slot = reinterpret_cast<void**>(base + 0x6229C0u);
+    g_item_res_mgr_slot = reinterpret_cast<void**>(base + adapter->item_res_mgr_slot);
     const std::uintptr_t get_inv_at = scan::find(ffxi, kPatGetInventoryItem);
     const std::uintptr_t get_res_at = scan::find(ffxi, kPatGetItemResource);
-    g_orig_get_inv_item = reinterpret_cast<GetInventoryItemFn>(get_inv_at != 0 ? get_inv_at : (base + 0x0EB5D0u));
-    g_orig_get_item_res = reinterpret_cast<GetItemResourceFn>(get_res_at != 0 ? get_res_at : (base + 0x15D210u));
-    g_orig_lookup_bone_index = reinterpret_cast<LookupBoneIndexFn>(base + 0x02A9B0u);
+    g_orig_get_inv_item = reinterpret_cast<GetInventoryItemFn>(get_inv_at);
+    g_orig_get_item_res = reinterpret_cast<GetItemResourceFn>(get_res_at);
+    g_orig_lookup_bone_index = nullptr;
 
     const bool w_can_equip = install_call("can_equip_in_slot", "weapons", scan::find(ffxi, kPatCanEquipInSlot),
                                           g_can_equip_in_slot_patch, reinterpret_cast<void*>(&hook_can_equip_in_slot),
@@ -2699,7 +2706,7 @@ void install_if_ready()
 
     if (w_sub_equip)
         caps |= kCapSubWeaponRules;
-    if (w_can_equip && w_sub_equip && w_sub_menu && w_sub_2h)
+    if (get_inv_at && get_res_at && w_can_equip && w_sub_equip && w_sub_menu && w_sub_2h)
         caps |= kCapSub2HRules;
 
     std::uintptr_t pc_sub_at = scan::find(ffxi, kPatPcSubModelResolve);
@@ -2778,9 +2785,10 @@ void install_if_ready()
     const bool w_mesh_draw = install_jump("model_mesh_draw", "weapons", kPatModelMeshDraw, g_model_mesh_draw_patch,
                                           reinterpret_cast<void*>(&thunk_model_mesh_draw), mesh_draw_at);
 
-    if (w_attach && w_add_mesh && w_mesh_draw)
+    if (g_orig_lookup_bone_index && mesh_vfn28_at && w_attach && w_add_mesh && w_mesh_draw)
         caps |= kCapWeaponOffhandBone;
 
+    retail::reconcile(statuses, caps);
     std::uint32_t ok_count = 0;
     for (const auto& h : statuses) {
         if (h.installed)
