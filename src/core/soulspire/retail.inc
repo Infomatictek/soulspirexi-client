@@ -38,10 +38,12 @@ constexpr Requirement required[] = {
     {"model_part_mark_sub_bone", 1u << 18},
     {"model_mesh_draw", 1u << 18},
 };
+constexpr Profile profiles[] = {
+    {"nov26", "D809EBE333019395AD43AB7EC1D94D9F58FE1F62C2AE730334F730FA8E7D48FB", 2905680, 0x6ae818b4, 0xc17000},
+    {"dec26", "B450DD1FE70208AF15B3FFB4E39B1F30F5FCCEB44229647CC4A3EE45A9A9758C", 2918224, 0x6b113b4b, 0xc17000},
+};
 struct Adapter {
     const char* id;
-    const char* digest;
-    unsigned size, stamp, image;
     unsigned menu_text;
     unsigned orig_ffxi_new;
     unsigned orig_ffxi_delete;
@@ -52,21 +54,12 @@ struct Adapter {
     unsigned orig_btn_recalc_rect;
     unsigned orig_btn_update_sprite;
     unsigned orig_btn_set_state;
-    unsigned orig_prim_set_selected;
     unsigned orig_list_push_back;
-    unsigned orig_list_remove_node;
     unsigned orig_close_menu;
     unsigned inspect_main_job_target;
     unsigned search_decode_target;
     unsigned search_request_target;
     unsigned search_job_sprite_target;
-    unsigned search_master_job_sprite_target;
-    unsigned full_job_name_1_target;
-    unsigned full_job_name_2_target;
-    unsigned ability_list_slot;
-    unsigned menuwind_singleton_slot;
-    unsigned menu_manager_instance;
-    unsigned item_res_mgr_slot;
     unsigned inspect_main_job;
     unsigned search_decode;
     unsigned search_request;
@@ -74,153 +67,43 @@ struct Adapter {
     unsigned search_master_job_sprite;
     unsigned full_job_name_1;
     unsigned full_job_name_2;
-    Window windows[21];
-    Reference refs[4];
-    Call calls[7];
+    unsigned ability_list_slot;
+    unsigned menu_manager_instance;
+    unsigned item_res_mgr_slot;
 };
-constexpr Adapter profiles[] = {
-    {"nov26", "D809EBE333019395AD43AB7EC1D94D9F58FE1F62C2AE730334F730FA8E7D48FB", 2905680, 0x6ae818b4, 0xc17000,
-        0x1cad80, // menu_text
-        0x3131fb, // orig_ffxi_new
-        0x3131f0, // orig_ffxi_delete
-        0x37b90, // orig_play_confirm_sound
-        0x11a9e0, // orig_frame_update_box
-        0x11ad60, // orig_btn_ctor
-        0x11aee0, // orig_btn_init
-        0x11af60, // orig_btn_recalc_rect
-        0x11b090, // orig_btn_update_sprite
-        0x11ae00, // orig_btn_set_state
-        0x11a320, // orig_prim_set_selected
-        0x127910, // orig_list_push_back
-        0x127a10, // orig_list_remove_node
-        0x15fd60, // orig_close_menu
-        0x1544c0, // inspect_main_job_target
-        0x106300, // search_decode_target
-        0x104330, // search_request_target
-        0x121110, // search_job_sprite_target
-        0x121110, // search_master_job_sprite_target
-        0x1544c0, // full_job_name_1_target
-        0x1544c0, // full_job_name_2_target
-        0x668308, // ability_list_slot
-        0x5793f4, // menuwind_singleton_slot
-        0x6229f0, // menu_manager_instance
-        0x6229c0, // item_res_mgr_slot
-        0x13508b, // inspect_main_job
-        0xe2282, // search_decode
-        0xd8ccd, // search_request
-        0x1cbd4c, // search_job_sprite
-        0x1cc086, // search_master_job_sprite
-        0x1dee6d, // full_job_name_1
-        0x1deefb, // full_job_name_2
-        {
-            {0x1cad80, 0x0, 0xf1969e07},
-            {0x3131fb, 0x0, 0x7effaf8d},
-            {0x3131f0, 0x0, 0xdad441a6},
-            {0x37b90, 0x3c, 0xc3097fb5},
-            {0x11a9e0, 0x0, 0x60790e46},
-            {0x11ad60, 0x0, 0x4d11ee9b},
-            {0x11aee0, 0x0, 0x3d6b4e21},
-            {0x11af60, 0x0, 0x51a849f3},
-            {0x11b090, 0x0, 0x22fd050a},
-            {0x11ae00, 0x0, 0xfd5b0605},
-            {0x11a320, 0x0, 0x7479d076},
-            {0x127910, 0x0, 0xc0075d8a},
-            {0x127a10, 0x3c0, 0x55be4798},
-            {0x15fd60, 0x0, 0x98e3774c},
-            {0x1544c0, 0x0, 0x4e871bb5},
-            {0x106300, 0x0, 0xbe55e82e},
-            {0x104330, 0x0, 0xb67f9e2a},
-            {0x121110, 0x0, 0x9a25752c},
-            {0x121110, 0x0, 0x9a25752c},
-            {0x1544c0, 0x0, 0x4e871bb5},
-            {0x1544c0, 0x0, 0x4e871bb5},
-        },
-        {
-            {0x668308, 0x223ff3},
-            {0x5793f4, 0x12ce66},
-            {0x6229f0, 0x1d94},
-            {0x6229c0, 0x7b2c2},
-        },
-        {
-            {0x13508b, 0x1544c0},
-            {0xe2282, 0x106300},
-            {0xd8ccd, 0x104330},
-            {0x1cbd4c, 0x121110},
-            {0x1cc086, 0x121110},
-            {0x1dee6d, 0x1544c0},
-            {0x1deefb, 0x1544c0},
-        },
-    },
-    {"dec26", "B450DD1FE70208AF15B3FFB4E39B1F30F5FCCEB44229647CC4A3EE45A9A9758C", 2918224, 0x6b113b4b, 0xc17000,
-        0x1cae70, // menu_text
-        0x3132fb, // orig_ffxi_new
-        0x3132f0, // orig_ffxi_delete
-        0x37b90, // orig_play_confirm_sound
-        0x11aad0, // orig_frame_update_box
-        0x11ae50, // orig_btn_ctor
-        0x11afd0, // orig_btn_init
-        0x11b050, // orig_btn_recalc_rect
-        0x11b180, // orig_btn_update_sprite
-        0x11aef0, // orig_btn_set_state
-        0x11a410, // orig_prim_set_selected
-        0x127a00, // orig_list_push_back
-        0x127b00, // orig_list_remove_node
-        0x15fe50, // orig_close_menu
-        0x1545b0, // inspect_main_job_target
-        0x1063f0, // search_decode_target
-        0x104420, // search_request_target
-        0x121200, // search_job_sprite_target
-        0x121200, // search_master_job_sprite_target
-        0x1545b0, // full_job_name_1_target
-        0x1545b0, // full_job_name_2_target
-        0x668308, // ability_list_slot
-        0x5793f4, // menuwind_singleton_slot
-        0x6229f0, // menu_manager_instance
-        0x6229c0, // item_res_mgr_slot
-        0x13517b, // inspect_main_job
-        0xe2372, // search_decode
-        0xd8dbd, // search_request
-        0x1cbe3c, // search_job_sprite
-        0x1cc176, // search_master_job_sprite
-        0x1def5d, // full_job_name_1
-        0x1defeb, // full_job_name_2
-        {
-            {0x1cae70, 0x0, 0xf1969e07},
-            {0x3132fb, 0x0, 0x7effaf8d},
-            {0x3132f0, 0x0, 0xdad441a6},
-            {0x37b90, 0x3c, 0xc3097fb5},
-            {0x11aad0, 0x0, 0x60790e46},
-            {0x11ae50, 0x0, 0x4d11ee9b},
-            {0x11afd0, 0x0, 0x3d6b4e21},
-            {0x11b050, 0x0, 0x51a849f3},
-            {0x11b180, 0x0, 0x22fd050a},
-            {0x11aef0, 0x0, 0xfd5b0605},
-            {0x11a410, 0x0, 0x7479d076},
-            {0x127a00, 0x0, 0xc0075d8a},
-            {0x127b00, 0x3c0, 0x55be4798},
-            {0x15fe50, 0x0, 0x98e3774c},
-            {0x1545b0, 0x0, 0x4e871bb5},
-            {0x1063f0, 0x0, 0xbe55e82e},
-            {0x104420, 0x0, 0xb67f9e2a},
-            {0x121200, 0x0, 0x9a25752c},
-            {0x121200, 0x0, 0x9a25752c},
-            {0x1545b0, 0x0, 0x4e871bb5},
-            {0x1545b0, 0x0, 0x4e871bb5},
-        },
-        {
-            {0x668308, 0x2240f3},
-            {0x5793f4, 0x12cf56},
-            {0x6229f0, 0x1d94},
-            {0x6229c0, 0x7b3b2},
-        },
-        {
-            {0x13517b, 0x1545b0},
-            {0xe2372, 0x1063f0},
-            {0xd8dbd, 0x104420},
-            {0x1cbe3c, 0x121200},
-            {0x1cc176, 0x121200},
-            {0x1def5d, 0x1545b0},
-            {0x1defeb, 0x1545b0},
-        },
-    },
+struct Locator {
+    const char* name;
+    const char* pattern;
+    unsigned Adapter::*field;
+    unsigned Adapter::*callee;
+    int operand;
+    const char* witness;
+};
+constexpr Locator locators[] = {
+    {"menu_text", "83 EC 08 53 8B 5C 24 18 55 56 85 DB 75 0C 0F BF 44 24 18 5E 5D 5B 83 C4", &Adapter::menu_text, nullptr, -1, nullptr},
+    {"orig_ffxi_new", "6A 01 FF 74 24 08 E8 ?? ?? ?? ?? 59 59 C3 E8 ?? ?? ?? ?? E8 ?? ?? ?? ??", &Adapter::orig_ffxi_new, nullptr, -1, nullptr},
+    {"orig_ffxi_delete", "FF 74 24 04 E8 ?? ?? ?? ?? 59 C3 6A 01 FF 74 24 08 E8 ?? ?? ?? ?? 59 59", &Adapter::orig_ffxi_delete, nullptr, -1, nullptr},
+    {"orig_play_confirm_sound", "51 A1 ?? ?? ?? ?? 56 85 C0 75 2B A1 ?? ?? ?? ?? 68 30 30 30 32 8D 4C 24", &Adapter::orig_play_confirm_sound, nullptr, -1, nullptr},
+    {"orig_frame_update_box", "83 EC 28 53 55 56 8B F1 33 ED 57 8B 46 30 3B C5 0F 84 F7 02 00 00 8B 4E", &Adapter::orig_frame_update_box, nullptr, -1, nullptr},
+    {"orig_btn_ctor", "53 56 8B F1 E8 ?? ?? ?? ?? 33 DB 56 6A 01 8D 4E 54 66 89 5E 32 66 89 5E", &Adapter::orig_btn_ctor, nullptr, -1, nullptr},
+    {"orig_btn_init", "53 56 8B 74 24 0C 8B D1 57 89 72 0C 8B 06 66 8B 78 0C 66 8B 58 0A 66 8B", &Adapter::orig_btn_init, nullptr, -1, nullptr},
+    {"orig_btn_recalc_rect", "83 EC 08 56 8B F1 8B 46 0C 85 C0 0F 84 D3 00 00 00 8A 44 24 18 84 C0 0F", &Adapter::orig_btn_recalc_rect, nullptr, -1, nullptr},
+    {"orig_btn_update_sprite", "83 EC 28 53 55 56 57 8B F9 33 DB 39 5F 0C 0F 84 54 01 00 00 66 8B 47 28", &Adapter::orig_btn_update_sprite, nullptr, -1, nullptr},
+    {"orig_btn_set_state", "8B 44 24 04 83 F8 10 0F 87 8E 00 00 00 33 D2 8A 90 ?? ?? ?? ?? FF 24 95", &Adapter::orig_btn_set_state, nullptr, -1, nullptr},
+    {"orig_list_push_back", "56 8B F1 E8 ?? ?? ?? ?? 83 3E 00 75 02 89 06 8B 4E 04 85 C9 74 08 89 48", &Adapter::orig_list_push_back, nullptr, -1, nullptr},
+    {"orig_close_menu", "56 8B 74 24 08 57 8B F9 85 F6 74 38 8A 46 6E 84 C0 75 0B 8B CE C6 46 6E", &Adapter::orig_close_menu, nullptr, -1, nullptr},
+    {"inspect_main_job_target", "E9 ?? ?? ?? ?? 90 90 90 90 90 90 90 90 90 90 90 56 8B 74 24 08 56 6A 12", &Adapter::inspect_main_job_target, nullptr, -1, nullptr},
+    {"search_decode_target", "8B 44 24 0C 8B 4C 24 08 8B 54 24 04 6A 00 6A 05 50 51 52 E8 ?? ?? ?? ??", &Adapter::search_decode_target, nullptr, -1, nullptr},
+    {"search_request_target", "8B 44 24 08 8B 4C 24 04 6A 00 6A 05 50 51 E8 ?? ?? ?? ?? 83 C4 10 C3 90", &Adapter::search_request_target, nullptr, -1, nullptr},
+    {"search_job_sprite_target", "83 EC 0C 53 55 56 8B F1 57 8B 6E 14 8D 4E 04 89 6C 24 18 89 4C 24 14 E8", &Adapter::search_job_sprite_target, nullptr, -1, nullptr},
+    {"inspect_main_job", "E8 ?? ?? ?? ?? 8A 4E 06 83 C4 08 F6 C1 01 74 14 85 C0 75 05 B8 ?? ?? ??", &Adapter::inspect_main_job, &Adapter::inspect_main_job_target, -1, nullptr},
+    {"search_decode", "E8 ?? ?? ?? ?? 8B 46 18 8D 54 24 20 52 50 C7 44 24 28 03 00 00 00 C7 44", &Adapter::search_decode, &Adapter::search_decode_target, -1, nullptr},
+    {"search_request", "E8 ?? ?? ?? ?? 66 01 45 08 66 8B 45 08 25 FF FF 00 00 83 C4 08 03 C5 8B", &Adapter::search_request, &Adapter::search_request_target, -1, nullptr},
+    {"search_job_sprite", "E8 ?? ?? ?? ?? 33 C9 B8 67 66 66 66 8A 4D 22 F7 E9 8B C2 C1 F8 02 8B C8", &Adapter::search_job_sprite, &Adapter::search_job_sprite_target, -1, nullptr},
+    {"search_master_job_sprite", "E8 ?? ?? ?? ?? F6 47 25 01 74 7A 33 C9 B8 67 66 66 66 8A 4F 24 F7 E9 8B", &Adapter::search_master_job_sprite, &Adapter::search_job_sprite_target, -1, nullptr},
+    {"full_job_name_1", "E8 ?? ?? ?? ?? 83 C4 08 8D 54 24 1C 83 C6 04 50 52 56 8D 44 24 38 68 ??", &Adapter::full_job_name_1, &Adapter::inspect_main_job_target, -1, nullptr},
+    {"full_job_name_2", "E8 ?? ?? ?? ?? 50 8D 44 24 20 83 C6 04 50 56 8D 4C 24 38 68 ?? ?? ?? ??", &Adapter::full_job_name_2, &Adapter::inspect_main_job_target, -1, nullptr},
+    {"ability_list_slot", "?? ?? ?? ?? EB 06 89 3D ?? ?? ?? ?? 6A 38 E8 ?? ?? ?? ?? 83 C4 04 3B C7 74 0E", &Adapter::ability_list_slot, nullptr, 8, "05 83 F9 0F 75 3D 8B 0D ?? ?? ?? ?? 33 F6 8B B9 60 17 00 00 85 FF 7E 2B 81 C1 60 01"},
+    {"menu_manager_instance", "53 55 56 8B E9 57 B9 ?? ?? ?? ?? E8 ?? ?? ?? ?? 3B C5 0F 85 ?? ?? ?? ?? 66 8B 45 4C 8B CD 50 E8", &Adapter::menu_manager_instance, nullptr, 7, "00 00 C2 08 00 6A 0D B9 ?? ?? ?? ?? E8 ?? ?? ?? ?? A1 ?? ?? ?? ?? 83 C9 FF 8D 50 14"},
+    {"item_res_mgr_slot", "33 C9 66 8B 08 51 8B 0D ?? ?? ?? ?? E8 ?? ?? ?? ?? 8B F0 85 F6 74 E0 8A 86 B3", &Adapter::item_res_mgr_slot, nullptr, 8, "70 66 85 C0 74 31 8B 0D ?? ?? ?? ?? 25 FF FF 00 00 50 E8 ?? ?? ?? ?? 85 C0 74 1C 8B"},
 };

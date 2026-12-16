@@ -6,43 +6,48 @@
 #include <cstring>
 #include <vector>
 #include "state.hpp"
+#include "../scan.hpp"
+#include "../sigs.hpp"
 
 #pragma comment(lib, "bcrypt.lib")
 
 namespace vanacore::soulspire::retail {
-struct Window { unsigned at, ignore, hash; };
-struct Reference { unsigned value, operand; };
-struct Call { unsigned site, target; };
+struct Profile { const char* id; const char* digest; unsigned size, stamp, image; };
 struct Requirement { const char* id; unsigned cap; };
 #include "retail.inc"
 
-// File identity authorizes a reviewed layout. Live checks catch already modified sites.
-// The small window checksum is a relocation-aware sanity check, never a trust anchor.
-inline bool matches(const Adapter& p, const std::uint8_t* image, unsigned address)
+// The fingerprint selects the reviewed ABI. VanaCore discovers the layout in the loaded image.
+// Resolve before applying any patches. Reject missing, ambiguous or disagreeing references.
+inline bool resolve(Adapter& out, std::uintptr_t text, unsigned length, unsigned begin,
+                    unsigned load_base, unsigned image, const char*& failed)
 {
-    auto word = [&](unsigned pos) {
-        unsigned result;
-        std::memcpy(&result, image + pos, sizeof(result));
-        return result;
+    auto unique = [&](const char* pattern) {
+        const auto first = scan::find(text, length, pattern);
+        return first && !scan::find(text, length, pattern, 1) ? first : 0;
     };
-    for (const auto& w : p.windows) {
-        unsigned hash = 2166136261u;
-        for (unsigned i = 0; i < 12; ++i)
-            if (!(w.ignore & (1u << i)))
-                hash = (hash ^ image[w.at + i]) * 16777619u;
-        if (hash != w.hash)
+    for (const auto& loc : locators) {
+        failed = loc.name;
+        const auto at = unique(loc.pattern);
+        if (!at)
             return false;
+        unsigned rva = begin + static_cast<unsigned>(at - text);
+        if (loc.operand >= 0) {
+            const auto other = unique(loc.witness);
+            const auto value = scan::operand(at, loc.operand);
+            rva = value - load_base;
+            if (!other || other == at || scan::operand(other, 8) != value ||
+                rva < begin + length || rva > image - 4 || rva % 4)
+                return false;
+        } else if (loc.callee && rva + 5 + scan::operand(at, 1) != out.*loc.callee) {
+            return false;
+        }
+        out.*loc.field = rva;
     }
-    for (const auto& ref : p.refs)
-        if (word(ref.operand) != address + ref.value)
-            return false;
-    for (const auto& call : p.calls)
-        if (image[call.site] != 0xe8 || call.site + 5 + word(call.site + 1) != call.target)
-            return false;
+    failed = nullptr;
     return true;
 }
 
-inline const Adapter* identify(const wchar_t* path, unsigned stamp, unsigned image)
+inline const Profile* identify(const wchar_t* path, unsigned stamp, unsigned image)
 {
     for (const auto& p : profiles) {
         if (stamp != p.stamp || image != p.image)
@@ -68,17 +73,33 @@ inline const Adapter* identify(const wchar_t* path, unsigned stamp, unsigned ima
     return nullptr;
 }
 
-inline const Adapter* select(HMODULE module)
+inline const Adapter* select(HMODULE module, Adapter& result, const char*& failed)
 {
-    const auto* base = reinterpret_cast<const std::uint8_t*>(module);
-    const auto* dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(base);
-    const auto* pe = reinterpret_cast<const IMAGE_NT_HEADERS32*>(base + dos->e_lfanew);
+    failed = "fingerprint";
+    const auto build = sigs::build(module);
     wchar_t path[1024]{};
     DWORD size = GetModuleFileNameW(module, path, 1024);
     if (!size || size >= 1024)
         return nullptr;
-    const auto* p = identify(path, pe->FileHeader.TimeDateStamp, pe->OptionalHeader.SizeOfImage);
-    return p && matches(*p, base, reinterpret_cast<std::uintptr_t>(module)) ? p : nullptr;
+    const auto* p = identify(path, build.timestamp, build.image_size);
+    if (!p)
+        return nullptr;
+    failed = "code section";
+    const auto* base = reinterpret_cast<const std::uint8_t*>(module);
+    const auto* dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(base);
+    const auto* pe = reinterpret_cast<const IMAGE_NT_HEADERS32*>(base + dos->e_lfanew);
+    const auto* section = IMAGE_FIRST_SECTION(pe);
+    for (unsigned i = 0; i < pe->FileHeader.NumberOfSections; ++i, ++section) {
+        if (std::memcmp(section->Name, ".text\0\0\0", 8) != 0)
+            continue;
+        const unsigned start = section->VirtualAddress, length = section->Misc.VirtualSize;
+        if (!(section->Characteristics & IMAGE_SCN_MEM_EXECUTE) || start >= p->image || length > p->image - start)
+            return nullptr;
+        result.id = p->id;
+        const auto address = reinterpret_cast<std::uintptr_t>(module);
+        return resolve(result, address + start, length, start, address, p->image, failed) ? &result : nullptr;
+    }
+    return nullptr;
 }
 
 inline void reconcile(std::vector<HookStatus>& observed, unsigned& caps)

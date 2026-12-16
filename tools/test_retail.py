@@ -19,7 +19,7 @@ class RetailTests(unittest.TestCase):
             return qa.report(b'', ['date time [8] '+s for s in lines], registry='abc')
 
     def test_historical_regression(self):
-        hooks = [h for h in self.hooks if not any('['+k+']' in h for k in self.profile['calls'])]
+        hooks = [h for h in self.hooks if not any('['+k+']' in h for k,v in qa.CONFIG['layout'].items() if 'callee' in v)]
         result = self.audit(self.head+hooks+['Soulspire: VanaCore-native hooks ready (30/30 active, caps=0x3F7FFD)'])
         self.assertEqual((30,37,'0x2'),(result['active'],result['required'],result['missingCapabilities']))
         self.assertFalse(result['startupPassed'])

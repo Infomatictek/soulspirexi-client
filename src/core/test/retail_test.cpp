@@ -4,6 +4,8 @@
 #include <io.h>
 
 using namespace vanacore::soulspire;
+// The range scanner does not use the module logger.
+namespace vanacore::sigs { void note_scan(HMODULE, const char*, std::uintptr_t) {} }
 
 int wmain(int argc, wchar_t** argv)
 {
@@ -15,21 +17,34 @@ int wmain(int argc, wchar_t** argv)
     for (const auto& p : retail::profiles) {
         if (retail::identify(argv[1], p.stamp, p.image) != &p)
             continue;
-        if (size < 0x320000 || !retail::matches(p, code.data(), 0x10000000) ||
-            retail::identify(argv[1], p.stamp + 1, p.image))
+        retail::Adapter out{};
+        const char* failed = nullptr;
+        auto text = reinterpret_cast<std::uintptr_t>(code.data() + 4096);
+        auto check = [&] { return retail::resolve(out, text, size - 4096, 4096, 0x10000000, p.image, failed); };
+        if (size < 0x320000 || !check() || retail::identify(argv[1], p.stamp + 1, p.image)) {
+            printf("Failed discovery %s\n", failed ? failed : "image");
             return 3;
-        for (const auto& call : p.calls) {
-            code[call.site + 1] ^= 1;
-            if (retail::matches(p, code.data(), 0x10000000))
-                return 4;
-            code[call.site + 1] ^= 1;
         }
-        for (const auto& ref : p.refs) {
-            code[ref.operand] ^= 1;
-            if (retail::matches(p, code.data(), 0x10000000))
-                return 5;
-            code[ref.operand] ^= 1;
+        const auto good = out;
+        for (const auto& loc : retail::locators) {
+            if (loc.callee) {
+                code[good.*loc.field + 1] ^= 1;
+                if (check() || failed != loc.name)
+                    return 4;
+                code[good.*loc.field + 1] ^= 1;
+            } else if (loc.operand >= 0) {
+                auto at = vanacore::scan::find(text, size - 4096, loc.pattern);
+                auto& value = *reinterpret_cast<std::uint8_t*>(at + loc.operand);
+                value ^= 4;
+                if (check() || failed != loc.name)
+                    return 5;
+                value ^= 4;
+            }
         }
+        const auto first = good.*retail::locators[0].field;
+        std::memcpy(code.data() + size, code.data() + first, 48);
+        if (retail::resolve(out, text, size - 4096 + 48, 4096, 0x10000000, p.image, failed))
+            return 10;
         std::vector<HookStatus> observed;
         unsigned caps = 0x3f7fff;
         for (const auto& r : retail::required)

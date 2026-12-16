@@ -48,8 +48,6 @@ constexpr char kPatMenuSpellReject[]  = "E8 ?? ?? ?? ?? 83 C4 28 84 C0 75 09 5F 
 constexpr char kPatMenuSpellRange[]   = "81 FF 00 02 00 00 7C 5C 81 FF E0 02 00 00 7D 5C 66 83 3D ?? ?? ?? ?? 00 7E 09 5F 5E B8 06 00 00 00 5B C3";
 constexpr char kPatMenuSpellSuccess[] = "81 FF 00 03 00 00 7D 11 68 E5 01 00 00 E8 ?? ?? ?? ?? 83 C4 04 3C 01 75 06 5F 5E 33 C0 5B C3";
 constexpr char kPatItemJobLabel[]     = "E8 ?? ?? ?? ?? 50 8D 4C 24 1C 68 ?? ?? ?? ?? 51 E8 ?? ?? ?? ?? 83 C4 14";
-constexpr char kPatFullJob1[]         = "E8 ?? ?? ?? ?? 83 C4 08 8D 54 24 1C 83 C6 04 50 52 56 8D 44 24 38 68 20";
-constexpr char kPatFullJob2[]         = "E8 ?? ?? ?? ?? 50 8D 44 24 20 83 C6 04 50 56 8D 4C 24 38 68 ?? ?? ?? ??";
 // Native Commands menu ("menu    menuwind") hooks #28-#31 (Status -> Soulspire -> Equipment).
 constexpr char kPatMenuWindRestoreCached[] = "E8 ?? ?? ?? ?? 83 7E 10 0E 74 24 8A 46 6E 84 C0 75 1D 8B 4E 0C 85 C9 0F";
 constexpr char kPatMenuWindRestoreFresh[]  = "E8 ?? ?? ?? ?? 8B 4E 0C 85 C9 74 05 8B 11 FF 52 04 8A 44 24 38 84 C0 74";
@@ -187,9 +185,7 @@ using FfxiBtnInitFn          = void(__fastcall*)(void*, void*, const void*);
 using FfxiBtnRecalcRectFn    = void(__fastcall*)(void*, void*, std::int32_t, std::int32_t, std::uint8_t);
 using FfxiBtnUpdateSpriteFn  = void(__fastcall*)(void*, void*, std::uint8_t);
 using FfxiBtnSetStateFn      = void(__fastcall*)(void*, void*, std::uint32_t);
-using FfxiPrimSetSelectedFn  = void(__fastcall*)(void*, void*, std::int32_t);
 using FfxiListPushBackFn     = void(__fastcall*)(void*, void*, void*);
-using FfxiListRemoveNodeFn   = void(__fastcall*)(void*, void*, void*);
 using FfxiCloseMenuFn        = void(__fastcall*)(void*, void*, void*, std::int32_t);
 using GetInventoryItemFn     = const std::uint8_t*(__cdecl*)(std::uint32_t, std::uint32_t);
 using GetItemResourceFn      = const std::uint8_t*(__fastcall*)(void*, void*, std::uint32_t);
@@ -262,7 +258,6 @@ JobLookupFn    g_orig_full_job2 = nullptr;
 std::uintptr_t         g_orig_restore_saved_cursor = 0;
 std::uintptr_t         g_orig_get_next_button = 0;
 std::uintptr_t         g_menuwind_key_item_resume = 0;
-std::uint8_t**         g_menuwind_singleton_slot = nullptr;
 void*                  g_menu_manager_instance = nullptr;
 FfxiOpNewFn            g_orig_ffxi_new = nullptr;
 FfxiOpDeleteFn         g_orig_ffxi_delete = nullptr;
@@ -273,9 +268,7 @@ FfxiBtnInitFn          g_orig_btn_init = nullptr;
 FfxiBtnRecalcRectFn    g_orig_btn_recalc_rect = nullptr;
 FfxiBtnUpdateSpriteFn  g_orig_btn_update_sprite = nullptr;
 FfxiBtnSetStateFn      g_orig_btn_set_state = nullptr;
-FfxiPrimSetSelectedFn  g_orig_prim_set_selected = nullptr;
 FfxiListPushBackFn     g_orig_list_push_back = nullptr;
-FfxiListRemoveNodeFn   g_orig_list_remove_node = nullptr;
 FfxiCloseMenuFn        g_orig_close_menu = nullptr;
 
 std::mutex g_commands_menu_mutex;
@@ -2359,9 +2352,11 @@ void install_if_ready()
     g_attempted = true;
     const auto base = reinterpret_cast<std::uintptr_t>(ffxi);
 
-    const auto* adapter = retail::select(ffxi);
+    retail::Adapter resolved{};
+    const char* failed = nullptr;
+    const auto* adapter = retail::select(ffxi, resolved, failed);
     if (!adapter) {
-        log::write(L"Soulspire: retail adapter UNVERIFIED (fingerprint or live dependency mismatch)");
+        log::write(L"Soulspire: retail adapter UNVERIFIED (%hs)", failed);
     } else {
         log::write(L"Soulspire: retail adapter %hs (offline validation)", adapter->id);
     }
@@ -2582,13 +2577,12 @@ void install_if_ready()
         if (menu_call("search_decode", adapter->search_decode, adapter->search_decode_target, decode_player_search, g_search_decode_patch, g_search_decode))
             menu_call("search_request", adapter->search_request, adapter->search_request_target, encode_player_search, g_search_encode_patch, g_search_encode);
         menu_call("search_job_sprite", adapter->search_job_sprite, adapter->search_job_sprite_target, normal_search_sprite, g_normal_patch, g_normal_sprite, kCapSearchSoulLabels);
-        menu_call("search_master_job_sprite", adapter->search_master_job_sprite, adapter->search_master_job_sprite_target, master_search_sprite, g_master_patch, g_master_sprite);
-        if (menu_call("full_job_name_1", adapter->full_job_name_1, adapter->full_job_name_1_target, search_full_job, g_full_job1_patch, g_orig_full_job1))
-            menu_call("full_job_name_2", adapter->full_job_name_2, adapter->full_job_name_2_target, search_full_job, g_full_job2_patch, g_orig_full_job2);
+        menu_call("search_master_job_sprite", adapter->search_master_job_sprite, adapter->search_job_sprite_target, master_search_sprite, g_master_patch, g_master_sprite);
+        if (menu_call("full_job_name_1", adapter->full_job_name_1, adapter->inspect_main_job_target, search_full_job, g_full_job1_patch, g_orig_full_job1))
+            menu_call("full_job_name_2", adapter->full_job_name_2, adapter->inspect_main_job_target, search_full_job, g_full_job2_patch, g_orig_full_job2);
     }
 
     // Native Commands menu ("menu    menuwind") hooks #28-#31 (Status -> Soulspire -> Equipment).
-    g_menuwind_singleton_slot = reinterpret_cast<std::uint8_t**>(base + adapter->menuwind_singleton_slot);
     g_menu_manager_instance   = reinterpret_cast<void*>(base + adapter->menu_manager_instance);
     g_orig_ffxi_new           = reinterpret_cast<FfxiOpNewFn>(base + adapter->orig_ffxi_new);
     g_orig_ffxi_delete        = reinterpret_cast<FfxiOpDeleteFn>(base + adapter->orig_ffxi_delete);
@@ -2599,9 +2593,7 @@ void install_if_ready()
     g_orig_btn_recalc_rect    = reinterpret_cast<FfxiBtnRecalcRectFn>(base + adapter->orig_btn_recalc_rect);
     g_orig_btn_update_sprite  = reinterpret_cast<FfxiBtnUpdateSpriteFn>(base + adapter->orig_btn_update_sprite);
     g_orig_btn_set_state      = reinterpret_cast<FfxiBtnSetStateFn>(base + adapter->orig_btn_set_state);
-    g_orig_prim_set_selected  = reinterpret_cast<FfxiPrimSetSelectedFn>(base + adapter->orig_prim_set_selected);
     g_orig_list_push_back     = reinterpret_cast<FfxiListPushBackFn>(base + adapter->orig_list_push_back);
-    g_orig_list_remove_node   = reinterpret_cast<FfxiListRemoveNodeFn>(base + adapter->orig_list_remove_node);
     g_orig_close_menu         = reinterpret_cast<FfxiCloseMenuFn>(base + adapter->orig_close_menu);
 
     const bool mw_c = install_call("menuwind_restore_cached", "commands_menu", scan::find(ffxi, kPatMenuWindRestoreCached),

@@ -60,22 +60,30 @@ def text_section(data):
 
 def static_checks(code, profile):
     issues = []
-    for key, values in profile['functions'].items():
-        site, mask, expected = [int(v, 16) for v in values]
-        value = 2166136261
-        for i in range(12):
-            if not mask & (1 << i):
-                value = ((value ^ code[site + i]) * 16777619) & 0xffffffff
-        if value != expected:
-            issues.append('function ' + key)
-    for key, (address, witness) in profile['globals'].items():
-        if u32(code, int(witness, 16)) != 0x10000000 + int(address, 16):
-            issues.append('operand ' + key)
-    for key, site in profile['calls'].items():
-        site = int(site, 16)
-        target = int(profile['functions'][key + '_target'][0], 16)
-        if code[site] != 232 or (site + 5 + u32(code, site + 1)) % (1 << 32) != target:
-            issues.append('call ' + key)
+    resolved = {}
+
+    def unique(name, pattern):
+        regex = b''.join(b'.' if t == '??' else re.escape(bytes.fromhex(t)) for t in pattern.split())
+        hits = [m.start() for m in re.finditer(b'(?=' + regex + b')', code, re.S) if m.start() >= 4096]
+        if len(hits) != 1:
+            issues.append(f'{name} ({len(hits)} matches)')
+            return None
+        return hits[0]
+
+    for name, row in CONFIG['layout'].items():
+        site = unique(name, row['pattern'])
+        if site is None:
+            continue
+        resolved[name] = site
+        if 'operand' in row:
+            other = unique(name + ' witness', row['witness'])
+            value = u32(code, site + row['operand'])
+            rva = value - 0x10000000
+            if (not other or other == site or u32(code, other + 8) != value or rva % 4
+                    or not len(code) <= rva <= int(profile['image'], 16) - 4):
+                issues.append('operand ' + name)
+        if 'callee' in row and (site + 5 + u32(code, site + 1)) % (1 << 32) != resolved.get(row['callee']):
+            issues.append('call ' + name)
     source = (MODULE / 'hooks.cpp').read_text(encoding='utf8')
     patterns = re.findall(r'kPat(\w+)\[\]\s*= "([^"]+)"', source)
     patterns += [(f'inline{i}', s) for i, s in enumerate(re.findall(r'scan::find\(ffxi, "([^"]+)"', source))]
@@ -111,9 +119,12 @@ def report(data, lines, pid=None, registry=None):
         build, profile = identify(data)
     except (ValueError, struct.error):
         build, profile = {}, None
-    if profile:
-        issues += static_checks(text_section(data), profile)
-    else:
+    if build:
+        try:
+            issues += static_checks(text_section(data), build)
+        except (IndexError, KeyError, ValueError, struct.error):
+            issues.append('unsupported code section')
+    if not profile:
         issues.append('unknown build')
     offline = not issues
     active, core, messages = session(lines, pid)

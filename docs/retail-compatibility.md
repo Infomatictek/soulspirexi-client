@@ -8,9 +8,13 @@ includes native textures and input. The optional DAT virtualization bit is exclu
 An offline profile permits local engineering tests. Distribution additionally needs
 a signed manifest row for the exact runtime, retail catalog and registry. Neither
 profile has a post-repair playtest result. A failed SHA-256, PE stamp, image size,
-function window, data reference or call target withholds the build-sensitive hooks.
-The packet and Lua bridge remains available. The window checksum detects local
-code drift after loading, while SHA-256 establishes the on-disk identity.
+signature, data reference or call target withholds the build-sensitive hooks.
+The packet and Lua bridge remains available. VanaCore supplies the module metadata
+through `sigs::build`. The range overload of `scan::find` checks for a unique match
+in executable code. `scan::operand` recovers each relocated pointer from two
+independent references and checks each relative call against its resolved callee.
+Main Commands still needs the custom integration. VanaCore 0.9.57 exposes
+`gameui.add` for Config, which places an entry in a different menu.
 
 ## Validating a change
 
@@ -25,12 +29,14 @@ code drift after loading, while SHA-256 establishes the on-disk identity.
    and four globals stayed fixed. The inventory and item resource functions resolve
    by signature, and the bone lookup comes from its original call.
 3. Add an independently reviewed profile only after checking structure layouts.
-   Function triples are RVA, ignored byte mask for relocated operands, and 32-bit FNV-1a
-   over the remaining bytes of the first 12. Global pairs are RVA and a referencing
-   operand RVA. Supply the target for each call. Add every supported profile to its
+   The audit also tries discovery on unknown images and always holds them.
+   For unchanged layouts, reuse layout 1 with new fingerprint metadata. No address
+   list needs updating. Each call names a previously declared callee. Each global
+   specifies the operand index and a second witness with its operand at byte 8.
+   A changed calling convention needs a new adapter. Add every supported profile to its
    groups. New hooks require an ID, group, capability bit and regression coverage.
 4. Run the generator check, `python tools/test_retail.py`, hygiene, MSVC Release x86,
-   SettingsTest and equipment tests. Compile `src/core/test/retail_test.cpp` as x86
+   SettingsTest and equipment tests. Compile `src/core/test/retail_test.cpp` and `src/core/scan.cpp` as x86
    C++20 and pipe the bytes returned by `retail_audit.text_section` on stdin with the
    original DLL path as argv[1]. Never commit extracted code. Repeat for all profiles.
 5. In the server checkout run the private build with its pinned companion changes.
