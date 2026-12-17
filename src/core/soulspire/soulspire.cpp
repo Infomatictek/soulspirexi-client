@@ -183,8 +183,6 @@ void on_frame()
     if (!engine().enabled())
         return;
 
-    hooks::install_if_ready();
-
     // Apply authoritative UI input & cursor ownership (handles focus loss & lease expiry).
     const ULONGLONG now = GetTickCount64();
     const UiInputTransition tr = input_ownership().tick(now, window::in_background());

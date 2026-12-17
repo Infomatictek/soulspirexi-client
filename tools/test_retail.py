@@ -1,3 +1,4 @@
+from pathlib import Path
 import unittest
 from unittest.mock import patch
 import retail_audit as qa
@@ -18,6 +19,14 @@ class RetailTests(unittest.TestCase):
              patch.object(qa,'text_section'), patch.object(qa,'static_checks',return_value=[]):
             return qa.report(b'', ['date time [8] '+s for s in lines], registry='abc')
 
+    def test_scan_precedes_shared_prologue_detours(self):
+        core = Path(__file__).resolve().parents[1] / 'src/core'
+        overlay = (core / 'overlay.cpp').read_text(encoding='utf8')
+        scan = overlay.index('soulspire::hooks::install_if_ready();')
+        for owner in ('chatfont', 'buttons'):
+            self.assertLess(scan, overlay.index(owner + '::on_frame();'))
+        self.assertGreater(overlay.index('soulspire::on_frame();'), overlay.index('buttons::on_frame();'))
+
     def test_historical_regression(self):
         hooks = [h for h in self.hooks if not any('['+k+']' in h for k,v in qa.CONFIG['layout'].items() if 'callee' in v)]
         result = self.audit(self.head+hooks+['Soulspire: VanaCore-native hooks ready (30/30 active, caps=0x3F7FFD)'])
@@ -37,6 +46,14 @@ class RetailTests(unittest.TestCase):
             with self.subTest(missing=missing):
                 lines = [line for line in self.hooks if line != missing]
                 self.assertFalse(self.audit(self.head + lines + self.end)['startupPassed'])
+
+    def test_failed_menu_hook_and_missing_capability(self):
+        hooks = [h.replace('OK', 'FAIL') if '[menuwind_key_item]' in h else h for h in self.hooks]
+        summary = self.end[0].replace('37/37', '36/36').replace('3F7FFF', '3E7FFF')
+        result = self.audit(self.head + hooks + [summary])
+        self.assertFalse(result['startupPassed'])
+        self.assertEqual('0x10000', result['missingCapabilities'])
+        self.assertFalse(self.audit(self.head + self.hooks + [self.end[0].replace('3F7FFF', '3E7FFF')])['startupPassed'])
 
     def test_negative(self):
         good = self.head+self.hooks+self.end

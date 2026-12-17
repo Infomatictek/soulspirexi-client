@@ -108,6 +108,7 @@
 #include "screenshot.hpp"
 #include "session.hpp"
 #include "settings.hpp"
+#include "soulspire/hooks.hpp"
 #include "soulspire/soulspire.hpp"
 #include "text.hpp"
 #include "ui.hpp"
@@ -1066,6 +1067,9 @@ HRESULT __stdcall present(void* device, const RECT* source, const RECT* dest, HW
     ui::set_game_screen(desc.width, desc.height);
     {
         const stats::Scope timing(stats::kChatPackets);
+        // Resolve the retail layout before chatfont and buttons detour the
+        // centred text and shape draw functions on the first frame.
+        soulspire::hooks::install_if_ready();
         chat::on_frame();
         chatfont::on_frame(); // [client] chat.font: the glyphs made again for a new font or size on the screen
         phraselist::on_frame(desc.width, desc.height); // the auto-translate list over fancychat's input bar

@@ -15,7 +15,7 @@ namespace vanacore::soulspire {
 void install(const wchar_t* install_dir, const wchar_t* settings_ini);
 
 // Called once per frame from overlay::present() (game thread).
-// Installs coordinated FFXiMain hooks once decrypted, refreshes local job/level,
+// Refreshes local job/level after the early retail hook pass
 // and applies authoritative UI input & cursor ownership.
 void on_frame();
 
