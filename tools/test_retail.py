@@ -30,6 +30,14 @@ class RetailTests(unittest.TestCase):
         self.assertFalse(r['releaseReady'])
         self.assertEqual('UNVERIFIED',r['gameplay'])
 
+    def test_each_commands_menu_hook_is_required(self):
+        menu = [line for line in self.hooks if '[menuwind_' in line]
+        self.assertEqual(4, len(menu))
+        for missing in menu:
+            with self.subTest(missing=missing):
+                lines = [line for line in self.hooks if line != missing]
+                self.assertFalse(self.audit(self.head + lines + self.end)['startupPassed'])
+
     def test_negative(self):
         good = self.head+self.hooks+self.end
         for case in [good[:-1],good+self.head,good+['CRASH: the game crashed'],
