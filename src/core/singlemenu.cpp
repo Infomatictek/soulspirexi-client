@@ -13,6 +13,7 @@
 #include "log.hpp"
 #include "scan.hpp"
 #include "sortorder.hpp"
+#include "soulspire/state.hpp"
 
 namespace vanacore::singlemenu {
 namespace {
@@ -199,7 +200,13 @@ bool g_hidden[kPageBlocks + kPageItems + 1] = {};
 bool g_quiet = false; // taken out to go straight back in, in another order: not worth a line in the log
 
 // The one list is wanted: the setting, or an addon that orders the main menu (its order is of both pages)
-bool wanted() { return g_on || sortorder::menu() != nullptr; }
+// Missions in the combined menu would replace Soulspire's button 16.
+constexpr bool wanted(bool configured, bool sorted, bool native)
+{
+    return !native && (configured || sorted);
+}
+static_assert(!wanted(true, false, true) && !wanted(false, true, true));
+static_assert(wanted(true, false, false) && wanted(false, true, false));
 
 template <typename T> T& at(void* base, std::ptrdiff_t offset)
 {
@@ -827,7 +834,7 @@ void install(const wchar_t* ini)
 
 void on_frame()
 {
-    bool on = wanted();
+    bool on = wanted(g_on, sortorder::menu() != nullptr, soulspire::engine().enabled());
     if (on && !g_force && GetModuleHandleW(L"soulspire_native.dll") != nullptr) {
         if (!g_native_conflict_logged) {
             g_native_conflict_logged = true;

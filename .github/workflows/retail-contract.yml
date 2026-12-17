@@ -1,0 +1,19 @@
+name: Retail adapter contract
+on:
+  pull_request:
+    branches: [feat/vanacore-native-soulspire]
+  push:
+    branches: [feat/vanacore-native-soulspire]
+permissions:
+  contents: read
+jobs:
+  inventory:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: python3 tools/retail_contract.py
+      - run: python3 tools/test_retail.py
+      - run: python3 tools/verify_soulspire_hygiene.py
