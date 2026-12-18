@@ -12,7 +12,7 @@ HMODULE WINAPI working_library(LPCSTR)
     return GetModuleHandleW(nullptr);
 }
 
-DWORD WINAPI fake_read(DWORD user, XINPUT_STATE* state)
+DWORD WINAPI fake_read(DWORD user, XINPUT_STATE* state) noexcept
 {
     state->Gamepad.wButtons = XINPUT_GAMEPAD_A;
     state->Gamepad.sThumbLX = -1234;
@@ -21,7 +21,7 @@ DWORD WINAPI fake_read(DWORD user, XINPUT_STATE* state)
 
 XINPUT_VIBRATION last_output{};
 
-DWORD WINAPI fake_vibrate(DWORD user, XINPUT_VIBRATION* value)
+DWORD WINAPI fake_vibrate(DWORD user, XINPUT_VIBRATION* value) noexcept
 {
     last_output = *value;
     return user == 0 ? ERROR_SUCCESS : ERROR_DEVICE_NOT_CONNECTED;
