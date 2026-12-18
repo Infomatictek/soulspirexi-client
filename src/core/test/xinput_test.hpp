@@ -58,7 +58,9 @@ void check_xinput()
               "system XInput survives game unload");
     }
     using namespace vanacore::input::compat;
-    const XInput fake{nullptr, &fake_read, &fake_vibrate};
+    XInput fake;
+    fake.read = &fake_read;
+    fake.vibrate = &fake_vibrate;
     GameInput game{fake};
     XINPUT_STATE state{};
     XINPUT_VIBRATION motors{321, 456};
