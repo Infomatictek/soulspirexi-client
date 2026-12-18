@@ -835,7 +835,7 @@ void end_frame()
 {
     if (!g_in_frame)
         return;
-    soulspire::equipment::draw_panel();
+    soulspire::equipment::draw_panel(shown());
     mapwin::gui_frame(); // [client] map.*: Shift + drag on the map's box, and its border
     layout::end_frame(); // addons' and plugins' windows drawn at their scale, and the Layout tab's outline
     addonbox::end_frame(); // the HUD Manager's Addon View: a box over each, in its window's draw list
@@ -990,7 +990,10 @@ bool on_key(UINT message, WPARAM wparam, LPARAM lparam)
     if (g_context == nullptr)
         return false;
     ImGuiIO& io = ImGui::GetIO();
-    const bool wants = g_wants_keyboard;
+    const bool preview = wparam == VK_F8 && soulspire::equipment::shortcut(
+        shown() && soulspire::equipment::visible.load(), vk_down(VK_CONTROL), vk_down(VK_MENU),
+        vk_down(VK_SHIFT), io.WantTextInput);
+    const bool wants = g_wants_keyboard || preview;
     switch (message) {
     case WM_KEYDOWN:
     case WM_SYSKEYDOWN:

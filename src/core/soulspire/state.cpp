@@ -811,6 +811,12 @@ void EngineState::clear_active_soul(std::string_view reason)
     active_.source = std::string(reason);
 }
 
+void EngineState::set_equipment_current(bool current)
+{
+    std::lock_guard lock(mutex_);
+    active_.equipment_character = current ? active_.character_id : 0;
+}
+
 ActiveSoul EngineState::active_soul() const
 {
     std::lock_guard lock(mutex_);

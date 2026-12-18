@@ -699,6 +699,9 @@ Details::Details(const void* ctrl) : on_(false)
     if (ctrl == nullptr)
         return;
     bool odd = false;
+    // Resolve the retail item layout even when both optional rarity hooks are off.
+    if (!g_text_tried && !g_icon_tried)
+        g_shift = sigs::item_data_shift();
     unsigned inspected_id = 0;
     const char* data = details_item(ctrl, odd, inspected_id);
     if (inspected_id)
