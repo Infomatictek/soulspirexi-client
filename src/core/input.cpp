@@ -31,7 +31,6 @@
 #include "plugins.hpp"
 #include "registry.hpp"
 #include "scan.hpp"
-#include "soulspire/equipment.hpp"
 #include "ui.hpp"
 #include "window.hpp"
 #include "xinput_compat.hpp"
@@ -435,9 +434,6 @@ bool hud_arrow(unsigned key, unsigned modifiers)
 // party chat every few presses, a bound numpad key moved the camera or a menu. The message alone hid it too late.
 bool kept_from_game(unsigned key, unsigned modifiers)
 {
-    if (key == DIK_F8 && soulspire::equipment::shortcut(soulspire::equipment::visible.load() != 0,
-            modifiers & binds::kCtrl, modifiers & binds::kAlt, modifiers & binds::kShift, gui::wants_keyboard()))
-        return true;
     return chat_shortcut(key) || binds::takes_key(key, modifiers) || hud_arrow(key, modifiers) ||
            camera::takes_key(key, modifiers); // /freecam: the keys it flies with
 }

@@ -22,12 +22,10 @@
 #include "d3d8.hpp"
 #include "hideui.hpp"
 #include "imgui_legacy.hpp"
-#include "input.hpp"
 #include "layout.hpp"
 #include "mapwin.hpp"
 #include "log.hpp"
 #include "soulspire/soulspire.hpp"
-#include "soulspire/equipment_panel.hpp"
 #include "ownspace.hpp"
 
 // ImGui's failed checks (imconfig.h): logged once each, then ImGui carries on as Ashita's does.
@@ -836,7 +834,6 @@ void end_frame()
 {
     if (!g_in_frame)
         return;
-    soulspire::equipment::draw_panel(shown());
     mapwin::gui_frame(); // [client] map.*: Shift + drag on the map's box, and its border
     layout::end_frame(); // addons' and plugins' windows drawn at their scale, and the Layout tab's outline
     addonbox::end_frame(); // the HUD Manager's Addon View: a box over each, in its window's draw list
@@ -997,18 +994,6 @@ bool on_key(UINT message, WPARAM wparam, LPARAM lparam)
     case WM_SYSKEYDOWN:
         if (wparam < 256) {
             key_event(io, wparam, lparam, true);
-            if (wparam == VK_F8) {
-                if (lparam & (1L << 30)) // repeat belongs to the original press
-                    return g_keys_taken[wparam];
-                const auto item = soulspire::equipment::visible.load();
-                if (soulspire::equipment::shortcut(shown() && item, vk_down(VK_CONTROL),
-                        vk_down(VK_MENU), vk_down(VK_SHIFT), io.WantTextInput)) {
-                    soulspire::equipment::pending_toggle.store(item);
-                    input::hide_key(static_cast<unsigned>((lparam >> 16) & 0x7F));
-                    g_keys_taken[wparam] = true;
-                    return true;
-                }
-            }
             g_keys_taken[wparam] = wants;
         }
         return wants;

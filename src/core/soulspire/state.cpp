@@ -373,12 +373,6 @@ void EngineState::reset_all()
     pending_core_opens_.store(0, std::memory_order_release);
 }
 
-void EngineState::set_equipment_current(bool current)
-{
-    std::lock_guard lock(mutex_);
-    active_.equipment_character = current ? active_.character_id : 0;
-}
-
 void EngineState::reset_session(std::uint32_t local_character_id)
 {
     std::lock_guard lock(mutex_);

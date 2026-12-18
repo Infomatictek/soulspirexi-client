@@ -188,6 +188,11 @@ std::string ascii(const char* raw)
             ++i;
         }
     }
+    // The launcher adds conditional Penitent lines to the weapon DAT. Keep the
+    // original item's fingerprint and unconditional modifiers for Equipment.
+    const auto section = out.find("\n[Penitent Lv.");
+    if (section != std::string::npos)
+        out.resize(section);
     return out;
 }
 

@@ -1,6 +1,5 @@
 #include "packets.hpp"
 
-#include "equipment.hpp"
 #include "input_ownership.hpp"
 #include "state.hpp"
 
@@ -58,9 +57,6 @@ void on_incoming(EngineState& st, std::uint16_t id, const std::uint8_t* data, st
         // Production Soul replies carry job and branch. Zone-in supplies the local actor ID.
         const auto character_id = (id == 0x00A && length >= 8) ? read_u32_le(data + 4) : 0u;
         st.reset_session(character_id);
-        equipment::inspected.store(0);
-        equipment::visible.store(0);
-        equipment::pending_toggle.store(0);
         input_ownership().release_all(id == 0x00A ? "zone_in" : "zone_out", now_ms);
         return;
     }
@@ -127,10 +123,7 @@ void on_incoming(EngineState& st, std::uint16_t id, const std::uint8_t* data, st
     if (id == 0x1FC && length >= 12) {
         st.note_packet_1fc();
         st.increment_hook_hit("packet_lifecycle");
-        if (std::memcmp(data + 4, "SSHD", 4) == 0 || std::memcmp(data + 4, "OXHD", 4) == 0) {
-            st.set_equipment_current(equipment::matches_hud(data, length));
-            if (length < 16)
-                return;
+        if (length >= 16 && (std::memcmp(data + 4, "SSHD", 4) == 0 || std::memcmp(data + 4, "OXHD", 4) == 0)) {
             // Authoritative binary SSHD frame (4-byte magic; OXHD temporary compat):
             // [8]=ver(1), [9]=unlocked(0/1), [10]=job_id, [11]=key_len, [12..13]=kv_len, [16..]=soul_key
             const std::uint8_t ver = data[8];

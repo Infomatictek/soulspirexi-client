@@ -154,8 +154,6 @@ struct ActiveSoul {
     bool known = false;
     std::string source; // "packet_1ff", "packet_1fc", "lua_bridge", "none"
     std::uint64_t updated_ms = 0;
-    std::uint32_t equipment_character = 0;
-    bool equipment_current() const { return character_id && equipment_character == character_id; }
 };
 
 struct ActionRecord {
@@ -357,7 +355,6 @@ public:
                          std::uint64_t now_ms);
     void update_live_job_level(std::uint8_t job, std::uint8_t effective_level);
     void clear_active_soul(std::string_view reason);
-    void set_equipment_current(bool current);
     ActiveSoul active_soul() const;
     void begin_player_search();
     void record_search_soul(std::uint32_t id, std::uint8_t job, std::uint8_t branch);
