@@ -33,7 +33,9 @@ int main() {
     state.set_active_soul(43, 3, 2, 10, true, "fixture", 2);
     assert(!state.active_soul().equipment_current());
     assert(send(key));
+    equipment::pending_toggle.store(17594);
     const std::uint8_t zone_out[4]{};
     packets::on_incoming(state, 0x00B, zone_out, sizeof(zone_out), 3);
     assert(!state.active_soul().equipment_current());
+    assert(!equipment::consume_toggle(17594));
 }

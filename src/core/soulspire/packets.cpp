@@ -59,7 +59,8 @@ void on_incoming(EngineState& st, std::uint16_t id, const std::uint8_t* data, st
         const auto character_id = (id == 0x00A && length >= 8) ? read_u32_le(data + 4) : 0u;
         st.reset_session(character_id);
         equipment::inspected.store(0);
-        equipment::visible.store(false);
+        equipment::visible.store(0);
+        equipment::pending_toggle.store(0);
         input_ownership().release_all(id == 0x00A ? "zone_in" : "zone_out", now_ms);
         return;
     }

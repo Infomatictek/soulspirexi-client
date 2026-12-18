@@ -22,6 +22,7 @@
 #include "d3d8.hpp"
 #include "hideui.hpp"
 #include "imgui_legacy.hpp"
+#include "input.hpp"
 #include "layout.hpp"
 #include "mapwin.hpp"
 #include "log.hpp"
@@ -990,15 +991,24 @@ bool on_key(UINT message, WPARAM wparam, LPARAM lparam)
     if (g_context == nullptr)
         return false;
     ImGuiIO& io = ImGui::GetIO();
-    const bool preview = wparam == VK_F8 && soulspire::equipment::shortcut(
-        shown() && soulspire::equipment::visible.load(), vk_down(VK_CONTROL), vk_down(VK_MENU),
-        vk_down(VK_SHIFT), io.WantTextInput);
-    const bool wants = g_wants_keyboard || preview;
+    const bool wants = g_wants_keyboard;
     switch (message) {
     case WM_KEYDOWN:
     case WM_SYSKEYDOWN:
         if (wparam < 256) {
             key_event(io, wparam, lparam, true);
+            if (wparam == VK_F8) {
+                if (lparam & (1L << 30)) // repeat belongs to the original press
+                    return g_keys_taken[wparam];
+                const auto item = soulspire::equipment::visible.load();
+                if (soulspire::equipment::shortcut(shown() && item, vk_down(VK_CONTROL),
+                        vk_down(VK_MENU), vk_down(VK_SHIFT), io.WantTextInput)) {
+                    soulspire::equipment::pending_toggle.store(item);
+                    input::hide_key(static_cast<unsigned>((lparam >> 16) & 0x7F));
+                    g_keys_taken[wparam] = true;
+                    return true;
+                }
+            }
             g_keys_taken[wparam] = wants;
         }
         return wants;

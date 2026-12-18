@@ -8,19 +8,20 @@ inline void draw_panel(bool shown) {
     static Selection selection;
     const auto id = inspected.exchange(0);
     if (!id || !shown || !engine().enabled()) {
-        visible.store(false);
+        visible.store(0);
+        pending_toggle.store(0);
         selection.focus(0, 0, 0, 0);
         return;
     }
     const auto soul = engine().active_soul();
     selection.focus(soul.equipment_current() ? id : 0, soul.known ? soul.job : 0, soul.known ? soul.branch : 0, soul.character_id);
-    visible.store(selection.row != nullptr);
+    visible.store(selection.row ? id : 0);
+    const bool toggle = consume_toggle(id);
     if (!selection.row)
         return;
     const auto& p = *selection.row;
     const bool active = selection.active(soul.effective_level);
-    const auto& io = ImGui::GetIO();
-    if (shortcut(true, io.KeyCtrl, io.KeyAlt, io.KeyShift, io.WantTextInput) && ImGui::IsKeyPressed(ImGuiKey_F8, false))
+    if (toggle)
         selection.toggle();
 
     ImGui::SetNextWindowPos(ImVec2(io.DisplaySize.x - 18.f, 120.f), ImGuiCond_FirstUseEver, ImVec2(1.f, 0.f));

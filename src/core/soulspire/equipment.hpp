@@ -1,4 +1,5 @@
 #pragma once
+#include "../chat.hpp"
 #include <atomic>
 #include <cstdint>
 #include <string_view>
@@ -43,10 +44,22 @@ inline bool matches_hud(const std::uint8_t* data, std::size_t length) noexcept {
 
 // Only copy the ID. No game pointers cross frames.
 inline std::atomic<unsigned> inspected{0};
-inline std::atomic<bool> visible{false};
+inline std::atomic<unsigned> visible{0};
+inline std::atomic<unsigned> pending_toggle{0};
 
-inline bool shortcut(bool panel, bool ctrl, bool alt, bool shift, bool typing) noexcept {
-    return panel && ctrl && !alt && !shift && !typing;
+// Shared by the window message and DirectInput reads, in either order.
+inline bool shortcut(bool panel, bool ctrl, bool alt, bool shift, bool typing) {
+    if (!panel || !ctrl || alt || shift || typing)
+        return false;
+    bool open = false;
+    std::string line;
+    return !(chat::input_line(open, line) && open);
+}
+
+// Only a claimed, non-repeating key-down can request a toggle. Discard it
+// when inspection changes before the next frame.
+inline bool consume_toggle(unsigned item) noexcept {
+    return pending_toggle.exchange(0) == item && item != 0;
 }
 
 struct Selection {
