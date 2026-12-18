@@ -594,6 +594,7 @@ exit /b 0</Command>
     <ClInclude Include="image.hpp" />
     <ClInclude Include="imports.hpp" />
     <ClInclude Include="input.hpp" />
+    <ClInclude Include="input_xinput.hpp" />
     <ClInclude Include="xinput_compat.hpp" />
     <ClInclude Include="input_nowinkey.h" />
     <ClInclude Include="input_winstate.h" />

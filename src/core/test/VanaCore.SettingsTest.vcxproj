@@ -74,6 +74,8 @@
     <ClInclude Include="..\loader_trust.hpp" />
     <ClInclude Include="..\registry_policy.hpp" />
     <ClInclude Include="..\settings.hpp" />
+    <ClInclude Include="..\xinput_compat.hpp" />
+    <ClInclude Include="xinput_test.hpp" />
     <ClInclude Include="..\log.hpp" />
     <ClInclude Include="..\..\launcher\account.hpp" />
     <ClInclude Include="..\..\launcher\login.hpp" />

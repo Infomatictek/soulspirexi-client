@@ -3,7 +3,9 @@
 #include <windows.h>
 #include <Xinput.h>
 
+#include <atomic>
 #include <cstring>
+#include <mutex>
 
 namespace vanacore::input::compat {
 
@@ -25,7 +27,6 @@ struct XInput {
     HMODULE module = nullptr;
     decltype(&XInputGetState) read = nullptr;
     decltype(&XInputSetState) vibrate = nullptr;
-    decltype(&XInputEnable) enable = nullptr;
 
     static XInput load()
     {
@@ -33,9 +34,8 @@ struct XInput {
         if (!dll)
             return {};
         XInput api{dll, reinterpret_cast<decltype(read)>(GetProcAddress(dll, "XInputGetState")),
-                   reinterpret_cast<decltype(vibrate)>(GetProcAddress(dll, "XInputSetState")),
-                   reinterpret_cast<decltype(enable)>(GetProcAddress(dll, "XInputEnable"))};
-        if (api.read && api.vibrate && api.enable)
+                   reinterpret_cast<decltype(vibrate)>(GetProcAddress(dll, "XInputSetState"))};
+        if (api.read && api.vibrate)
             return api;
         FreeLibrary(dll);
         return {};
@@ -74,24 +74,76 @@ inline HMODULE load_wrapper(LPCSTR path, decltype(&LoadLibraryA) load, bool& fal
     return nullptr;
 }
 
+// XInput 1.4 is shared with Gamepad Test and plugins. Apply the game's focus switch only
+// to its own reads and motor requests. Remember the last vibration, as XInputEnable does.
+struct GameInput {
+    const XInput& api;
+    std::atomic<bool> active{true};
+    std::mutex motors;
+    XINPUT_VIBRATION requested[XUSER_MAX_COUNT]{};
+
+    DWORD read(DWORD user, void* state) const
+    {
+        if (!state)
+            return ERROR_BAD_ARGUMENTS;
+        XINPUT_STATE sample{};
+        const DWORD status = api.read ? api.read(user, &sample) : ERROR_DEVICE_NOT_CONNECTED;
+        if (status != ERROR_SUCCESS || !active.load())
+            sample = {};
+        std::memcpy(state, &sample, sizeof sample);
+        return status;
+    }
+
+    DWORD vibrate(DWORD user, XINPUT_VIBRATION* value)
+    {
+        if (!value || user >= XUSER_MAX_COUNT)
+            return ERROR_BAD_ARGUMENTS;
+        if (!api.vibrate)
+            return ERROR_DEVICE_NOT_CONNECTED;
+        const std::lock_guard guard(motors);
+        XINPUT_VIBRATION output = active.load() ? *value : XINPUT_VIBRATION{};
+        const DWORD status = api.vibrate(user, &output);
+        requested[user] = status == ERROR_SUCCESS ? *value : XINPUT_VIBRATION{};
+        return status;
+    }
+
+    DWORD enable(bool on)
+    {
+        const std::lock_guard guard(motors);
+        if (active.exchange(on) != on && api.vibrate) {
+            for (DWORD user = 0; user < XUSER_MAX_COUNT; ++user) {
+                auto& value = requested[user];
+                if (value.wLeftMotorSpeed || value.wRightMotorSpeed) {
+                    XINPUT_VIBRATION output = on ? value : XINPUT_VIBRATION{};
+                    if (api.vibrate(user, &output) != ERROR_SUCCESS)
+                        value = {};
+                }
+            }
+        }
+        return 1; // FFXI's XInputEnable_ returns success even though the Windows call is void.
+    }
+};
+
+inline GameInput& game_input()
+{
+    static GameInput game{system_xinput()};
+    return game;
+}
+
 // FFXI calls the wrapper with caller stack cleanup. Windows XInput uses WINAPI.
 inline DWORD __cdecl get_state(DWORD user, void* state)
 {
-    if (!state)
-        return ERROR_BAD_ARGUMENTS;
-    auto* out = static_cast<XINPUT_STATE*>(state);
-    *out = {};
-    return system_xinput().read(user, out);
+    return game_input().read(user, state);
 }
 
 inline DWORD __cdecl set_state(DWORD user, XINPUT_VIBRATION* vibration)
 {
-    return vibration ? system_xinput().vibrate(user, vibration) : ERROR_BAD_ARGUMENTS;
+    return game_input().vibrate(user, vibration);
 }
 
-inline void __cdecl enable(BOOL enabled)
+inline DWORD __cdecl enable(BOOL enabled)
 {
-    system_xinput().enable(enabled);
+    return game_input().enable(enabled != FALSE);
 }
 
 } // namespace vanacore::input::compat
