@@ -30,14 +30,15 @@ struct XInput {
 
     static XInput load()
     {
-        const auto dll = LoadLibraryExW(L"xinput1_4.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
-        if (!dll)
+        XInput api;
+        api.module = LoadLibraryExW(L"xinput1_4.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
+        if (!api.module)
             return {};
-        XInput api{dll, reinterpret_cast<decltype(read)>(GetProcAddress(dll, "XInputGetState")),
-                   reinterpret_cast<decltype(vibrate)>(GetProcAddress(dll, "XInputSetState"))};
+        api.read = reinterpret_cast<decltype(read)>(GetProcAddress(api.module, "XInputGetState"));
+        api.vibrate = reinterpret_cast<decltype(vibrate)>(GetProcAddress(api.module, "XInputSetState"));
         if (api.read && api.vibrate)
             return api;
-        FreeLibrary(dll);
+        FreeLibrary(api.module);
         return {};
     }
 
@@ -77,7 +78,7 @@ inline HMODULE load_wrapper(LPCSTR path, decltype(&LoadLibraryA) load, bool& fal
 // XInput 1.4 is shared with Gamepad Test and plugins. Apply the game's focus switch only
 // to its own reads and motor requests. Remember the last vibration, as XInputEnable does.
 struct GameInput {
-    const XInput& api;
+    const XInput api;
     std::atomic<bool> active{true};
     std::mutex motors;
     XINPUT_VIBRATION requested[XUSER_MAX_COUNT]{};
@@ -107,7 +108,7 @@ struct GameInput {
         return status;
     }
 
-    DWORD enable(bool on)
+    void enable(bool on)
     {
         const std::lock_guard guard(motors);
         if (active.exchange(on) != on && api.vibrate) {
@@ -120,7 +121,6 @@ struct GameInput {
                 }
             }
         }
-        return 1; // FFXI's XInputEnable_ returns success even though the Windows call is void.
     }
 };
 
@@ -143,7 +143,8 @@ inline DWORD __cdecl set_state(DWORD user, XINPUT_VIBRATION* vibration)
 
 inline DWORD __cdecl enable(BOOL enabled)
 {
-    return game_input().enable(enabled != FALSE);
+    game_input().enable(enabled != FALSE);
+    return 1; // FFXI expects success even though Windows returns void.
 }
 
 } // namespace vanacore::input::compat

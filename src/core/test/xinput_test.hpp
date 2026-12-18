@@ -24,6 +24,7 @@ XINPUT_VIBRATION last_output{};
 DWORD WINAPI fake_vibrate(DWORD user, XINPUT_VIBRATION* value) noexcept
 {
     last_output = *value;
+    *value = {}; // The API takes a mutable pointer. Verify the caller retains its original request.
     return user == 0 ? ERROR_SUCCESS : ERROR_DEVICE_NOT_CONNECTED;
 }
 
@@ -64,13 +65,16 @@ void check_xinput()
     check(game.read(0, nullptr) == ERROR_BAD_ARGUMENTS && game.vibrate(0, nullptr) == ERROR_BAD_ARGUMENTS,
           "null XInput buffers rejected");
     check(game.vibrate(0, &motors) == ERROR_SUCCESS && last_output.wRightMotorSpeed == 456, "vibration forwarded");
-    check(game.enable(false) == 1 && !last_output.wRightMotorSpeed, "losing focus stops vibration");
+    game.enable(false);
+    check(!last_output.wRightMotorSpeed && motors.wRightMotorSpeed == 456, "losing focus stops vibration");
     check(game.read(0, &state) == ERROR_SUCCESS && !state.Gamepad.wButtons &&
               fake.read(0, &state) == ERROR_SUCCESS && state.Gamepad.wButtons == XINPUT_GAMEPAD_A,
           "only game input is muted");
     motors.wLeftMotorSpeed = 123;
-    check(game.vibrate(0, &motors) == ERROR_SUCCESS && !last_output.wLeftMotorSpeed &&
-              game.enable(true) == 1 && last_output.wLeftMotorSpeed == 123,
+    check(game.vibrate(0, &motors) == ERROR_SUCCESS && !last_output.wLeftMotorSpeed,
+          "muted game cannot restart vibration");
+    game.enable(true);
+    check(last_output.wLeftMotorSpeed == 123,
           "regaining focus restores the latest motor request");
     check(game.read(0, &state) == ERROR_SUCCESS && state.Gamepad.sThumbLX == -1234, "stick input restored");
     const XINPUT_STATE empty{};
@@ -79,6 +83,6 @@ void check_xinput()
     const XInput absent{};
     GameInput unavailable{absent};
     check(unavailable.read(0, &state) == ERROR_DEVICE_NOT_CONNECTED &&
-              unavailable.vibrate(0, &motors) == ERROR_DEVICE_NOT_CONNECTED && unavailable.enable(false) == 1,
+              unavailable.vibrate(0, &motors) == ERROR_DEVICE_NOT_CONNECTED,
           "unavailable system API handled safely");
 }
