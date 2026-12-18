@@ -26,6 +26,7 @@
 #include "mapwin.hpp"
 #include "log.hpp"
 #include "soulspire/soulspire.hpp"
+#include "soulspire/equipment_panel.hpp"
 #include "ownspace.hpp"
 
 // ImGui's failed checks (imconfig.h): logged once each, then ImGui carries on as Ashita's does.
@@ -834,6 +835,7 @@ void end_frame()
 {
     if (!g_in_frame)
         return;
+    soulspire::equipment::draw_panel();
     mapwin::gui_frame(); // [client] map.*: Shift + drag on the map's box, and its border
     layout::end_frame(); // addons' and plugins' windows drawn at their scale, and the Layout tab's outline
     addonbox::end_frame(); // the HUD Manager's Addon View: a box over each, in its window's draw list

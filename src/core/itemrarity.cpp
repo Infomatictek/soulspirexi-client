@@ -1,4 +1,5 @@
 #include "itemrarity.hpp"
+#include "soulspire/equipment.hpp"
 
 #include <windows.h>
 
@@ -267,7 +268,7 @@ Item* item_for(const char* data)
 
 // The item data the details window `ctrl` shows (kDetailsItem), or null: none, one not loaded yet (no id, no bitmap), one
 // whose bitmap isn't an icon's, or (`odd` set) memory that can't be read (another window's object)
-const char* details_item(const void* ctrl, bool& odd)
+const char* details_item(const void* ctrl, bool& odd, unsigned& inspected_id)
 {
     odd = false;
     __try {
@@ -282,6 +283,7 @@ const char* details_item(const void* ctrl, bool& odd)
             static_cast<std::uint8_t>(bitmap[0]) != kBitmapMark)
             return nullptr; // (classify finds no tier in another bitmap either)
         static_cast<void>(*reinterpret_cast<const volatile char*>(bitmap + kBitmapBytes - 1)); // (its last byte: all of it there)
+        inspected_id = *id & 0xFFFFu;
         return data;
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         odd = true;
@@ -694,10 +696,15 @@ void on_frame()
 
 Details::Details(const void* ctrl) : on_(false)
 {
-    if (ctrl == nullptr || !(g_tip_name || g_tip_gradient || g_names) || !g_text_tried)
+    if (ctrl == nullptr)
         return;
     bool odd = false;
-    const char* data = details_item(ctrl, odd);
+    unsigned inspected_id = 0;
+    const char* data = details_item(ctrl, odd, inspected_id);
+    if (inspected_id)
+        soulspire::equipment::inspected.store(inspected_id);
+    if (!(g_tip_name || g_tip_gradient || g_names) || !g_text_tried)
+        return;
     if (data == nullptr) {
         if (odd && !g_details_said)
             log::write(L"Item rarity: an item details window whose item data couldn't be read (its window at +0xC, the data at "
