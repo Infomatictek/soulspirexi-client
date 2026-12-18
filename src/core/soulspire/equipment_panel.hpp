@@ -24,7 +24,7 @@ inline void draw_panel(bool shown) {
     if (toggle)
         selection.toggle();
 
-    ImGui::SetNextWindowPos(ImVec2(io.DisplaySize.x - 18.f, 120.f), ImGuiCond_FirstUseEver, ImVec2(1.f, 0.f));
+    ImGui::SetNextWindowPos(ImVec2(ImGui::GetIO().DisplaySize.x - 18.f, 120.f), ImGuiCond_FirstUseEver, ImVec2(1.f, 0.f));
     if (ImGui::Begin("Soul equipment###SoulspireEquipment", nullptr,
         ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoFocusOnAppearing)) {
         if (ImGui::Button(selection.expanded ? "Original item  [Ctrl+F8]" : "Soul preview  [Ctrl+F8]"))
