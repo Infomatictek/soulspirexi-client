@@ -269,6 +269,11 @@ std::string sanitize_ascii(std::string_view src, std::size_t max_len)
 
 std::string compact_action_row_name(std::string_view full, std::size_t max_chars)
 {
+    // Channeler Current choices share a submenu. Keep the full names for commands.
+    if (full == "Attune Destruction" || full == "Attune Restoration" ||
+        full == "Attune Replenishment" || full == "Attune Preservation")
+        full.remove_prefix(std::string_view("Attune ").size());
+
     if (full.empty() || max_chars < 8)
         return std::string(full);
     if (full.size() <= max_chars)

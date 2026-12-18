@@ -616,6 +616,15 @@ int main()
         check(row16.size() <= 16 && row16.find(": Ni") != std::string::npos,
               "compact_action_row_name preserves ': Ni' tier suffix within 16 chars");
 
+        for (const char* current : {"Destruction", "Restoration", "Replenishment", "Preservation"}) {
+            const std::string name = std::string("Attune ") + current;
+            check(compact_action_row_name(name, 16) == current, "Channeler submenu shows the full Current");
+        }
+        check(compact_action_row_name("Attune First Prime", 16) == "Attune First...",
+              "Other Attune names keep their prefix");
+        check(compact_action_row_name("Torrent Current", 16) == "Torrent Current",
+              "Channeler parent ability keeps its name");
+
         // 4. Level-gated visibility at Lv.10/30/50/75 for Spells AND Abilities (preserving unmanaged vanilla fail-open)
         VisibilityRecord vis_ss_ichi{13, 1, ActionKind::Spell, 338, 12, VisibilityRuleAction::Show};
         VisibilityRecord vis_ss_ni{13, 1, ActionKind::Spell, 339, 37, VisibilityRuleAction::Show};
