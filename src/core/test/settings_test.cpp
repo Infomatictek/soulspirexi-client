@@ -18,6 +18,7 @@
 #include "../loader_trust.hpp"
 #include "../registry_policy.hpp"
 #include "../settings.hpp"
+#include "../xinput_compat.hpp"
 #include "../soulspire/echoes_rebrand.hpp"
 #include "../soulspire/flintlock_slots.hpp"
 #include "../soulspire/input_ownership.hpp"
@@ -44,6 +45,17 @@ void write(const wchar_t* format, ...)
 namespace {
 
 int g_failed = 0;
+
+HMODULE WINAPI missing_library(LPCSTR)
+{
+    SetLastError(ERROR_MOD_NOT_FOUND);
+    return nullptr;
+}
+
+HMODULE WINAPI working_library(LPCSTR)
+{
+    return GetModuleHandleW(nullptr);
+}
 
 void check(bool ok, const char* what)
 {
@@ -142,6 +154,33 @@ DWORD WINAPI plain_echo_server(void* p)
 
 int main()
 {
+    {
+        using namespace vanacore::input::compat;
+        check(missing_wrapper("xinputdll.dll", ERROR_MOD_NOT_FOUND) &&
+                  missing_wrapper("C:\\Game\\XInputDLL.DLL", ERROR_MOD_NOT_FOUND) &&
+                  !missing_wrapper("notxinputdll.dll", ERROR_MOD_NOT_FOUND) &&
+                  !missing_wrapper("XInput1_3.dll", ERROR_MOD_NOT_FOUND) &&
+                  !missing_wrapper("xinputdll.dll", ERROR_BAD_EXE_FORMAT) &&
+                  !missing_wrapper("xinputdll.dll", ERROR_ACCESS_DENIED) &&
+                  !missing_wrapper(nullptr, ERROR_MOD_NOT_FOUND),
+              "fallback limited to a missing FFXI XInput wrapper dependency");
+        const auto& api = system_xinput();
+        bool fallback;
+        check(load_wrapper("xinputdll.dll", &working_library, fallback) == GetModuleHandleW(nullptr) && !fallback,
+              "original game library takes priority");
+        check(!load_wrapper("other.dll", &missing_library, fallback) && GetLastError() == ERROR_MOD_NOT_FOUND && !fallback,
+              "unrelated missing library preserves loader error");
+        const auto first = load_wrapper("xinputdll.dll", &missing_library, fallback);
+        check(first && fallback, "simulated missing XInput 1.3 uses Windows XInput");
+        const auto second = load_wrapper("xinputdll.dll", &missing_library, fallback);
+        check(first && first == second && first == api.module, "XInput 1.4 available to repeated game loads");
+        if (first)
+            FreeLibrary(first);
+        if (second)
+            FreeLibrary(second);
+        check(api.read && api.vibrate && api.enable && GetModuleHandleW(L"xinput1_4.dll") == api.module,
+              "system XInput survives game unload");
+    }
     {
         using namespace vanacore::soulspire;
         EngineState st;

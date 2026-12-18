@@ -33,6 +33,7 @@
 #include "scan.hpp"
 #include "ui.hpp"
 #include "window.hpp"
+#include "xinput_compat.hpp"
 
 namespace vanacore::input {
 namespace {
@@ -944,6 +945,8 @@ HRESULT WINAPI direct_input_create(HINSTANCE instance, DWORD version, REFIID iid
 // FFXiMain.dll looks these up with GetProcAddress. They are __cdecl, not WINAPI.
 using XInputGetStateFn = DWORD(__cdecl*)(DWORD user, void* state);
 
+decltype(&LoadLibraryA) g_load_library = nullptr;
+std::atomic<HMODULE> g_xinput_fallback{nullptr};
 decltype(&GetProcAddress) g_get_proc_address = nullptr;
 XInputGetStateFn g_xinput_get_state = nullptr;
 std::atomic<bool> g_logged_xinput_off{false};
@@ -963,7 +966,7 @@ constexpr ULONGLONG kXInputAbsentMs = 2000;
 std::atomic<ULONGLONG> g_xinput_absent_until[4]{};
 std::atomic<ULONGLONG> g_xinput_read_at[4]{}; // when the game last read a connected pad from each slot (/vana's "In use")
 
-DWORD __cdecl xinput_read(DWORD user, void* state)
+DWORD read_controller(DWORD user, void* state, XInputGetStateFn read)
 {
     if (g_pads_off.load(std::memory_order_relaxed))
         return xinput_get_state(user, state);
@@ -972,7 +975,7 @@ DWORD __cdecl xinput_read(DWORD user, void* state)
         std::memset(state, 0, 16); // XINPUT_STATE, cleared as xinputdll.dll does
         return ERROR_DEVICE_NOT_CONNECTED;
     }
-    const DWORD result = g_xinput_get_state(user, state);
+    const DWORD result = read(user, state);
     if (tracked)
         g_xinput_absent_until[user].store(result == ERROR_DEVICE_NOT_CONNECTED ? GetTickCount64() + kXInputAbsentMs : 0,
                                           std::memory_order_relaxed);
@@ -994,8 +997,35 @@ DWORD __cdecl xinput_read(DWORD user, void* state)
     return result;
 }
 
+DWORD __cdecl xinput_read(DWORD user, void* state)
+{
+    return read_controller(user, state, g_xinput_get_state);
+}
+
+HMODULE WINAPI load_game_library(LPCSTR path)
+{
+    bool fallback;
+    const auto module = compat::load_wrapper(path, g_load_library, fallback);
+    if (fallback && !g_xinput_fallback.exchange(module))
+        log::write(L"Input: FFXI controller wrapper unavailable, using Windows XInput 1.4");
+    return module;
+}
+
+DWORD __cdecl fallback_read(DWORD user, void* state)
+{
+    return read_controller(user, state, &compat::get_state);
+}
+
 FARPROC WINAPI get_proc_address(HMODULE module, LPCSTR name)
 {
+    if (module && module == g_xinput_fallback.load() && !IS_INTRESOURCE(name)) {
+        if (std::strcmp(name, "XInputGetState_") == 0)
+            return reinterpret_cast<FARPROC>(g_settings.disable_enumeration ? &xinput_get_state : &fallback_read);
+        if (std::strcmp(name, "XInputSetState_") == 0)
+            return reinterpret_cast<FARPROC>(&compat::set_state);
+        if (std::strcmp(name, "XInputEnable_") == 0)
+            return reinterpret_cast<FARPROC>(&compat::enable);
+    }
     const FARPROC proc = g_get_proc_address(module, name);
     if (proc == nullptr || IS_INTRESOURCE(name))
         return proc;
@@ -1421,8 +1451,9 @@ void on_module(HMODULE module)
     // where they read as let go in the background (controllers_quiet); this hook is where it finds XInputGetState_. It
     // was once installed only with some [input] settings on, and with them off no XInput pad raised an event: UberMap's
     // D-pad did nothing.
-    if (is_game_main(module))
-        imports::hook(module, "KERNEL32.dll", "GetProcAddress", &get_proc_address, g_get_proc_address);
+    if (is_game_main(module) &&
+        imports::hook(module, "KERNEL32.dll", "GetProcAddress", &get_proc_address, g_get_proc_address))
+        imports::hook(module, "KERNEL32.dll", "LoadLibraryA", &load_game_library, g_load_library);
     // always: what ImGui takes of the keyboard doesn't reach the game's own message loop
     if (is_game_main(module))
         imports::hook(module, "USER32.dll", "PeekMessageA", &peek_message, g_peek_message);
@@ -1523,16 +1554,15 @@ BOOL CALLBACK list_collect(LPCDIDEVICEINSTANCEA device, LPVOID context)
 
 void list_xinput(bool (&connected)[4])
 {
-    using GetStateFn = DWORD(WINAPI*)(DWORD, void*);
-    static const GetStateFn get_state = [] {
-        HMODULE module = LoadLibraryW(L"xinput1_4.dll");
-        if (module == nullptr)
-            module = LoadLibraryW(L"xinput9_1_0.dll");
-        return module != nullptr ? reinterpret_cast<GetStateFn>(GetProcAddress(module, "XInputGetState")) : nullptr;
+    static const auto get_state = [] {
+        if (const auto read = compat::system_xinput().read)
+            return read;
+        const auto module = LoadLibraryExW(L"xinput9_1_0.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
+        return module ? reinterpret_cast<decltype(&XInputGetState)>(GetProcAddress(module, "XInputGetState")) : nullptr;
     }();
     for (DWORD slot = 0; slot < 4; ++slot) {
-        unsigned char state[16] = {};
-        connected[slot] = get_state != nullptr && get_state(slot, state) == ERROR_SUCCESS;
+        XINPUT_STATE state{};
+        connected[slot] = get_state != nullptr && get_state(slot, &state) == ERROR_SUCCESS;
     }
 }
 

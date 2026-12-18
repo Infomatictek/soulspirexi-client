@@ -35,3 +35,10 @@ $plain = $null
 1. `ModernClient\logs\vanacore.log` (redact any personal Windows paths if desired; never contains passwords).
 2. Screenshot of Character Select and in-world viewport (confirming clean rendering and SoulspireXI window title).
 3. Any crash dump under `ModernClient\logs\` if an error occurred.
+
+## XInput game controls
+
+- On a clean Windows 10 or 11 machine without the legacy 32-bit XInput 1.3 runtime, connect a controller before launch. Enable the controller and XInput and leave detection enabled. Launch with the ordinary game files and no extra installer.
+- Check the VanaCore log for the XInput 1.4 fallback. Close Gamepad Test before testing gameplay, since its capture switch can intentionally suppress input. Check character movement, camera, menu navigation, confirm/cancel and vibration on supported hardware.
+- Check loss of focus with background input off and on, unplug/reconnect, then disable controller detection and verify that the game receives no input.
+- Repeat with the legacy runtime already installed. The game should use its original wrapper with no fallback log. Check a DirectInput controller separately. Never remove system DLLs to simulate a missing dependency.
