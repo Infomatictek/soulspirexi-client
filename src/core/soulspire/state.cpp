@@ -337,6 +337,7 @@ void EngineState::reset_all()
     registry_hash_.clear();
     registry_source_ = "unloaded";
     active_ = {};
+    confirmed_empty_soul_ = false;
     actions_.clear();
     action_generation_ = 0;
     visibility_.clear();
@@ -377,6 +378,7 @@ void EngineState::reset_session(std::uint32_t local_character_id)
 {
     std::lock_guard lock(mutex_);
     active_ = {};
+    confirmed_empty_soul_ = false;
     active_.character_id = local_character_id;
     peers_.clear();
     search_souls_.clear();
@@ -775,7 +777,7 @@ bool EngineState::pair_to_soul_key(std::uint8_t job, std::uint8_t branch, std::s
 // keys, which can differ from the display names in the client registry.
 bool EngineState::matches_book_locked(std::string_view key) const
 {
-    if (active_.effective_level && active_.effective_level < 10)
+    if (confirmed_empty_soul_ || (active_.effective_level && active_.effective_level < 10))
         return false;
     if (active_.job != 0 && active_.job != 4)
         return false;
@@ -807,6 +809,8 @@ void EngineState::set_active_soul(std::uint32_t char_id, std::uint8_t job, std::
     if (effective_level > 0 && effective_level <= 99)
         active_.effective_level = effective_level;
     active_.known = known;
+    // A confirmed empty slot is distinct from waiting for the first identity.
+    confirmed_empty_soul_ = job != 0 && branch == 0;
     reconcile_book_locked();
     active_.source = std::string(source);
     active_.updated_ms = now_ms;
@@ -818,6 +822,7 @@ void EngineState::update_live_job_level(std::uint8_t job, std::uint8_t effective
     if (job >= 1 && job <= 22) {
         if (active_.job != 0 && active_.job != job) {
             dynamic_runtime_ = {};
+            confirmed_empty_soul_ = false;
             // Job changed: clear stale Soul branch until server confirms new Soul.
             active_.branch = 0;
             active_.known = false;
@@ -835,6 +840,7 @@ void EngineState::clear_active_soul(std::string_view reason)
     active_.branch = 0;
     active_.known = false;
     dynamic_runtime_ = {};
+    confirmed_empty_soul_ = false;
     active_.source = std::string(reason);
 }
 
@@ -1671,7 +1677,7 @@ bool EngineState::observe_ssdsb_frame(std::string_view payload)
         return false;
 
     std::lock_guard lock(mutex_);
-    if (next.active && !matches_book_locked(next.soul_key))
+    if (next.active && ((next.level && next.level < 10) || !matches_book_locked(next.soul_key)))
         return false;
     if (dynamic_runtime_.soul_key != next.soul_key)
         dynamic_spellbook_gen_.fetch_add(1, std::memory_order_acq_rel);
@@ -2071,7 +2077,7 @@ bool EngineState::observe_oxhud_frame(std::string_view payload, std::uint64_t no
     hud_.updated_ms = now_ms;
     hud_.packet_count = packets_oxhud_;
     // If active Soul wasn't yet confirmed by 0x1FF/0x1FC, infer pair from registry safely.
-    if (!active_.known) {
+    if (!active_.known && !confirmed_empty_soul_) {
         const auto it = key_to_job_branch_.find(normalize_soul_key(soul));
         if (it != key_to_job_branch_.end()) {
             const std::uint8_t j = static_cast<std::uint8_t>(it->second >> 8);

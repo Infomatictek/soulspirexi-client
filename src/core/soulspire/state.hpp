@@ -442,6 +442,7 @@ private:
     bool matches_book_locked(std::string_view key) const;
     void reconcile_book_locked();
     ActiveSoul active_{};
+    bool confirmed_empty_soul_ = false;
 
     std::unordered_map<std::uint64_t, ActionRecord> actions_;
     std::uint32_t action_generation_ = 0;

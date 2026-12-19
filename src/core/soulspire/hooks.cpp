@@ -607,7 +607,7 @@ void sync_dynamic_spell_res_table(const std::uint8_t* observed_spell_res, std::u
 // Otherwise the thunk replays the comparison and resumes at the original branch.
 std::uint8_t __stdcall should_bypass_magic_list_blu_check(std::uint32_t spell_id) noexcept
 {
-    if (spell_id >= 0x200u && spell_id < 0x2E0u &&
+    if (engine().enabled() && spell_id >= 0x200u && spell_id < 0x2E0u &&
         engine().is_dynamic_non_blu_spell_allowed(static_cast<std::uint16_t>(spell_id))) {
         engine().increment_hook_hit("magic_list_filter");
         return 1;
@@ -622,6 +622,8 @@ std::uint8_t __cdecl hook_magic_filter(const std::uint8_t* spell_res)
         std::memcpy(&spell_id, spell_res, sizeof(spell_id));
         if (spell_id > 0 && spell_id <= 1023) {
             sync_dynamic_spell_res_table(spell_res, spell_id);
+            if (!engine().enabled())
+                return g_orig_can_use_spell(spell_res);
             const VisibilityDecision d = engine().decide_visibility(ActionKind::Spell, spell_id);
             if (d == VisibilityDecision::Hide) {
                 engine().increment_hook_hit("magic_list_filter");
@@ -641,6 +643,8 @@ int __cdecl hook_spell_name_lookup(const char* name, int magic_type, int check_e
     auto* table = (g_spell_lookup_table_slot != nullptr) ? *g_spell_lookup_table_slot : nullptr;
     if (name != nullptr && *name != '\0' && table != nullptr) {
         sync_dynamic_spell_res_table(table + 100u, 1);
+        if (!engine().enabled())
+            return g_orig_spell_name_lookup(name, magic_type, check_eligibility);
         if (const int spell_id = engine().resolve_dynamic_spell_name(name, magic_type); spell_id != 0) {
             if (check_eligibility != 0)
                 engine().increment_hook_hit("missing_spell_bit");
@@ -649,7 +653,7 @@ int __cdecl hook_spell_name_lookup(const char* name, int magic_type, int check_e
     }
 
     const int result = g_orig_spell_name_lookup(name, magic_type, check_eligibility);
-    if (result != -2 || table == nullptr)
+    if (!engine().enabled() || result != -2 || table == nullptr)
         return result;
 
     // The original missing-bit hook let explicitly shown spells through when the

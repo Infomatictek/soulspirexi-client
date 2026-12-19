@@ -143,6 +143,20 @@ int main()
     assert(!state.observe_ssdsb_frame(elemental));
     assert(state.decide_visibility(ActionKind::Spell,109) == VisibilityDecision::Show);
     assert(state.decide_visibility(ActionKind::Spell,144) == VisibilityDecision::Unmanaged);
+    for (auto branch : {1,3}) {
+        state.set_active_soul(1,4,static_cast<std::uint8_t>(branch),75,true,"packet_1ff",0);
+        assert(state.observe_ssdsb_frame(branch == 1 ? elemental : necro));
+        state.set_active_soul(0,4,0,75,false,"packet_1ff",1);
+        assert(!state.dynamic_spellbook_active());
+        assert(!state.observe_ssdsb_frame(necro) && !state.observe_ssdsb_frame(elemental));
+        assert(!state.is_dynamic_non_blu_spell_allowed(715));
+        assert(state.decide_visibility(ActionKind::Spell,144) == VisibilityDecision::Unmanaged);
+    }
+    state.reset_session();
+    assert(!state.observe_ssdsb_frame("active=1|soul=necromancer|level=9|replace_base=1|allowed=715"));
+    assert(state.observe_ssdsb_frame(necro));
+    activate(3,1,10);
+    assert(!state.dynamic_spellbook_active());
     MagicRow row{};
     prepare_soul_spell(row, grant(22,1,363,15), 15);
     assert(row[10] == 4);
