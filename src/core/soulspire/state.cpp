@@ -336,6 +336,7 @@ void EngineState::reset_all()
     registry_soul_count_ = 0;
     registry_hash_.clear();
     registry_source_ = "unloaded";
+    matins_ready_ = false;
     active_ = {};
     confirmed_empty_soul_ = false;
     actions_.clear();
@@ -377,6 +378,7 @@ void EngineState::reset_all()
 void EngineState::reset_session(std::uint32_t local_character_id)
 {
     std::lock_guard lock(mutex_);
+    matins_ready_ = false;
     active_ = {};
     confirmed_empty_soul_ = false;
     active_.character_id = local_character_id;
@@ -801,6 +803,8 @@ void EngineState::set_active_soul(std::uint32_t char_id, std::uint8_t job, std::
                                   std::uint64_t now_ms)
 {
     std::lock_guard lock(mutex_);
+    if (job != 3 || branch != 1 || !known || (char_id && char_id != active_.character_id))
+        matins_ready_ = false;
     if (char_id != 0)
         active_.character_id = char_id;
     if (job >= 1 && job <= 22)
@@ -1010,6 +1014,21 @@ void EngineState::clear_visibility()
 
 // Rebuild on a Soul switch, level sync, logout, or catalog reload, even
 // when the dynamic spellbook itself did not change.
+void EngineState::observe_ward_status(std::string_view fields)
+{
+    std::lock_guard lock(mutex_);
+    matins_ready_ = false;
+    while (!fields.empty()) {
+        const auto end = fields.find(';');
+        if (fields.substr(0, end) == "matins=1") {
+            matins_ready_ = true;
+            break;
+        }
+        if (end == std::string_view::npos) break;
+        fields.remove_prefix(end + 1);
+    }
+}
+
 std::uint64_t EngineState::spell_menu_key() const
 {
     std::lock_guard lock(mutex_);
@@ -1023,7 +1042,8 @@ std::uint64_t EngineState::spell_menu_key() const
             return runtime.goetist.element;
         return 0;
     };
-    return generation | (std::uint64_t{dynamic_runtime_.active} << 56) |
+    const bool ready = matins_ready_ && active_.job == 3 && active_.branch == 1 && active_.effective_level >= 50;
+    return (ready ? MatinsReady : 0) | generation | (std::uint64_t{dynamic_runtime_.active} << 56) |
            (std::uint64_t{dynamic_runtime_.replace_base} << 57) | (book_key(dynamic_runtime_) << 58) |
            (std::uint64_t{active_.job} << 32) |
            (std::uint64_t{active_.branch} << 40) | (std::uint64_t{active_.effective_level} << 48);

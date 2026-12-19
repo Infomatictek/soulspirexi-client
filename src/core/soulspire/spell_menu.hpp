@@ -15,7 +15,7 @@ namespace vanacore::soulspire {
 using MagicRow = std::array<std::uint8_t, 100>;
 using MagicOriginals = std::unordered_map<std::uint16_t, MagicRow>;
 
-inline void prepare_soul_spell(MagicRow& row, const VisibilityRecord& rule, unsigned level)
+inline void prepare_soul_spell(MagicRow& row, const VisibilityRecord& rule, unsigned level, bool matins = false)
 {
     const unsigned id = rule.action_id;
     const auto cost = [&](unsigned mp) {
@@ -37,7 +37,12 @@ inline void prepare_soul_spell(MagicRow& row, const VisibilityRecord& rule, unsi
     switch (rule.job) {
     case 3: // WHM. Percentage costs are validated and charged by the server.
         if (rule.branch == 1 && (id == 109 || id == 113)) {
-            timing(4, 18);
+            if (matins && level >= 50) {
+                cost(0);
+                timing(0, 18);
+            } else {
+                timing(4, 18);
+            }
         } else if (rule.branch == 2) {
             cost(0);
             if (id == 28) timing(8, 6);
@@ -136,7 +141,7 @@ inline void prepare_soul_spell(MagicRow& row, const VisibilityRecord& rule, unsi
 }
 
 inline void apply_soul_spells(std::uint8_t* table, MagicOriginals& originals,
-                              const std::vector<VisibilityRecord>& rules, unsigned level)
+                              const std::vector<VisibilityRecord>& rules, unsigned level, bool matins = false)
 {
     for (const auto& rule : rules) {
         if (!table || rule.job == 0 || rule.job > 22 || !rule.action_id || rule.action_id >= 896 ||
@@ -150,7 +155,7 @@ inline void apply_soul_spells(std::uint8_t* table, MagicOriginals& originals,
             continue;
         if (!originals.emplace(rule.action_id, row).second)
             continue;
-        prepare_soul_spell(row, rule, level);
+        prepare_soul_spell(row, rule, level, matins);
         std::memcpy(entry, row.data(), row.size());
     }
 }

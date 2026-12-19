@@ -136,6 +136,12 @@ void on_incoming(EngineState& st, std::uint16_t id, const std::uint8_t* data, st
                 std::uint8_t resolved_job = 0, resolved_branch = 0;
                 if (st.soul_key_to_pair(key, resolved_job, resolved_branch) && resolved_job == job_id) {
                     st.set_active_soul(0, resolved_job, resolved_branch, 0, resolved_branch > 0, "packet_1fc", now_ms);
+                    if (resolved_job == 3 && resolved_branch == 1) {
+                        const std::size_t fields = 16u + key_len;
+                        const std::size_t size = data[12] | (data[13] << 8);
+                        if (size <= length - fields)
+                            st.observe_ward_status({reinterpret_cast<const char*>(data + fields), size});
+                    }
                 }
             }
         } else if (length >= 24 && length <= 160 &&

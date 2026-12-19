@@ -372,6 +372,8 @@ public:
 
     std::uint32_t replace_visibility(const std::vector<VisibilityRecord>& records);
     void clear_visibility();
+    static constexpr std::uint64_t MatinsReady = std::uint64_t{1} << 63;
+    void observe_ward_status(std::string_view fields);
     std::uint64_t spell_menu_key() const;
     std::vector<VisibilityRecord> spell_menu_unlocks(unsigned& level) const;
     VisibilityDecision decide_visibility(ActionKind kind, std::uint16_t action_id, std::uint8_t level_override = 0) const;
@@ -441,6 +443,7 @@ private:
 
     bool matches_book_locked(std::string_view key) const;
     void reconcile_book_locked();
+    bool matins_ready_ = false;
     ActiveSoul active_{};
     bool confirmed_empty_soul_ = false;
 
