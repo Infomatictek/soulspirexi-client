@@ -15,6 +15,75 @@ namespace vanacore::soulspire {
 using MagicRow = std::array<std::uint8_t, 100>;
 using MagicOriginals = std::unordered_map<std::uint16_t, MagicRow>;
 
+inline void prepare_whm_spell(MagicRow& row, const VisibilityRecord& rule, unsigned level, bool matins,
+                              const auto& cost, const auto& timing)
+{
+    const unsigned id = rule.action_id;
+    if (rule.branch == 1 && (id == 109 || id == 113)) {
+        if (matins && level >= 50) {
+            cost(0);
+            timing(0, 18);
+        } else {
+            timing(4, 18);
+        }
+    } else if (rule.branch == 2) {
+        cost(0);
+        if (id == 28) timing(8, 6);
+        if (id == 29) timing(10, 8);
+        if (id == 30) timing(12, 12);
+        if (id == 21) timing(14, 14);
+    } else if (rule.branch == 3) {
+        row[12] = 6;
+        if (id == 109 || id == 114 || id == 115 || id == 118)
+            cost(0);
+    }
+}
+
+inline void prepare_nin_spell(MagicRow& row, const VisibilityRecord& rule,
+                              const auto& timing)
+{
+    const unsigned id = rule.action_id;
+    if (rule.branch == 1 && id >= 320 && id <= 335 && (id - 320) % 3 == 0) {
+        constexpr unsigned seconds[] = {12,16,14,18,22,45};
+        timing(id == 335 ? 4 : 2, seconds[(id - 320) / 3]);
+    }
+    if (rule.branch == 1 && id == 338) timing(6, 20);
+    if (rule.branch == 1 && id == 339) timing(5, 30);
+    if (rule.branch == 2 && (id == 338 || id == 339)) row[12] = id == 338 ? 6 : 5;
+    if (rule.branch == 3 && (id == 341 || id == 344)) timing(2, 0);
+    if (rule.branch == 3 && id == 320) timing(4, 10);
+}
+
+inline void prepare_blu_spell(MagicRow& row, const VisibilityRecord& rule, unsigned level, unsigned retail_level,
+                              const auto& cost, const auto& timing)
+{
+    const unsigned id = rule.action_id;
+    if (rule.branch == 1) {
+        struct Spell { unsigned id, mp, quarters, seconds; };
+        constexpr Spell spells[] = {
+            {597,6,2,7}, {551,5,2,7}, {577,5,2,7}, {529,16,2,12},
+            {527,24,2,13}, {569,28,2,16}, {543,25,2,17}, {626,26,6,16},
+            {554,32,2,20}, {591,36,7,20}, {644,30,6,18},
+        };
+        for (const auto& spell : spells) {
+            if (spell.id == id) {
+                cost(spell.mp);
+                timing(spell.quarters, spell.seconds);
+                if (id == 626 || id == 591) {
+                    row[70] = row[71] = 0;
+                    row[72] = 0x0D;
+                }
+                break;
+            }
+        }
+    } else if (rule.branch == 2 && level < retail_level && retail_level <= 99) {
+        // Early Magus baseline spells use the original unlock and MP.
+        const unsigned mp = row[10] | (row[11] << 8);
+        const auto ratio = std::max(0.2, static_cast<double>(level) / retail_level);
+        cost(std::min(mp, std::max(4u, static_cast<unsigned>(mp * ratio + 0.5))));
+    }
+}
+
 inline void prepare_soul_spell(MagicRow& row, const VisibilityRecord& rule, unsigned level, bool matins = false)
 {
     const unsigned id = rule.action_id;
@@ -36,24 +105,7 @@ inline void prepare_soul_spell(MagicRow& row, const VisibilityRecord& rule, unsi
         row[68] = 0;
     switch (rule.job) {
     case 3: // WHM. Percentage costs are validated and charged by the server.
-        if (rule.branch == 1 && (id == 109 || id == 113)) {
-            if (matins && level >= 50) {
-                cost(0);
-                timing(0, 18);
-            } else {
-                timing(4, 18);
-            }
-        } else if (rule.branch == 2) {
-            cost(0);
-            if (id == 28) timing(8, 6);
-            if (id == 29) timing(10, 8);
-            if (id == 30) timing(12, 12);
-            if (id == 21) timing(14, 14);
-        } else if (rule.branch == 3) {
-            row[12] = 6;
-            if (id == 109 || id == 114 || id == 115 || id == 118)
-                cost(0);
-        }
+        prepare_whm_spell(row, rule, level, matins, cost, timing);
         break;
     case 5: // Scarlet Weaver
         if (rule.branch == 3) {
@@ -70,15 +122,7 @@ inline void prepare_soul_spell(MagicRow& row, const VisibilityRecord& rule, unsi
         if (rule.branch == 3) { cost(10); timing(4, 12); }
         break;
     case 13: // NIN. Times in the client resource are in quarters of a second.
-        if (rule.branch == 1 && id >= 320 && id <= 335 && (id - 320) % 3 == 0) {
-            constexpr unsigned seconds[] = {12,16,14,18,22,45};
-            timing(id == 335 ? 4 : 2, seconds[(id - 320) / 3]);
-        }
-        if (rule.branch == 1 && id == 338) timing(6, 20);
-        if (rule.branch == 1 && id == 339) timing(5, 30);
-        if (rule.branch == 2 && (id == 338 || id == 339)) row[12] = id == 338 ? 6 : 5;
-        if (rule.branch == 3 && (id == 341 || id == 344)) timing(2, 0);
-        if (rule.branch == 3 && id == 320) timing(4, 10);
+        prepare_nin_spell(row, rule, timing);
         break;
     case 15: // SMN
         if (rule.branch == 1 || rule.branch == 3) {
@@ -87,30 +131,7 @@ inline void prepare_soul_spell(MagicRow& row, const VisibilityRecord& rule, unsi
         }
         break;
     case 16: // BLU
-        if (rule.branch == 1) {
-            struct Spell { unsigned id, mp, quarters, seconds; };
-            constexpr Spell spells[] = {
-                {597,6,2,7}, {551,5,2,7}, {577,5,2,7}, {529,16,2,12},
-                {527,24,2,13}, {569,28,2,16}, {543,25,2,17}, {626,26,6,16},
-                {554,32,2,20}, {591,36,7,20}, {644,30,6,18},
-            };
-            for (auto spell : spells) {
-                if (spell.id == id) {
-                    cost(spell.mp);
-                    timing(spell.quarters, spell.seconds);
-                    if (id == 626 || id == 591) {
-                        row[70] = row[71] = 0;
-                        row[72] = 0x0D;
-                    }
-                    break;
-                }
-            }
-        } else if (rule.branch == 2 && level < retail_level && retail_level <= 99) {
-            // Early Magus baseline spells use the original unlock and MP.
-            const unsigned mp = row[10] | (row[11] << 8);
-            const auto ratio = std::max(0.2, static_cast<double>(level) / retail_level);
-            cost(std::min(mp, std::max(4u, static_cast<unsigned>(mp * ratio + 0.5))));
-        }
+        prepare_blu_spell(row, rule, level, retail_level, cost, timing);
         break;
     case 20: // SCH
         if (rule.branch == 3 && (id == 99 || id == 159)) {
