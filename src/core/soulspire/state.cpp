@@ -983,7 +983,16 @@ std::uint64_t EngineState::spell_menu_key() const
     const auto generation = dynamic_spellbook_generation();
     if (!enabled() || !active_.known)
         return generation;
-    return generation | (std::uint64_t{active_.job} << 32) |
+    // A replace-base frame can arrive without a new identity or catalog.
+    // The optional elemental book also changes its free opener in-place.
+    const auto book_key = [](const auto& runtime) -> std::uint64_t {
+        if constexpr (requires { runtime.goetist.element; })
+            return runtime.goetist.element;
+        return 0;
+    };
+    return generation | (std::uint64_t{dynamic_runtime_.active} << 56) |
+           (std::uint64_t{dynamic_runtime_.replace_base} << 57) | (book_key(dynamic_runtime_) << 58) |
+           (std::uint64_t{active_.job} << 32) |
            (std::uint64_t{active_.branch} << 40) | (std::uint64_t{active_.effective_level} << 48);
 }
 
@@ -1705,9 +1714,14 @@ std::vector<DynamicSpellEntry> EngineState::all_dynamic_spells() const
 {
     std::lock_guard lock(mutex_);
     std::vector<DynamicSpellEntry> out;
+    if (!enabled() || !active_.known || active_.effective_level < 10 || !dynamic_runtime_.active)
+        return out;
     out.reserve(dynamic_spells_.size());
-    for (const auto& [sid, rec] : dynamic_spells_)
-        out.push_back(rec);
+    for (const auto& [sid, rec] : dynamic_spells_) {
+        if (rec.job_id == active_.job && rec.branch_id == active_.branch &&
+            rec.soul_key == dynamic_runtime_.soul_key)
+            out.push_back(rec);
+    }
     return out;
 }
 

@@ -50,14 +50,36 @@ inline void prepare_soul_spell(MagicRow& row, const VisibilityRecord& rule, unsi
                 cost(0);
         }
         break;
+    case 5: // Scarlet Weaver
+        if (rule.branch == 3) {
+            if (id == 145) timing(8, 6);
+            else if (id == 165) timing(10, 7);
+            else if (id == 156) timing(12, 12);
+            else if (id >= 144 && id <= 169 && (id - 144) % 5 == 0) timing(6, 3);
+        }
+        break;
     case 8: // DRK
         if (rule.branch == 1) { cost(12); timing(6, 12); }
-        if (rule.branch == 2) cost(id == 277 ? 0 : 12);
+        if (rule.branch == 2 && id == 277) { cost(0); timing(0, 45); }
+        if (rule.branch == 2 && id == 246) { cost(12); timing(row[12], 30); }
         if (rule.branch == 3) { cost(10); timing(4, 12); }
         break;
+    case 13: // NIN. Times in the client resource are in quarters of a second.
+        if (rule.branch == 1 && id >= 320 && id <= 335 && (id - 320) % 3 == 0) {
+            constexpr unsigned seconds[] = {12,16,14,18,22,45};
+            timing(id == 335 ? 4 : 2, seconds[(id - 320) / 3]);
+        }
+        if (rule.branch == 1 && id == 338) timing(6, 20);
+        if (rule.branch == 1 && id == 339) timing(5, 30);
+        if (rule.branch == 2 && (id == 338 || id == 339)) row[12] = id == 338 ? 6 : 5;
+        if (rule.branch == 3 && (id == 341 || id == 344)) timing(2, 0);
+        if (rule.branch == 3 && id == 320) timing(4, 10);
+        break;
     case 15: // SMN
-        cost(5);
-        timing(6, 5);
+        if (rule.branch == 1 || rule.branch == 3) {
+            cost(5);
+            timing(6, 5);
+        }
         break;
     case 16: // BLU
         if (rule.branch == 1) {
@@ -71,6 +93,10 @@ inline void prepare_soul_spell(MagicRow& row, const VisibilityRecord& rule, unsi
                 if (spell.id == id) {
                     cost(spell.mp);
                     timing(spell.quarters, spell.seconds);
+                    if (id == 626 || id == 591) {
+                        row[70] = row[71] = 0;
+                        row[72] = 0x0D;
+                    }
                     break;
                 }
             }
@@ -82,8 +108,10 @@ inline void prepare_soul_spell(MagicRow& row, const VisibilityRecord& rule, unsi
         }
         break;
     case 20: // SCH
-        cost(id == 99 ? 0 : 4);
-        timing(2, id == 99 ? 0 : 6);
+        if (rule.branch == 3 && (id == 99 || id == 159)) {
+            cost(id == 99 ? 0 : 4);
+            timing(2, id == 99 ? 0 : 6);
+        }
         break;
     case 21: // GEO
         if (rule.branch == 1) {
@@ -95,7 +123,14 @@ inline void prepare_soul_spell(MagicRow& row, const VisibilityRecord& rule, unsi
         }
         break;
     case 22: // RUN Conduction stacks can reduce the actual server charge.
-        if (rule.branch == 1) cost(0);
+        if (rule.branch == 1 && (id == 363 || id == 364)) {
+            // Never block a cast payable with three stacks. The server
+            // prices the actual stack count and rejects insufficient MP.
+            const auto lv = std::clamp(level, 10u, 75u);
+            const auto base = id == 364 ? 32 + (8 * (std::max(55u,lv) - 55) + 10) / 20
+                                        : 8 + (16 * (std::max(15u,lv) - 15) + 30) / 60;
+            cost((base * 55 + (id == 363 ? 50 : 0)) / 100);
+        }
         break;
     }
 }

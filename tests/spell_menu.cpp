@@ -1,4 +1,7 @@
 #include "../src/core/soulspire/spell_menu.hpp"
+#ifdef NDEBUG
+#error Spell menu tests require assertions
+#endif
 #include <cassert>
 #include <iostream>
 
@@ -27,6 +30,9 @@ int main()
         p[68] = 1;
     }
     ptr(690)[46] = 94; ptr(690)[47] = 0; ptr(690)[10] = 145;
+    ptr(109)[24] = 41; ptr(109)[25] = 0; // RDM
+    ptr(109)[58] = 62; ptr(109)[59] = 0; // RUN
+    ptr(113)[54] = 42; ptr(113)[55] = 0; // SCH
     const auto stock = table;
     MagicOriginals saved;
     auto refresh = [&] {
@@ -37,7 +43,7 @@ int main()
         const auto rules = state.spell_menu_unlocks(level);
         apply_soul_spells(table.data(), saved, rules, level);
     };
-    auto activate = [&](int job, int branch, int level) {
+    auto activate = [&](std::uint8_t job, std::uint8_t branch, std::uint8_t level) {
         const auto before = state.spell_menu_key();
         state.set_active_soul(1, job, branch, level, true, "test", 0);
         assert(before != state.spell_menu_key());
@@ -55,10 +61,27 @@ int main()
             if (i != 20 && i != 21 && i != 68 && i != 12 && i != 13)
                 assert(p[i] == stock[id * 100 + i]);
     }
+    activate(3,1,9);
+    assert(table == stock);
+    activate(3,1,12);
+    const auto static_key = state.spell_menu_key();
+    assert(state.observe_ssdsb_frame("active=1|replace_base=1|soul=bishop|allowed=1"));
+    assert(state.spell_menu_key() != static_key);
+    refresh();
+    assert(table == stock);
+    assert(state.observe_ssdsb_frame("active=0|replace_base=0"));
+    refresh();
+    assert(saved.size() == 2);
+    state.set_enabled(false);
+    refresh();
+    assert(table == stock);
+    state.set_enabled(true);
     activate(3,3,12);
     assert(saved.size() == 1 && ptr(109)[10] == 0 && ptr(113)[20] == 255);
     activate(3,3,20);
     assert(saved.size() == 2 && ptr(113)[20] == 20 && ptr(113)[10] == 30);
+    activate(3,3,19);
+    assert(saved.size() == 1 && ptr(113)[20] == 255);
     activate(3,2,20);
     assert(table == stock);
     activate(4,2,20);
@@ -85,5 +108,23 @@ int main()
     ptr(109)[0] = 0;
     refresh();
     assert(saved.empty());
+    assert(state.load_dynamic_spellbooks_json(R"({
+        "spellbookHash":"fixture","spellbooks":[{"canonicalKey":"necromancer",
+        "jobId":4,"branchId":3,"spells":[{"spellId":715,"name":"Raise Warrior","unlockLevel":10}]}]})"));
+    assert(state.dynamic_spell_count() == 1);
+    assert(state.observe_ssdsb_frame("active=1|soul=necromancer|level=75|replace_base=1|allowed=715"));
+    assert(state.all_dynamic_spells().empty());
+    activate(4,3,75);
+    assert(state.all_dynamic_spells().size() == 1);
+    state.set_enabled(false);
+    assert(state.all_dynamic_spells().empty());
+    state.set_enabled(true);
+    activate(16,2,75);
+    assert(state.all_dynamic_spells().empty());
+    MagicRow row{};
+    prepare_soul_spell(row, grant(22,1,363,15), 15);
+    assert(row[10] == 4);
+    prepare_soul_spell(row, grant(22,1,364,55), 75);
+    assert(row[10] == 22);
     std::cout << "Scoped spell resources and restoration passed\n";
 }

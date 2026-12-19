@@ -528,19 +528,25 @@ void sync_dynamic_spell_res_table(const std::uint8_t* observed_spell_res, std::u
     const auto gen = engine().spell_menu_key();
     // Derive base of FFXiMain's 1024x100-byte spell resource table and sanity-check entry #1 (Cure).
     std::uint8_t* candidate_base = const_cast<std::uint8_t*>(observed_spell_res) - static_cast<std::size_t>(observed_id) * 100u;
-    // Prefer the validated game table when available. Ignore individual
+    // Require the validated game table. Ignore individual
     // temporary row copies passed through the same predicate.
-    if (g_spell_lookup_table_slot && *g_spell_lookup_table_slot && *g_spell_lookup_table_slot != candidate_base)
+    if (!g_spell_lookup_table_slot || *g_spell_lookup_table_slot != candidate_base)
         return;
     if (candidate_base == g_spell_res_table_base) {
         if (g_spell_res_applied_gen == gen)
             return;
+        // Only restore into a validated, still-live allocation.
+        if (candidate_base[100] != 1 || candidate_base[101] || candidate_base[102] != 1 || candidate_base[103])
+            return;
         restore_dynamic_spell_res_table();
-    } else if (g_spell_lookup_table_slot && *g_spell_lookup_table_slot == candidate_base) {
+    } else {
         // The game has replaced its table. Never write to the old allocation.
         g_spell_res_originals.clear();
         g_spell_res_table_base = nullptr;
-    } else if (g_spell_res_table_base) {
+    }
+    const auto identity = engine().active_soul();
+    if (!engine().enabled() || !identity.known || identity.effective_level < 10) {
+        g_spell_res_applied_gen = gen;
         return;
     }
     std::uint16_t cure_id = 0;
@@ -2356,6 +2362,20 @@ std::uintptr_t scan_in_module(HMODULE mod, const char* pattern, std::uintptr_t a
 
 } // namespace
 
+void refresh_spell_menu() noexcept
+{
+    // The filter establishes the table on first use. Only revisit that
+    // allocation while the validated global still points at it.
+    if (!g_spell_res_table_base)
+        return;
+    if (!g_spell_lookup_table_slot || *g_spell_lookup_table_slot != g_spell_res_table_base) {
+        g_spell_res_originals.clear();
+        g_spell_res_table_base = nullptr;
+        return;
+    }
+    sync_dynamic_spell_res_table(g_spell_res_table_base + 100u, 1);
+}
+
 void install_if_ready()
 {
     if (g_attempted || !engine().enabled())
@@ -2852,7 +2872,11 @@ void uninstall()
     g_orig_resolve_resource = nullptr;
     g_berserker_sub_swap_log_count.store(0u, std::memory_order_relaxed);
     g_berserker_sub_holstered_log_count.store(0u, std::memory_order_relaxed);
-    restore_dynamic_spell_res_table();
+    if (g_spell_lookup_table_slot && *g_spell_lookup_table_slot == g_spell_res_table_base)
+        restore_dynamic_spell_res_table();
+    g_spell_res_originals.clear();
+    g_spell_res_table_base = nullptr;
+    g_spell_lookup_table_slot = nullptr;
     clear_all_sub_offhand_meshes();
 }
 

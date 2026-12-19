@@ -9,6 +9,7 @@
 namespace vanacore::soulspire::hooks {
 
 void install_if_ready();
+void refresh_spell_menu() noexcept;
 void uninstall();
 
 } // namespace vanacore::soulspire::hooks

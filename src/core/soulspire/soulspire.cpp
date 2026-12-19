@@ -180,8 +180,10 @@ void apply_input_transition(const UiInputTransition& tr)
 
 void on_frame()
 {
-    if (!engine().enabled())
+    if (!engine().enabled()) {
+        hooks::refresh_spell_menu();
         return;
+    }
 
     // Apply authoritative UI input & cursor ownership (handles focus loss & lease expiry).
     const ULONGLONG now = GetTickCount64();
@@ -197,6 +199,7 @@ void on_frame()
             engine().update_live_job_level(members[0].main_job, members[0].main_job_level);
         }
     }
+    hooks::refresh_spell_menu();
 }
 
 void on_gui_device(void* device)
