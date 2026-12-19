@@ -532,23 +532,8 @@ void sync_dynamic_spell_res_table(const std::uint8_t* observed_spell_res, std::u
     // temporary row copies passed through the same predicate.
     if (!g_spell_lookup_table_slot || *g_spell_lookup_table_slot != candidate_base)
         return;
-    if (candidate_base == g_spell_res_table_base) {
-        if (g_spell_res_applied_gen == gen)
-            return;
-        // Only restore into a validated, still-live allocation.
-        if (candidate_base[100] != 1 || candidate_base[101] || candidate_base[102] != 1 || candidate_base[103])
-            return;
-        restore_dynamic_spell_res_table();
-    } else {
-        // The game has replaced its table. Never write to the old allocation.
-        g_spell_res_originals.clear();
-        g_spell_res_table_base = nullptr;
-    }
-    const auto identity = engine().active_soul();
-    if (!engine().enabled() || !identity.known || identity.effective_level < 10) {
-        g_spell_res_applied_gen = gen;
+    if (candidate_base == g_spell_res_table_base && g_spell_res_applied_gen == gen)
         return;
-    }
     std::uint16_t cure_id = 0;
     std::uint16_t cure_type = 0;
     std::memcpy(&cure_id, candidate_base + 100u, sizeof(cure_id));
@@ -556,7 +541,18 @@ void sync_dynamic_spell_res_table(const std::uint8_t* observed_spell_res, std::u
     if (cure_id != 1u || cure_type != 1u)
         return;
 
+    if (candidate_base == g_spell_res_table_base)
+        restore_dynamic_spell_res_table();
+    else
+        g_spell_res_originals.clear(); // Never write to a replaced allocation.
+    // Keep the validated table even before identity arrives so a list
+    // already open on zone-in or level-up can refresh on the next frame.
     g_spell_res_table_base = candidate_base;
+    const auto identity = engine().active_soul();
+    if (!engine().enabled() || !identity.known || identity.effective_level < 10) {
+        g_spell_res_applied_gen = gen;
+        return;
+    }
     const auto spells = engine().all_dynamic_spells();
     for (const auto& sp : spells) {
         if (sp.spell_id == 0 || sp.spell_id > 1023)
@@ -670,7 +666,7 @@ int __cdecl hook_spell_name_lookup(const char* name, int magic_type, int check_e
 
 std::uint8_t __stdcall decide_menu_spell_range(std::uint32_t spell_id) noexcept
 {
-    if (spell_id > 1023u)
+    if (!engine().enabled() || spell_id > 1023u)
         return 0;
 
     const auto id = static_cast<std::uint16_t>(spell_id);

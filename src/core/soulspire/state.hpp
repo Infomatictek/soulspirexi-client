@@ -439,6 +439,8 @@ private:
     std::string registry_hash_;
     std::string registry_source_ = "unloaded";
 
+    bool matches_book_locked(std::string_view key) const;
+    void reconcile_book_locked();
     ActiveSoul active_{};
 
     std::unordered_map<std::uint64_t, ActionRecord> actions_;

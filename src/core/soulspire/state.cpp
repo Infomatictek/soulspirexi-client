@@ -771,6 +771,29 @@ bool EngineState::pair_to_soul_key(std::uint8_t job, std::uint8_t branch, std::s
     return true;
 }
 
+// SSDSB can precede the first identity packet. Match the server's wire
+// keys, which can differ from the display names in the client registry.
+bool EngineState::matches_book_locked(std::string_view key) const
+{
+    if (active_.effective_level && active_.effective_level < 10)
+        return false;
+    if (active_.job != 0 && active_.job != 4)
+        return false;
+    if (key == "astromancer")
+        return !active_.known || active_.branch == 1;
+    if (key == "necromancer")
+        return !active_.known || active_.branch == 3;
+    return false;
+}
+
+void EngineState::reconcile_book_locked()
+{
+    if (dynamic_runtime_.active && !matches_book_locked(dynamic_runtime_.soul_key)) {
+        dynamic_runtime_ = {};
+        dynamic_spellbook_gen_.fetch_add(1, std::memory_order_acq_rel);
+    }
+}
+
 void EngineState::set_active_soul(std::uint32_t char_id, std::uint8_t job, std::uint8_t branch,
                                   std::uint8_t effective_level, bool known, std::string_view source,
                                   std::uint64_t now_ms)
@@ -784,6 +807,7 @@ void EngineState::set_active_soul(std::uint32_t char_id, std::uint8_t job, std::
     if (effective_level > 0 && effective_level <= 99)
         active_.effective_level = effective_level;
     active_.known = known;
+    reconcile_book_locked();
     active_.source = std::string(source);
     active_.updated_ms = now_ms;
 }
@@ -793,6 +817,7 @@ void EngineState::update_live_job_level(std::uint8_t job, std::uint8_t effective
     std::lock_guard lock(mutex_);
     if (job >= 1 && job <= 22) {
         if (active_.job != 0 && active_.job != job) {
+            dynamic_runtime_ = {};
             // Job changed: clear stale Soul branch until server confirms new Soul.
             active_.branch = 0;
             active_.known = false;
@@ -801,6 +826,7 @@ void EngineState::update_live_job_level(std::uint8_t job, std::uint8_t effective
     }
     if (effective_level > 0 && effective_level <= 99)
         active_.effective_level = effective_level;
+    reconcile_book_locked();
 }
 
 void EngineState::clear_active_soul(std::string_view reason)
@@ -808,6 +834,7 @@ void EngineState::clear_active_soul(std::string_view reason)
     std::lock_guard lock(mutex_);
     active_.branch = 0;
     active_.known = false;
+    dynamic_runtime_ = {};
     active_.source = std::string(reason);
 }
 
@@ -1644,6 +1671,10 @@ bool EngineState::observe_ssdsb_frame(std::string_view payload)
         return false;
 
     std::lock_guard lock(mutex_);
+    if (next.active && !matches_book_locked(next.soul_key))
+        return false;
+    if (dynamic_runtime_.soul_key != next.soul_key)
+        dynamic_spellbook_gen_.fetch_add(1, std::memory_order_acq_rel);
     dynamic_runtime_ = std::move(next);
     return true;
 }
@@ -2049,6 +2080,7 @@ bool EngineState::observe_oxhud_frame(std::string_view payload, std::uint64_t no
                 active_.job = j;
                 active_.branch = b;
                 active_.known = true;
+                reconcile_book_locked();
                 active_.source = "oxhud";
                 active_.updated_ms = now_ms;
             }
