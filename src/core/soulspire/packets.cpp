@@ -130,6 +130,8 @@ void on_incoming(EngineState& st, std::uint16_t id, const std::uint8_t* data, st
             const bool unlocked = data[9] == 1;
             const std::uint8_t job_id = data[10];
             const std::uint8_t key_len = data[11];
+            if (ver == 1 && !unlocked)
+                st.observe_ward_status({});
             if (ver == 1 && unlocked && job_id >= 1 && job_id <= 22 && key_len > 0 &&
                 static_cast<std::size_t>(16u + key_len) <= length) {
                 const std::string_view key(reinterpret_cast<const char*>(data + 16), key_len);
@@ -141,6 +143,8 @@ void on_incoming(EngineState& st, std::uint16_t id, const std::uint8_t* data, st
                         const std::size_t size = data[12] | (data[13] << 8);
                         if (size <= length - fields)
                             st.observe_ward_status({reinterpret_cast<const char*>(data + fields), size});
+                        else
+                            st.observe_ward_status({});
                     }
                 }
             }

@@ -803,7 +803,7 @@ void EngineState::set_active_soul(std::uint32_t char_id, std::uint8_t job, std::
                                   std::uint64_t now_ms)
 {
     std::lock_guard lock(mutex_);
-    if (job != 3 || branch != 1 || !known || (char_id && char_id != active_.character_id))
+    if (job != 3 || branch != 1 || !known || (effective_level && effective_level < 50) || (char_id && char_id != active_.character_id))
         matins_ready_ = false;
     if (char_id != 0)
         active_.character_id = char_id;
@@ -823,6 +823,8 @@ void EngineState::set_active_soul(std::uint32_t char_id, std::uint8_t job, std::
 void EngineState::update_live_job_level(std::uint8_t job, std::uint8_t effective_level)
 {
     std::lock_guard lock(mutex_);
+    if ((job && job != 3) || (effective_level && effective_level < 50))
+        matins_ready_ = false;
     if (job >= 1 && job <= 22) {
         if (active_.job != 0 && active_.job != job) {
             dynamic_runtime_ = {};

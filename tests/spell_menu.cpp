@@ -70,6 +70,11 @@ int main()
     assert(normal != state.spell_menu_key());
     refresh();
     for (auto id : {109,113}) assert(!ptr(id)[10] && !ptr(id)[11] && !ptr(id)[12] && ptr(id)[13]==72);
+    state.update_live_job_level(1,75);
+    state.update_live_job_level(3,50);
+    state.set_active_soul(0,3,1,50,true,"packet_1ff",0);
+    assert(!(state.spell_menu_key() & EngineState::MatinsReady));
+    state.observe_ward_status("matins=1");
     state.observe_ward_status("matins=0;solace=2");
     assert(normal == state.spell_menu_key());
     refresh();
