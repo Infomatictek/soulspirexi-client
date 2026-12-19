@@ -964,13 +964,47 @@ std::uint32_t EngineState::replace_visibility(const std::vector<VisibilityRecord
     }
     std::lock_guard lock(mutex_);
     visibility_ = std::move(next);
+    dynamic_spellbook_gen_.fetch_add(1, std::memory_order_acq_rel);
     return static_cast<std::uint32_t>(visibility_.size());
 }
 
 void EngineState::clear_visibility()
 {
     std::lock_guard lock(mutex_);
+    dynamic_spellbook_gen_.fetch_add(1, std::memory_order_acq_rel);
     visibility_.clear();
+}
+
+// Rebuild on a Soul switch, level sync, logout, or catalog reload, even
+// when the dynamic spellbook itself did not change.
+std::uint64_t EngineState::spell_menu_key() const
+{
+    std::lock_guard lock(mutex_);
+    const auto generation = dynamic_spellbook_generation();
+    if (!enabled() || !active_.known)
+        return generation;
+    return generation | (std::uint64_t{active_.job} << 32) |
+           (std::uint64_t{active_.branch} << 40) | (std::uint64_t{active_.effective_level} << 48);
+}
+
+std::vector<VisibilityRecord> EngineState::spell_menu_unlocks(unsigned& level) const
+{
+    std::lock_guard lock(mutex_);
+    std::vector<VisibilityRecord> rules;
+    level = active_.effective_level;
+    // BLM books and Echoes have their own server-driven resource policies.
+    if (!enabled() || !active_.known || level < 10 || active_.job == 4 ||
+        (dynamic_runtime_.active && dynamic_runtime_.replace_base))
+        return rules;
+    for (const auto& [key, rule] : visibility_) {
+        if (rule.job == active_.job && rule.branch == active_.branch &&
+            rule.kind == ActionKind::Spell && rule.action == VisibilityRuleAction::Show &&
+            rule.action_id > 0 && rule.action_id < kTrustSpellBaseId &&
+            rule.min_effective_level >= 10 && rule.min_effective_level <= level &&
+            !dynamic_spells_.count(rule.action_id))
+            rules.push_back(rule);
+    }
+    return rules;
 }
 
 VisibilityDecision EngineState::decide_visibility(ActionKind kind, std::uint16_t action_id, std::uint8_t level_override) const

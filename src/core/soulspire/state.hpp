@@ -372,6 +372,8 @@ public:
 
     std::uint32_t replace_visibility(const std::vector<VisibilityRecord>& records);
     void clear_visibility();
+    std::uint64_t spell_menu_key() const;
+    std::vector<VisibilityRecord> spell_menu_unlocks(unsigned& level) const;
     VisibilityDecision decide_visibility(ActionKind kind, std::uint16_t action_id, std::uint8_t level_override = 0) const;
 
     // Weapon eligibility & Phase D presentation queries.

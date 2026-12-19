@@ -1,0 +1,122 @@
+#pragma once
+
+#include "state.hpp"
+
+#include <algorithm>
+#include <array>
+#include <cstdint>
+#include <cstring>
+#include <unordered_map>
+
+namespace vanacore::soulspire {
+
+// Menu colouring and cast confirmation both read the live 100-byte magic
+// resource, independently of the spell-list visibility callback.
+using MagicRow = std::array<std::uint8_t, 100>;
+using MagicOriginals = std::unordered_map<std::uint16_t, MagicRow>;
+
+inline void prepare_soul_spell(MagicRow& row, const VisibilityRecord& rule, unsigned level)
+{
+    const unsigned id = rule.action_id;
+    const auto cost = [&](unsigned mp) {
+        row[10] = static_cast<std::uint8_t>(mp);
+        row[11] = static_cast<std::uint8_t>(mp >> 8);
+    };
+    const auto timing = [&](unsigned quarters, unsigned seconds) {
+        row[12] = static_cast<std::uint8_t>(quarters);
+        row[13] = static_cast<std::uint8_t>(seconds * 4);
+    };
+    const auto offset = 14 + 2 * rule.job;
+    const unsigned retail_level = row[offset] | (row[offset + 1] << 8);
+    const std::uint16_t unlock = rule.min_effective_level;
+    std::memcpy(row.data() + offset, &unlock, sizeof(unlock));
+    // Only explicit Soul spells replace donor Arts/Addendum prerequisites.
+    // Keep the type, cursor, targets, range, BLU set check and other jobs.
+    if (rule.job == 3 || rule.job == 5 || rule.job == 8 || rule.job == 20)
+        row[68] = 0;
+    switch (rule.job) {
+    case 3: // WHM. Percentage costs are validated and charged by the server.
+        if (rule.branch == 1 && (id == 109 || id == 113)) {
+            timing(4, 18);
+        } else if (rule.branch == 2) {
+            cost(0);
+            if (id == 28) timing(8, 6);
+            if (id == 29) timing(10, 8);
+            if (id == 30) timing(12, 12);
+            if (id == 21) timing(14, 14);
+        } else if (rule.branch == 3) {
+            row[12] = 6;
+            if (id == 109 || id == 114 || id == 115 || id == 118)
+                cost(0);
+        }
+        break;
+    case 8: // DRK
+        if (rule.branch == 1) { cost(12); timing(6, 12); }
+        if (rule.branch == 2) cost(id == 277 ? 0 : 12);
+        if (rule.branch == 3) { cost(10); timing(4, 12); }
+        break;
+    case 15: // SMN
+        cost(5);
+        timing(6, 5);
+        break;
+    case 16: // BLU
+        if (rule.branch == 1) {
+            struct Spell { unsigned id, mp, quarters, seconds; };
+            constexpr Spell spells[] = {
+                {597,6,2,7}, {551,5,2,7}, {577,5,2,7}, {529,16,2,12},
+                {527,24,2,13}, {569,28,2,16}, {543,25,2,17}, {626,26,6,16},
+                {554,32,2,20}, {591,36,7,20}, {644,30,6,18},
+            };
+            for (auto spell : spells) {
+                if (spell.id == id) {
+                    cost(spell.mp);
+                    timing(spell.quarters, spell.seconds);
+                    break;
+                }
+            }
+        } else if (rule.branch == 2 && level < retail_level && retail_level <= 99) {
+            // Early Magus baseline spells use the original unlock and MP.
+            const unsigned mp = row[10] | (row[11] << 8);
+            const auto ratio = std::max(0.2, static_cast<double>(level) / retail_level);
+            cost(std::min(mp, std::max(4u, static_cast<unsigned>(mp * ratio + 0.5))));
+        }
+        break;
+    case 20: // SCH
+        cost(id == 99 ? 0 : 4);
+        timing(2, id == 99 ? 0 : 6);
+        break;
+    case 21: // GEO
+        if (rule.branch == 1) {
+            cost(id == 783 ? 0 : 4);
+            timing(id == 783 ? 3 : 2, id == 783 ? 18 : 5);
+        } else if (rule.branch == 3) {
+            cost(id == 159 ? 3 : 0);
+            timing(id == 159 ? 2 : 3, id == 159 ? 4 : 0);
+        }
+        break;
+    case 22: // RUN Conduction stacks can reduce the actual server charge.
+        if (rule.branch == 1) cost(0);
+        break;
+    }
+}
+
+inline void apply_soul_spells(std::uint8_t* table, MagicOriginals& originals,
+                              const std::vector<VisibilityRecord>& rules, unsigned level)
+{
+    for (const auto& rule : rules) {
+        if (!table || rule.job == 0 || rule.job > 22 || !rule.action_id || rule.action_id >= 896 ||
+            rule.kind != ActionKind::Spell || rule.action != VisibilityRuleAction::Show ||
+            level < rule.min_effective_level)
+            continue;
+        auto* entry = table + rule.action_id * MagicRow{}.size();
+        MagicRow row{};
+        std::memcpy(row.data(), entry, row.size());
+        if ((row[0] | (row[1] << 8)) != rule.action_id)
+            continue;
+        if (!originals.emplace(rule.action_id, row).second)
+            continue;
+        prepare_soul_spell(row, rule, level);
+        std::memcpy(entry, row.data(), row.size());
+    }
+}
+} // namespace vanacore::soulspire

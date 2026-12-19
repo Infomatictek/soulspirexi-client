@@ -1,6 +1,7 @@
 #include "flintlock_slots.hpp"
 #include "flintlock_models.hpp"
 #include "hooks.hpp"
+#include "spell_menu.hpp"
 
 #include <windows.h>
 
@@ -504,8 +505,8 @@ void* __cdecl hook_ability_icon(std::uint32_t v1, std::uint32_t v2) noexcept
 }
 
 std::uint8_t* g_spell_res_table_base = nullptr;
-std::uint32_t g_spell_res_applied_gen = 0;
-std::unordered_map<std::uint16_t, std::array<std::uint8_t, 100>> g_spell_res_originals;
+std::uint64_t g_spell_res_applied_gen = 0;
+MagicOriginals g_spell_res_originals;
 
 void restore_dynamic_spell_res_table() noexcept
 {
@@ -524,12 +525,24 @@ void sync_dynamic_spell_res_table(const std::uint8_t* observed_spell_res, std::u
 {
     if (observed_spell_res == nullptr || observed_id == 0 || observed_id > 1023)
         return;
-    const std::uint32_t gen = engine().dynamic_spellbook_generation();
-    if (gen == 0 || (g_spell_res_table_base != nullptr && g_spell_res_applied_gen == gen))
-        return;
-
+    const auto gen = engine().spell_menu_key();
     // Derive base of FFXiMain's 1024x100-byte spell resource table and sanity-check entry #1 (Cure).
     std::uint8_t* candidate_base = const_cast<std::uint8_t*>(observed_spell_res) - static_cast<std::size_t>(observed_id) * 100u;
+    // Prefer the validated game table when available. Ignore individual
+    // temporary row copies passed through the same predicate.
+    if (g_spell_lookup_table_slot && *g_spell_lookup_table_slot && *g_spell_lookup_table_slot != candidate_base)
+        return;
+    if (candidate_base == g_spell_res_table_base) {
+        if (g_spell_res_applied_gen == gen)
+            return;
+        restore_dynamic_spell_res_table();
+    } else if (g_spell_lookup_table_slot && *g_spell_lookup_table_slot == candidate_base) {
+        // The game has replaced its table. Never write to the old allocation.
+        g_spell_res_originals.clear();
+        g_spell_res_table_base = nullptr;
+    } else if (g_spell_res_table_base) {
+        return;
+    }
     std::uint16_t cure_id = 0;
     std::uint16_t cure_type = 0;
     std::memcpy(&cure_id, candidate_base + 100u, sizeof(cure_id));
@@ -579,6 +592,9 @@ void sync_dynamic_spell_res_table(const std::uint8_t* observed_spell_res, std::u
             ? 0x01u
             : ((sp.client_valid_targets & 0x20u) != 0u ? 0x0Du : 0x00u);
     }
+    unsigned effective_level = 0;
+    const auto rules = engine().spell_menu_unlocks(effective_level);
+    apply_soul_spells(candidate_base, g_spell_res_originals, rules, effective_level);
     g_spell_res_applied_gen = gen;
 }
 
