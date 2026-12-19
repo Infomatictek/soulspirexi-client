@@ -596,7 +596,7 @@ void sync_dynamic_spell_res_table(const std::uint8_t* observed_spell_res, std::u
     }
     unsigned effective_level = 0;
     const auto rules = engine().spell_menu_unlocks(effective_level);
-    apply_soul_spells(candidate_base, g_spell_res_originals, rules, effective_level);
+    apply_soul_spells(candidate_base, g_spell_res_originals, rules, effective_level, (gen & EngineState::MatinsReady) != 0);
     g_spell_res_applied_gen = gen;
 }
 

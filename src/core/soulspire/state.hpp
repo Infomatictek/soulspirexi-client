@@ -372,6 +372,8 @@ public:
 
     std::uint32_t replace_visibility(const std::vector<VisibilityRecord>& records);
     void clear_visibility();
+    static constexpr std::uint64_t MatinsReady = std::uint64_t{1} << 63;
+    void observe_ward_status(std::string_view fields);
     std::uint64_t spell_menu_key() const;
     std::vector<VisibilityRecord> spell_menu_unlocks(unsigned& level) const;
     VisibilityDecision decide_visibility(ActionKind kind, std::uint16_t action_id, std::uint8_t level_override = 0) const;
@@ -441,6 +443,7 @@ private:
 
     bool matches_book_locked(std::string_view key) const;
     void reconcile_book_locked();
+    bool matins_ready_ = false;
     ActiveSoul active_{};
     bool confirmed_empty_soul_ = false;
 
@@ -490,6 +493,62 @@ private:
 
     std::vector<HookStatus> hooks_;
 };
+
+inline void EngineState::observe_ward_status(std::string_view fields)
+{
+    std::lock_guard lock(mutex_);
+    matins_ready_ = false;
+    while (!fields.empty()) {
+        const auto end = fields.find(';');
+        if (fields.substr(0, end) == "matins=1") {
+            matins_ready_ = true;
+            break;
+        }
+        if (end == std::string_view::npos) break;
+        fields.remove_prefix(end + 1);
+    }
+}
+
+// Rebuild on Soul, effective level, ward readiness or catalog changes.
+inline std::uint64_t EngineState::spell_menu_key() const
+{
+    std::lock_guard lock(mutex_);
+    const auto generation = dynamic_spellbook_generation();
+    if (!enabled() || !active_.known)
+        return generation;
+    // A replace-base frame can arrive without a new identity or catalog.
+    // The optional elemental book also changes its free opener in-place.
+    const auto book_key = [](const auto& runtime) -> std::uint64_t {
+        if constexpr (requires { runtime.goetist.element; })
+            return runtime.goetist.element;
+        return 0;
+    };
+    const bool ready = matins_ready_ && active_.job == 3 && active_.branch == 1 && active_.effective_level >= 50;
+    return (ready ? MatinsReady : 0) | generation | (std::uint64_t{dynamic_runtime_.active} << 56) |
+           (std::uint64_t{dynamic_runtime_.replace_base} << 57) | (book_key(dynamic_runtime_) << 58) |
+           (std::uint64_t{active_.job} << 32) |
+           (std::uint64_t{active_.branch} << 40) | (std::uint64_t{active_.effective_level} << 48);
+}
+
+inline std::vector<VisibilityRecord> EngineState::spell_menu_unlocks(unsigned& level) const
+{
+    std::lock_guard lock(mutex_);
+    std::vector<VisibilityRecord> rules;
+    level = active_.effective_level;
+    // BLM books and Echoes have their own server-driven resource policies.
+    if (!enabled() || !active_.known || level < 10 || active_.job == 4 ||
+        (dynamic_runtime_.active && dynamic_runtime_.replace_base))
+        return rules;
+    for (const auto& [key, rule] : visibility_) {
+        if (rule.job == active_.job && rule.branch == active_.branch &&
+            rule.kind == ActionKind::Spell && rule.action == VisibilityRuleAction::Show &&
+            rule.action_id > 0 && rule.action_id < kTrustSpellBaseId &&
+            rule.min_effective_level >= 10 && rule.min_effective_level <= level &&
+            !dynamic_spells_.count(rule.action_id))
+            rules.push_back(rule);
+    }
+    return rules;
+}
 
 // Process-global VanaCore-native Soulspire state instance.
 EngineState& engine();
