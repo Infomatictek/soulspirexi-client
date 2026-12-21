@@ -438,7 +438,7 @@ inline void check_native_scroll_menu()
     store[0x19] = 11;
     store[0x1A] = 1;
     auto* inventory = store.data() + offset + 81 * sizeof(Row);
-    auto* ranged = inventory + 81 * sizeof(Row);
+    const auto* ranged = inventory + 81 * sizeof(Row);
     EngineState st;
     st.set_enabled(true);
     st.set_active_soul(300, 11, 3, 10, true, "test", 1);
@@ -492,8 +492,11 @@ inline void check_intercessor_spears()
         for (const auto branch : {1, 2})
             check(equipment_level_job_override(3, branch, 75, item, 0) == EquipOverride::None,
                   "no Bishop or Penitent spear override");
-        check(compare_eligibility_override(14, 3, 75, item) == EquipOverride::None,
-              "Dragoon keeps its own spear rules");
+        for (std::uint8_t job = 1; job <= 22; ++job) {
+            const auto expected = job == kJobWhm ? EquipOverride::Allow : EquipOverride::None;
+            check(compare_eligibility_override(job, 3, 75, item) == expected,
+                  "only Intercessor overrides stock spear eligibility");
+        }
     }
     check(compare_eligibility_override(3, 3, 75, 16834) == EquipOverride::None,
           "unlisted polearms use stock checks");

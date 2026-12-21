@@ -34,7 +34,7 @@ std::atomic<std::uint32_t> g_sub_offhand_mesh_count{0};
 thread_local std::uint32_t g_tls_bow_owner = 0;
 thread_local void* g_tls_weapon_attach_actor = nullptr;
 
-void clear_weapon_meshes_for_actor(void* actor, bool bow = false) noexcept
+void clear_weapon_meshes_for_actor(const void* actor, bool bow = false) noexcept
 {
     if (actor == nullptr)
         return;
@@ -58,7 +58,7 @@ void clear_all_sub_offhand_meshes() noexcept
     g_sub_offhand_mesh_count.store(0u, std::memory_order_release);
 }
 
-void invalidate_sub_offhand_holstered_cache_for_actor(void* actor) noexcept
+void invalidate_sub_offhand_holstered_cache_for_actor(const void* actor) noexcept
 {
     if (actor == nullptr)
         return;
@@ -71,7 +71,7 @@ void invalidate_sub_offhand_holstered_cache_for_actor(void* actor) noexcept
     }
 }
 
-void note_sub_offhand_engaged(void* model_part, void* mesh) noexcept
+void note_sub_offhand_engaged(const void* model_part, const void* mesh) noexcept
 {
     if (model_part == nullptr || mesh == nullptr)
         return;
@@ -86,7 +86,7 @@ void note_sub_offhand_engaged(void* model_part, void* mesh) noexcept
     }
 }
 
-bool load_sub_offhand_holstered_cache(void* model_part, void* mesh, HolsteredCrossCache& out_cache) noexcept
+bool load_sub_offhand_holstered_cache(const void* model_part, const void* mesh, HolsteredCrossCache& out_cache) noexcept
 {
     if (model_part == nullptr || mesh == nullptr)
         return false;
@@ -100,7 +100,7 @@ bool load_sub_offhand_holstered_cache(void* model_part, void* mesh, HolsteredCro
     return false;
 }
 
-void store_sub_offhand_holstered_cache(void* model_part, void* mesh, const HolsteredCrossCache& cache) noexcept
+void store_sub_offhand_holstered_cache(const void* model_part, const void* mesh, const HolsteredCrossCache& cache) noexcept
 {
     if (model_part == nullptr || mesh == nullptr)
         return;
@@ -113,7 +113,7 @@ void store_sub_offhand_holstered_cache(void* model_part, void* mesh, const Holst
     }
 }
 
-bool has_registered_sub_offhand_mesh_for_model_part(void* model_part) noexcept
+bool has_registered_sub_offhand_mesh_for_model_part(const void* model_part) noexcept
 {
     if (model_part == nullptr)
         return false;
@@ -157,7 +157,7 @@ void register_weapon_mesh(void* actor, void* model_part, void* mesh) noexcept
     g_sub_offhand_mesh_count.store(count, std::memory_order_release);
 }
 
-bool find_weapon_actor(void* model_part, void* mesh, void*& out_actor, std::uint32_t& bow_owner) noexcept
+bool find_weapon_actor(const void* model_part, const void* mesh, void*& out_actor, std::uint32_t& bow_owner) noexcept
 {
     out_actor = nullptr;
     if (model_part == nullptr || mesh == nullptr)

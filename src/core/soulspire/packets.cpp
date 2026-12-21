@@ -82,20 +82,16 @@ bool is_internal_transport_prefix(std::string_view msg) noexcept
            msg.starts_with("[OXBST]|");
 }
 
-} // namespace
-
-void on_incoming(EngineState& st, std::uint16_t id, const std::uint8_t* data, std::size_t length, std::uint64_t now_ms)
+bool observe_zone_or_action(EngineState& st, std::uint16_t id, const std::uint8_t* data,
+                            std::size_t length, std::uint64_t now_ms)
 {
-    if (!st.enabled() || data == nullptr || length < 4)
-        return;
-
     // 0x00A (Zone-In) / 0x00B (Zone-Out): clear stale per-zone Soul & mob state and release UI capture.
     if (id == 0x00A || id == 0x00B) {
         // Production Soul replies carry job and branch. Zone-in supplies the local actor ID.
         const auto character_id = (id == 0x00A && length >= 8) ? read_u32_le(data + 4) : 0u;
         st.reset_session(character_id);
         input_ownership().release_all(id == 0x00A ? "zone_in" : "zone_out", now_ms);
-        return;
+        return true;
     }
 
     // Ranged attacks can also start while the actor is disengaged. Let
@@ -107,8 +103,21 @@ void on_incoming(EngineState& st, std::uint16_t id, const std::uint8_t* data, st
             const bool drawing = category == 12 && arg != 0x676C7073u; // RangedInterrupt
             st.note_bow_action(read_u32_le(data + 5), now_ms + (drawing ? 12000u : 2000u));
         }
-        return;
+        return true;
     }
+
+    return false;
+}
+
+} // namespace
+
+void on_incoming(EngineState& st, std::uint16_t id, const std::uint8_t* data, std::size_t length, std::uint64_t now_ms)
+{
+    if (!st.enabled() || data == nullptr || length < 4)
+        return;
+
+    if (observe_zone_or_action(st, id, data, length, now_ms))
+        return;
 
     if (observe_inventory_equip_packet(st, id, data, length))
         return;
