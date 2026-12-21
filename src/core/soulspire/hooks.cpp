@@ -4,6 +4,7 @@
 #include "ranged_slots.hpp"
 #include "scroll_menu.hpp"
 #include "bow_carry.hpp"
+#include "weapon_meshes.hpp"
 #include "spell_menu.hpp"
 
 #include <windows.h>
@@ -333,36 +334,10 @@ constexpr std::int32_t kSk2TagSubWeaponBone  = 0x7A;
 constexpr std::int32_t kSk2TagLeftHandBone   = 0x7F;
 constexpr float        kHolsteredBackDepthSep = 0.038f; // 3.8 cm uniform parallel separation along Back normal
 
-constexpr std::size_t kMaxSavedWeaponBones = 8u;
-struct HolsteredCrossCache {
-    bool          has_x = false;
-    bool          locked = false;
-    std::uint8_t  settle_frames = 0;
-    std::size_t   bone_count = 0;
-    std::uint32_t bones[kMaxSavedWeaponBones]{};
-    float         x_cross[kMaxSavedWeaponBones][16]{}; // M_sub = x_cross * M_main
-    float         last_rel_b0[3]{};
-    float         last_shaft_b0[3]{};
-};
-
-struct SubOffhandMeshEntry {
-    void*               actor = nullptr;
-    void*               model_part = nullptr;
-    void*               mesh = nullptr;
-    std::uint32_t       bow_owner = 0; // Zero identifies the existing dual-wield attachment.
-    HolsteredCrossCache holstered_cache{};
-};
-constexpr std::size_t kMaxSubOffhandMeshes = 64u;
-std::mutex g_sub_offhand_mesh_mutex;
-SubOffhandMeshEntry g_sub_offhand_meshes[kMaxSubOffhandMeshes]{};
-std::atomic<std::uint32_t> g_sub_offhand_mesh_count{0};
 std::atomic<std::uint32_t> g_berserker_sub_swap_log_count{0};
 float g_berserker_sub_swap_last_t[3]{};
 std::atomic<std::uint32_t> g_berserker_sub_holstered_log_count{0};
 float g_berserker_sub_holstered_last_t[3]{};
-
-thread_local std::uint32_t g_tls_bow_owner = 0;
-thread_local void* g_tls_weapon_attach_actor = nullptr;
 
 struct SavedBoneMatrixEntry {
     float* target = nullptr;
@@ -1495,14 +1470,17 @@ std::uint8_t __stdcall soul_allows_dual_2h_menu_item(std::uint32_t item_id) noex
 
 // A call is usable only if it is the sole direct call to the known target
 // inside the independently identified Equipment routine.
-std::uintptr_t unique_call_to(std::uintptr_t begin, std::uintptr_t end, std::uintptr_t target)
+std::uintptr_t unique_call_to(std::uintptr_t begin, std::uintptr_t end, std::uintptr_t target, bool& ambiguous)
 {
+    ambiguous = false;
     std::uintptr_t result = 0;
     for (auto at = begin; at + 5 <= end; ++at) {
         if (*reinterpret_cast<const std::uint8_t*>(at) != 0xE8 || at + 5 + scan::operand(at, 1) != target)
             continue;
-        if (result)
+        if (result) {
+            ambiguous = true;
             return 0;
+        }
         result = at;
     }
     return result;
@@ -1516,7 +1494,7 @@ void __fastcall hook_equipment_sort(std::uint8_t* store, void* edx, int mask, in
     const auto soul = engine().active_soul();
     if (soul.known && ranged_slots::is_spellfletcher(soul.job, soul.branch, soul.effective_level) &&
         scroll_menu::include_scrolls(store, g_item_table_offset, engine().ranged_equipment()))
-        engine().increment_hook_hit("sub_menu_filter");
+        engine().increment_hook_hit("equipment_scroll_list");
 }
 
 std::uint8_t __stdcall soul_classify_menu_candidate(std::uint32_t item_id, std::uint32_t mask) noexcept
@@ -1685,85 +1663,6 @@ bool safe_read_actor_server_id(const std::uint8_t* actor, std::uint32_t& out_act
     }
 }
 
-void clear_weapon_meshes_for_actor(void* actor, bool bow = false) noexcept
-{
-    if (actor == nullptr)
-        return;
-    std::lock_guard lock(g_sub_offhand_mesh_mutex);
-    std::uint32_t count = 0;
-    for (auto& e : g_sub_offhand_meshes) {
-        if (e.actor == actor && (e.bow_owner != 0) == bow) {
-            e = {};
-        } else if (e.mesh != nullptr) {
-            ++count;
-        }
-    }
-    g_sub_offhand_mesh_count.store(count, std::memory_order_release);
-}
-
-void clear_all_sub_offhand_meshes() noexcept
-{
-    std::lock_guard lock(g_sub_offhand_mesh_mutex);
-    for (auto& e : g_sub_offhand_meshes)
-        e = {};
-    g_sub_offhand_mesh_count.store(0u, std::memory_order_release);
-}
-
-void invalidate_sub_offhand_holstered_cache_for_actor(void* actor) noexcept
-{
-    if (actor == nullptr)
-        return;
-    if (g_sub_offhand_mesh_count.load(std::memory_order_acquire) == 0u)
-        return;
-    std::lock_guard lock(g_sub_offhand_mesh_mutex);
-    for (auto& e : g_sub_offhand_meshes) {
-        if (e.actor == actor)
-            e.holstered_cache = {};
-    }
-}
-
-void note_sub_offhand_engaged(void* model_part, void* mesh) noexcept
-{
-    if (model_part == nullptr || mesh == nullptr)
-        return;
-    if (g_sub_offhand_mesh_count.load(std::memory_order_acquire) == 0u)
-        return;
-    std::lock_guard lock(g_sub_offhand_mesh_mutex);
-    for (auto& e : g_sub_offhand_meshes) {
-        if (e.model_part == model_part && e.mesh == mesh) {
-            e.holstered_cache.settle_frames = 0u;
-            return;
-        }
-    }
-}
-
-bool load_sub_offhand_holstered_cache(void* model_part, void* mesh, HolsteredCrossCache& out_cache) noexcept
-{
-    if (model_part == nullptr || mesh == nullptr)
-        return false;
-    std::lock_guard lock(g_sub_offhand_mesh_mutex);
-    for (const auto& e : g_sub_offhand_meshes) {
-        if (e.model_part == model_part && e.mesh == mesh) {
-            out_cache = e.holstered_cache;
-            return true;
-        }
-    }
-    return false;
-}
-
-void store_sub_offhand_holstered_cache(void* model_part, void* mesh, const HolsteredCrossCache& cache) noexcept
-{
-    if (model_part == nullptr || mesh == nullptr)
-        return;
-    std::lock_guard lock(g_sub_offhand_mesh_mutex);
-    for (auto& e : g_sub_offhand_meshes) {
-        if (e.model_part == model_part && e.mesh == mesh) {
-            e.holstered_cache = cache;
-            return;
-        }
-    }
-}
-
 bool compute_weapon_pose_in_basis(const float* src_mat, const float* basis_mat, const float* origin_t,
                                   float out_rel[3], float out_shaft[3]) noexcept
 {
@@ -1829,20 +1728,6 @@ bool compute_weapon_pose_in_basis(const float* src_mat, const float* basis_mat, 
     return true;
 }
 
-bool has_registered_sub_offhand_mesh_for_model_part(void* model_part) noexcept
-{
-    if (model_part == nullptr)
-        return false;
-    if (g_sub_offhand_mesh_count.load(std::memory_order_acquire) == 0u)
-        return false;
-    std::lock_guard lock(g_sub_offhand_mesh_mutex);
-    for (const auto& e : g_sub_offhand_meshes) {
-        if (!e.bow_owner && e.model_part == model_part && e.mesh != nullptr)
-            return true;
-    }
-    return false;
-}
-
 bool safe_read_actor_status(const std::uint8_t* actor, std::uint32_t& out_status) noexcept
 {
     out_status = 0;
@@ -1895,54 +1780,6 @@ std::uint32_t __fastcall hook_model_part_mark_sub_bone(void* model_part, void* e
     return g_orig_lookup_bone_index != nullptr
         ? g_orig_lookup_bone_index(model_part, edx, bone_tag)
         : 0u;
-}
-
-void register_weapon_mesh(void* actor, void* model_part, void* mesh) noexcept
-{
-    if (actor == nullptr || model_part == nullptr || mesh == nullptr)
-        return;
-    std::lock_guard lock(g_sub_offhand_mesh_mutex);
-    SubOffhandMeshEntry* free_slot = nullptr;
-    std::uint32_t count = 0;
-    bool exists = false;
-    for (auto& e : g_sub_offhand_meshes) {
-        if (e.model_part == model_part && e.mesh == mesh) {
-            e.actor = actor;
-            e.bow_owner = g_tls_bow_owner;
-            exists = true;
-        }
-        if (e.mesh != nullptr) {
-            ++count;
-        } else if (free_slot == nullptr) {
-            free_slot = &e;
-        }
-    }
-    if (!exists && free_slot != nullptr) {
-        free_slot->actor = actor;
-        free_slot->bow_owner = g_tls_bow_owner;
-        free_slot->model_part = model_part;
-        free_slot->mesh = mesh;
-        ++count;
-    }
-    g_sub_offhand_mesh_count.store(count, std::memory_order_release);
-}
-
-bool find_weapon_actor(void* model_part, void* mesh, void*& out_actor, std::uint32_t& bow_owner) noexcept
-{
-    out_actor = nullptr;
-    if (model_part == nullptr || mesh == nullptr)
-        return false;
-    if (g_sub_offhand_mesh_count.load(std::memory_order_acquire) == 0u)
-        return false;
-    std::lock_guard lock(g_sub_offhand_mesh_mutex);
-    for (const auto& e : g_sub_offhand_meshes) {
-        if (e.model_part == model_part && e.mesh == mesh) {
-            out_actor = e.actor;
-            bow_owner = e.bow_owner;
-            return true;
-        }
-    }
-    return false;
 }
 
 std::uint32_t __stdcall soul_resolve_pc_sub_model_table_slot(const std::uint8_t* actor, std::uint32_t look_word) noexcept
@@ -2092,6 +1929,46 @@ void* __fastcall hook_model_part_add_mesh(void* model_part, void* edx, void* os2
     return mesh;
 }
 
+bool read_weapon_bones(void* mesh, bool bow_owner, std::uint32_t idx_spine, std::uint32_t idx_sub,
+                       std::uint32_t (&target_bones)[kMaxSavedWeaponBones], std::size_t& target_count,
+                       std::uint16_t& os2_num_bones, std::uint16_t& os2_flags) noexcept
+{
+    if (g_res_mgr_slot != nullptr && g_orig_resolve_resource != nullptr) {
+        void* os2_handle = nullptr;
+        std::memcpy(&os2_handle, reinterpret_cast<const std::uint8_t*>(mesh) + 0x08u, sizeof(os2_handle));
+        void* res_mgr = *g_res_mgr_slot;
+        if (os2_handle != nullptr && res_mgr != nullptr) {
+            const void* os2_res = g_orig_resolve_resource(res_mgr, nullptr, os2_handle);
+            if (os2_res != nullptr) {
+                std::uint16_t* bone_tbl = nullptr;
+                std::memcpy(&os2_flags, reinterpret_cast<const std::uint8_t*>(os2_res) + 0x32u, sizeof(os2_flags));
+                std::memcpy(&bone_tbl, reinterpret_cast<const std::uint8_t*>(os2_res) + 0x3Cu, sizeof(bone_tbl));
+                std::memcpy(&os2_num_bones, reinterpret_cast<const std::uint8_t*>(os2_res) + 0x40u, sizeof(os2_num_bones));
+                if (bone_tbl != nullptr && os2_num_bones > 0u) {
+                    const std::size_t limit = os2_num_bones < kMaxSavedWeaponBones ? os2_num_bones : kMaxSavedWeaponBones;
+                    for (std::size_t i = 0; i < limit; ++i) {
+                        const std::uint32_t b = bone_tbl[i];
+                        if (bow_owner && (b == 0u || b >= 255u || b == idx_spine))
+                            return false;
+                        if (b == 0u || b >= 256u || (!bow_owner && b == idx_sub))
+                            continue;
+                        bool dup = false;
+                        for (std::size_t j = 0; j < target_count; ++j) {
+                            if (target_bones[j] == b) {
+                                dup = true;
+                                break;
+                            }
+                        }
+                        if (!dup)
+                            target_bones[target_count++] = b;
+                    }
+                }
+            }
+        }
+    }
+    return true;
+}
+
 void soul_pre_mesh_draw_swap_impl(void* model_part, void* mesh) noexcept
 {
     g_tls_saved_main_weapon_bone.count = 0;
@@ -2140,39 +2017,9 @@ void soul_pre_mesh_draw_swap_impl(void* model_part, void* mesh) noexcept
     std::size_t target_count = 0;
     std::uint16_t os2_num_bones = 0;
     std::uint16_t os2_flags = 0;
-    if (g_res_mgr_slot != nullptr && g_orig_resolve_resource != nullptr) {
-        void* os2_handle = nullptr;
-        std::memcpy(&os2_handle, reinterpret_cast<const std::uint8_t*>(mesh) + 0x08u, sizeof(os2_handle));
-        void* res_mgr = *g_res_mgr_slot;
-        if (os2_handle != nullptr && res_mgr != nullptr) {
-            const void* os2_res = g_orig_resolve_resource(res_mgr, nullptr, os2_handle);
-            if (os2_res != nullptr) {
-                std::uint16_t* bone_tbl = nullptr;
-                std::memcpy(&os2_flags, reinterpret_cast<const std::uint8_t*>(os2_res) + 0x32u, sizeof(os2_flags));
-                std::memcpy(&bone_tbl, reinterpret_cast<const std::uint8_t*>(os2_res) + 0x3Cu, sizeof(bone_tbl));
-                std::memcpy(&os2_num_bones, reinterpret_cast<const std::uint8_t*>(os2_res) + 0x40u, sizeof(os2_num_bones));
-                if (bone_tbl != nullptr && os2_num_bones > 0u) {
-                    const std::size_t limit = os2_num_bones < kMaxSavedWeaponBones ? os2_num_bones : kMaxSavedWeaponBones;
-                    for (std::size_t i = 0; i < limit; ++i) {
-                        const std::uint32_t b = bone_tbl[i];
-                        if (bow_owner && (b == 0u || b >= 255u || b == idx_spine))
-                            return;
-                        if (b == 0u || b >= 256u || (!bow_owner && b == idx_sub))
-                            continue;
-                        bool dup = false;
-                        for (std::size_t j = 0; j < target_count; ++j) {
-                            if (target_bones[j] == b) {
-                                dup = true;
-                                break;
-                            }
-                        }
-                        if (!dup)
-                            target_bones[target_count++] = b;
-                    }
-                }
-            }
-        }
-    }
+    if (!read_weapon_bones(mesh, bow_owner != 0, idx_spine, idx_sub, target_bones,
+                           target_count, os2_num_bones, os2_flags))
+        return;
 
     if (bow_owner) {
         // Never guess a bone for an unsupported mesh. Restore the original
@@ -2467,6 +2314,37 @@ std::uintptr_t scan_in_module(HMODULE mod, const char* pattern, std::uintptr_t a
     const std::uintptr_t end = base + nt->OptionalHeader.SizeOfImage;
     const std::uintptr_t start = (after > base && after < end) ? after : base;
     return scan::find(start, static_cast<std::size_t>(end - start), pattern);
+}
+
+template<typename InstallCall>
+void install_equipment_menu(HMODULE ffxi, std::uintptr_t sub_weap_at, std::uintptr_t sub_menu_at,
+                            bool w_can_equip, InstallCall& install_call, std::vector<HookStatus>& statuses)
+{
+    const auto base = reinterpret_cast<std::uintptr_t>(ffxi);
+    bool ambiguous = false;
+    const auto sort_at = scan::find(ffxi, kPatItemSort);
+    if (sub_weap_at && sort_at && sub_menu_at > sort_at && sub_menu_at - sort_at < 0x300 && w_can_equip) {
+        g_item_table_offset = scroll_menu::table_offset(reinterpret_cast<const std::uint8_t*>(sub_menu_at + 22));
+        const auto caller = unique_call_to(sub_weap_at - 0x700, sub_weap_at, sort_at, ambiguous);
+        install_call("equipment_scroll_list", "weapons", g_item_table_offset ? caller : 0,
+                     g_equipment_sort_patch, reinterpret_cast<void*>(&hook_equipment_sort), 0u, g_orig_equipment_sort);
+    }
+    // Some builds check general equipment eligibility again just before
+    // CanEquipItemInSlot. Reuse the list colour decision at that same call.
+    if (w_can_equip && g_orig_compare_equipment) {
+        const auto slot_call = reinterpret_cast<std::uintptr_t>(g_can_equip_in_slot_patch.site);
+        const auto confirm = unique_call_to(slot_call - 0x20, slot_call,
+                                             reinterpret_cast<std::uintptr_t>(g_orig_compare_equipment), ambiguous);
+        if (confirm) {
+            CompareEquipmentFn original = nullptr;
+            install_call("confirm_equipment_eligibility", "weapons", confirm, g_confirm_equipment_patch,
+                         reinterpret_cast<void*>(&hook_compare_equipment), 0u, original);
+        } else if (!ambiguous) {
+            // Single-check builds already confirm through the installed slot hook.
+            statuses.push_back({"confirm_equipment_eligibility", "weapons", "soulspire", "replaced",
+                                static_cast<std::uint32_t>(slot_call - base), true, 0, "via can_equip_in_slot"});
+        }
+    }
 }
 
 } // namespace
@@ -2831,25 +2709,7 @@ void install_if_ready()
                                           reinterpret_cast<void*>(&thunk_sub_weapon_equip), sub_weap_at);
 
     std::uintptr_t sub_menu_at = scan::find(ffxi, kPatSubMenuFilter);
-    const auto sort_at = scan::find(ffxi, kPatItemSort);
-    if (sub_weap_at && sort_at && sub_menu_at > sort_at && sub_menu_at - sort_at < 0x300 && w_can_equip) {
-        g_item_table_offset = scroll_menu::table_offset(reinterpret_cast<const std::uint8_t*>(sub_menu_at + 22));
-        const auto caller = unique_call_to(sub_weap_at - 0x700, sub_weap_at, sort_at);
-        install_call("equipment_scroll_list", "weapons", g_item_table_offset ? caller : 0,
-                     g_equipment_sort_patch, reinterpret_cast<void*>(&hook_equipment_sort), 0u, g_orig_equipment_sort);
-    }
-    // Some builds check general equipment eligibility again just before
-    // CanEquipItemInSlot. Reuse the list colour decision at that same call.
-    if (w_can_equip && g_orig_compare_equipment) {
-        const auto slot_call = reinterpret_cast<std::uintptr_t>(g_can_equip_in_slot_patch.site);
-        const auto confirm = unique_call_to(slot_call - 0x20, slot_call,
-                                             reinterpret_cast<std::uintptr_t>(g_orig_compare_equipment));
-        if (confirm) {
-            CompareEquipmentFn original = nullptr;
-            install_call("confirm_equipment_eligibility", "weapons", confirm, g_confirm_equipment_patch,
-                         reinterpret_cast<void*>(&hook_compare_equipment), 0u, original);
-        }
-    }
+    install_equipment_menu(ffxi, sub_weap_at, sub_menu_at, w_can_equip, install_call, statuses);
     if (sub_menu_at != 0) {
         g_sub_menu_allow_resume = sub_menu_at + 5u;
         g_sub_menu_skip_resume  = sub_menu_at + 0x64u;

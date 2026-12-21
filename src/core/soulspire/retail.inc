@@ -16,6 +16,8 @@ constexpr Requirement required[] = {
     {"menu_spell_elig", 1u << 12},
     {"tooltip_equipment_jobs", 1u << 0},
     {"compare_equipment_eligibility", 1u << 14},
+    {"equipment_scroll_list", 1u << 14},
+    {"confirm_equipment_eligibility", 1u << 14},
     {"item_job_label", 1u << 0},
     {"inspect_main_job", 1u << 1},
     {"search_decode", 1u << 1},

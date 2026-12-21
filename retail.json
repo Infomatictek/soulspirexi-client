@@ -67,6 +67,14 @@
       "group": "equipment",
       "capability": 14
     },
+    "equipment_scroll_list": {
+      "group": "equipment",
+      "capability": 14
+    },
+    "confirm_equipment_eligibility": {
+      "group": "equipment",
+      "capability": 14
+    },
     "item_job_label": {
       "group": "equipment",
       "capability": 0
@@ -272,13 +280,16 @@
     "equipment": {
       "interface": "VanaCore native API v2 / equipment",
       "dependencies": [
-        "item fields and equipment registry"
+        "item fields and equipment registry",
+        "Equipment KmItem::Sort caller and inventory table displacement",
+        "CanEquipItemInSlot and optional preceding eligibility call"
       ],
       "profiles": [
         "nov26",
         "dec26"
       ],
       "tests": [
+        "ranged_equipment",
         "equipment",
         "eligibility",
         "item_descriptions"
