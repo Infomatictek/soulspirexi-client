@@ -138,11 +138,19 @@ inline void check_spellfletcher_rules()
     st.update_live_job_level(kJobRng, 9u);
     check(st.allows_equipment_slot(2u, kShortbow) && st.allows_equipment_slot(0u, kDagger),
           "Spellfletcher Lv9 restores stock RNG slots");
-    check(equipment_level_job_override(kJobRng, kBranchSpellfletcher, 9u, kFocusTuningFork, 1u) == EquipOverride::None,
-          "Auge Grip Lv10 override inactive below Lv10");
-    check(equipment_level_job_override(kJobRng, 1u, 10u, kFocusTuningFork, 1u) == EquipOverride::None &&
-              equipment_level_job_override(1u, 2u, 10u, kFocusTuningFork, 1u) == EquipOverride::None,
-          "Auge Grip Lv10 override scoped strictly to Spellfletcher");
+    struct GripCase {
+        std::uint8_t job, branch, level;
+        EquipOverride expected;
+    };
+    constexpr GripCase cases[] = {
+        {kJobRng, kBranchSpellfletcher, 9u, EquipOverride::None},
+        {kJobRng, kBranchSpellfletcher, 10u, EquipOverride::Allow},
+        {kJobRng, 1u, 10u, EquipOverride::None},
+        {1u, 2u, 10u, EquipOverride::None},
+    };
+    for (const auto& entry : cases)
+        check(equipment_level_job_override(entry.job, entry.branch, entry.level, kFocusTuningFork, 1u) == entry.expected,
+              "Only Spellfletcher at Lv10 or higher gains the Auge Grip override");
 }
 
 inline void check_bladewheel_rules()
@@ -244,14 +252,15 @@ inline void check_flintlock_and_other_jobs()
     using namespace vanacore::soulspire::ranged_slots;
 
     // Flintlock regression: COR guns in Main/Sub, bullets in Ranged.
-    check(remapped_source_slot(kJobCor, kBranchFlintlock, 10u, 17257u, 0u) == 2 &&
-              remapped_source_slot(kJobCor, kBranchFlintlock, 10u, 17257u, 1u) == 2 &&
+    check(remapped_source_slot(kJobCor, kBranchFlintlock, 10u, 17257u, 1u) == 2 &&
               remapped_source_slot(kJobCor, kBranchFlintlock, 10u, 17340u, 2u) == 3,
           "Flintlock gun/bullet remapping remains intact");
     check(allows_sub_weapon_equip(kJobCor, kBranchFlintlock, 10u, 17257u),
           "Flintlock offhand gun remains allowed");
-    check(remapped_source_slot(kJobCor, kBranchFlintlock, 9u, 17257u, 0u) == -1,
-          "Flintlock inactive below Lv10");
+    constexpr std::uint8_t levels[] = {9u, 10u, 75u};
+    for (const auto level : levels)
+        check(remapped_source_slot(kJobCor, kBranchFlintlock, level, 17257u, 0u) == (level < 10u ? -1 : 2),
+              "Flintlock remaps guns at Lv10 and above");
 
     // Other jobs and other RNG/DNC Souls remain completely unchanged.
     for (std::uint8_t job = 1u; job <= 22u; ++job) {

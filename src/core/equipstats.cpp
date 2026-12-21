@@ -36,7 +36,7 @@
 #include "outline.hpp"
 #include "packets.hpp"
 #include "scan.hpp"
-#include "soulspire/state.hpp"
+#include "equipment_cells.hpp"
 #include "uispace.hpp"
 
 namespace vanacore::equipstats {
@@ -1042,13 +1042,6 @@ void line(int x, int y, int length)
     }
 }
 
-// One stat to show: its label, its short one (none: empty) and its number as written
-struct Cell {
-    const char* label;
-    const char* brief;
-    char value[16];
-};
-
 void write_value(Cell& cell, int value, const Stat& stat, bool sign)
 {
     const char* percent = stat.percent ? "%" : ""; // (one word with the number: d3d8_chatfont.h's cf_number_part)
@@ -1130,26 +1123,7 @@ void cells(std::vector<Cell>& totals, std::vector<Cell>& added)
     std::vector<int> sums;
     gear(sums);
     totals_of(totals, sums);
-    const auto& engine = soulspire::engine();
-    const auto soul = engine.active_soul();
-    if (engine.enabled() && soul.known &&
-        soulspire::ranged_slots::is_spellfletcher(soul.job, soul.branch, soul.effective_level)) {
-        const auto loadout = engine.ranged_equipment();
-        Cell scroll{"Bound scroll", "Scroll", {}};
-        if (loadout.scroll_bound)
-            std::snprintf(scroll.value, sizeof scroll.value, "%s #%u", loadout.scroll_element,
-                          static_cast<unsigned>(loadout.ranged.inv_slot));
-        else
-            std::snprintf(scroll.value, sizeof scroll.value, "None");
-        totals.push_back(scroll);
-        Cell focus{"Focus", "", {}};
-        const auto id = loadout.sub.item_id;
-        const char* name = id == soulspire::ranged_slots::kFocusTuningFork ? "Tuning Fork" :
-                           id == soulspire::ranged_slots::kFocusLens ? "Lens" :
-                           id == soulspire::ranged_slots::kFocusSeal ? "Seal" : "None";
-        std::snprintf(focus.value, sizeof focus.value, "%s", name);
-        totals.push_back(focus);
-    }
+    add_spellfletcher_cells(totals);
     for (std::size_t i = 0; i < sums.size(); ++i) {
         if (sums[i] == 0 || !g_stats[i].shown || std::find(std::begin(g_total_at), std::end(g_total_at), static_cast<int>(i)) != std::end(g_total_at))
             continue;
