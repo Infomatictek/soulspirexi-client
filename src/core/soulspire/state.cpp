@@ -366,6 +366,7 @@ void EngineState::reset_all()
     local_equip_main_skill_ = 0;
     local_equip_sub_item_id_ = 0;
     local_equip_sub_skill_ = 0;
+    equipment_tracker_.clear();
     hud_ = {};
     mobs_.clear();
     packets_1ff_ = packets_1fc_ = packets_1fd_ = packets_1fe_ = 0;
@@ -388,6 +389,7 @@ void EngineState::reset_session(std::uint32_t local_character_id)
     local_equip_main_skill_ = 0;
     local_equip_sub_item_id_ = 0;
     local_equip_sub_skill_ = 0;
+    equipment_tracker_.clear();
     hud_.soul_key.clear();
     hud_.kv.clear();
     hud_.updated_ms = 0;
@@ -1743,6 +1745,9 @@ std::uint32_t EngineState::restricted_equipment_job(std::uint16_t slots, std::ui
     if (!active_.known || active_.job < 1 || active_.job > 22) return 0;
     for (unsigned slot = 0; slot < 4; ++slot) {
         if ((slots & (1u << slot)) && allows_equipment_slot_locked(slot, item)) return 0;
+        if (ranged_slots::remapped_source_slot(active_.job, active_.branch, active_.effective_level, item, slot) >= 0 &&
+            allows_equipment_slot_locked(slot, item))
+            return 0;
     }
     return 1u << active_.job;
 }
@@ -1750,8 +1755,13 @@ std::uint32_t EngineState::restricted_equipment_job(std::uint16_t slots, std::ui
 bool EngineState::allows_equipment_slot_locked(std::uint32_t slot, std::uint16_t item) const
 {
     if (!active_.known) return true;
+    const auto ranged = ranged_slots::slot_decision(active_.job, active_.branch, active_.effective_level, slot, item);
+    if (ranged != ranged_slots::SlotDecision::Unmanaged)
+        return ranged == ranged_slots::SlotDecision::Allow;
     bool restricted = false;
     const int category = equipment_class(item);
+    if (slot == 3 && item && ranged_slots::is_bladewheel(active_.job, active_.branch, active_.effective_level))
+        return category == 0 || category == -10; // Native slot check still applies to stat items.
     for (const auto& rule : slot_rules_) {
         if (rule.job != active_.job || rule.branch != active_.branch ||
             rule.slot != static_cast<int>(slot) || active_.effective_level < rule.level) continue;

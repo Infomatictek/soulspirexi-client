@@ -140,12 +140,14 @@ DWORD WINAPI plain_echo_server(void* p)
 }
 
 #include "xinput_test.hpp"
+#include "ranged_equipment_test.hpp"
 
 } // namespace
 
 int main()
 {
     check_xinput();
+    check_ranged_equipment();
     {
         using namespace vanacore::soulspire;
         EngineState st;

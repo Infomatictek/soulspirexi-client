@@ -36,6 +36,7 @@
 #include "outline.hpp"
 #include "packets.hpp"
 #include "scan.hpp"
+#include "equipment_cells.hpp"
 #include "uispace.hpp"
 
 namespace vanacore::equipstats {
@@ -718,6 +719,11 @@ void gear(std::vector<int>& sums)
         std::uint32_t container = 0, index = 0;
         ashita::ItemSlot item{};
         if (ashita::equipped(slot, container, index) && index != 0 && ashita::container_item(container, index, item) && item.id != 0) {
+            // Scrolls have no equipment stats. The three repurposed grips
+            // use server effects instead of the retail description's bonuses.
+            if ((slot == 2 && soulspire::ranged_slots::is_spellfletcher_scroll(item.id)) ||
+                (slot == 1 && soulspire::ranged_slots::is_spellfletcher_focus(item.id) && soulspire::engine().enabled()))
+                continue;
             item_sums(sums, item, static_cast<int>(slot), world);
             worn[slot] = item.id;
         }
@@ -1036,13 +1042,6 @@ void line(int x, int y, int length)
     }
 }
 
-// One stat to show: its label, its short one (none: empty) and its number as written
-struct Cell {
-    const char* label;
-    const char* brief;
-    char value[16];
-};
-
 void write_value(Cell& cell, int value, const Stat& stat, bool sign)
 {
     const char* percent = stat.percent ? "%" : ""; // (one word with the number: d3d8_chatfont.h's cf_number_part)
@@ -1124,6 +1123,7 @@ void cells(std::vector<Cell>& totals, std::vector<Cell>& added)
     std::vector<int> sums;
     gear(sums);
     totals_of(totals, sums);
+    add_spellfletcher_cells(totals);
     for (std::size_t i = 0; i < sums.size(); ++i) {
         if (sums[i] == 0 || !g_stats[i].shown || std::find(std::begin(g_total_at), std::end(g_total_at), static_cast<int>(i)) != std::end(g_total_at))
             continue;

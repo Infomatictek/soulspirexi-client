@@ -591,6 +591,72 @@ int l_diagnostics(lua_State* L)
     return 1;
 }
 
+void push_equipped_slot(lua_State* L, const EquippedSlotSnapshot& s)
+{
+    lua_newtable(L);
+    lua_pushboolean(L, s.equipped ? 1 : 0); lua_setfield(L, -2, "equipped");
+    lua_pushinteger(L, s.equip_slot);       lua_setfield(L, -2, "equip_slot");
+    lua_pushinteger(L, s.bag);              lua_setfield(L, -2, "bag");
+    lua_pushinteger(L, s.inv_slot);         lua_setfield(L, -2, "inv_slot");
+    lua_pushinteger(L, s.item_id);          lua_setfield(L, -2, "item_id");
+    lua_pushnumber(L, static_cast<lua_Number>(s.quantity)); lua_setfield(L, -2, "quantity");
+    lua_pushinteger(L, s.status);           lua_setfield(L, -2, "status");
+}
+
+int l_equipped_slot(lua_State* L)
+{
+    const int slot = static_cast<int>(luaL_checkinteger(L, 1));
+    if (slot < 0 || slot >= static_cast<int>(EquipmentTracker::kEquipSlots)) {
+        lua_pushnil(L);
+        return 1;
+    }
+    push_equipped_slot(L, engine().equipped_slot(static_cast<std::uint8_t>(slot)));
+    return 1;
+}
+
+int l_ranged_equipment(lua_State* L)
+{
+    const RangedEquipmentSnapshot r = engine().ranged_equipment();
+    lua_newtable(L);
+    lua_pushboolean(L, r.active ? 1 : 0); lua_setfield(L, -2, "active");
+    lua_pushinteger(L, r.job);            lua_setfield(L, -2, "job");
+    lua_pushinteger(L, r.branch);         lua_setfield(L, -2, "branch");
+    lua_pushinteger(L, r.effective_level); lua_setfield(L, -2, "effective_level");
+    push_equipped_slot(L, r.main);        lua_setfield(L, -2, "main");
+    push_equipped_slot(L, r.sub);         lua_setfield(L, -2, "sub");
+    push_equipped_slot(L, r.ranged);      lua_setfield(L, -2, "ranged");
+    push_equipped_slot(L, r.ammo);        lua_setfield(L, -2, "ammo");
+    lua_pushstring(L, r.focus_kind);      lua_setfield(L, -2, "focus_kind");
+    lua_pushstring(L, r.scroll_element);  lua_setfield(L, -2, "scroll_element");
+    lua_pushboolean(L, r.scroll_bound ? 1 : 0); lua_setfield(L, -2, "scroll_bound");
+    lua_pushboolean(L, r.main_chakram ? 1 : 0); lua_setfield(L, -2, "main_chakram");
+    lua_pushboolean(L, r.sub_chakram ? 1 : 0);  lua_setfield(L, -2, "sub_chakram");
+    lua_pushboolean(L, r.legacy_ranged_chakram ? 1 : 0); lua_setfield(L, -2, "legacy_ranged_chakram");
+    lua_newtable(L);
+    for (std::size_t i = 0; i < r.owned_scrolls.size(); ++i) {
+        const auto& sc = r.owned_scrolls[i];
+        lua_newtable(L);
+        lua_pushinteger(L, sc.bag);      lua_setfield(L, -2, "bag");
+        lua_pushinteger(L, sc.inv_slot); lua_setfield(L, -2, "inv_slot");
+        lua_pushinteger(L, sc.item_id);  lua_setfield(L, -2, "item_id");
+        lua_pushnumber(L, static_cast<lua_Number>(sc.quantity)); lua_setfield(L, -2, "quantity");
+        lua_pushinteger(L, sc.status);   lua_setfield(L, -2, "status");
+        lua_pushboolean(L, sc.bound ? 1 : 0); lua_setfield(L, -2, "bound");
+        lua_pushstring(L, sc.element);   lua_setfield(L, -2, "element");
+        lua_rawseti(L, -2, static_cast<int>(i + 1));
+    }
+    lua_setfield(L, -2, "owned_scrolls");
+    return 1;
+}
+
+int l_allows_equipment_slot(lua_State* L)
+{
+    const auto slot = static_cast<std::uint32_t>(luaL_checkinteger(L, 1));
+    const auto item = static_cast<std::uint16_t>(luaL_checkinteger(L, 2));
+    lua_pushboolean(L, engine().allows_equipment_slot(slot, item) ? 1 : 0);
+    return 1;
+}
+
 } // namespace
 
 void push(lua_State* L)
@@ -627,6 +693,9 @@ void push(lua_State* L)
     set_fn(L, "companions_enabled",       &l_companions_enabled);
     set_fn(L, "companion_category_label", &l_companion_category_label);
     set_fn(L, "companion_system_name",    &l_companion_system_name);
+    set_fn(L, "equipped_slot",            &l_equipped_slot);
+    set_fn(L, "ranged_equipment",         &l_ranged_equipment);
+    set_fn(L, "allows_equipment_slot",    &l_allows_equipment_slot);
     set_fn(L, "diagnostics",              &l_diagnostics);
 }
 

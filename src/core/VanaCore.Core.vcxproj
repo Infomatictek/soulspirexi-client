@@ -678,6 +678,9 @@ exit /b 0</Command>
     <ClInclude Include="zonelights.hpp" />
     <ClInclude Include="zonelines.hpp" />
     <ClInclude Include="soulspire\state.hpp" />
+    <ClInclude Include="equipment_cells.hpp" />
+    <ClInclude Include="soulspire\ranged_slots.hpp" />
+    <ClInclude Include="soulspire\equipment_state.hpp" />
     <ClInclude Include="soulspire\packets.hpp" />
     <ClInclude Include="soulspire\hooks.hpp" />
     <ClInclude Include="soulspire\lua_bridge.hpp" />

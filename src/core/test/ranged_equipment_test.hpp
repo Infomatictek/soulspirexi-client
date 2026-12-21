@@ -1,0 +1,387 @@
+#pragma once
+
+#include "../soulspire/packets.hpp"
+#include "../soulspire/ranged_slots.hpp"
+#include "../soulspire/state.hpp"
+
+#include <cstdint>
+#include <cstring>
+#include <string>
+
+// Included by settings_test.cpp (Windows CI) and tests/ranged_equipment.cpp (Linux standalone) after check().
+inline void put_u16_le_test(std::uint8_t* dst, std::uint16_t v) noexcept
+{
+    std::memcpy(dst, &v, sizeof(v));
+}
+
+inline void put_u32_le_test(std::uint8_t* dst, std::uint32_t v) noexcept
+{
+    std::memcpy(dst, &v, sizeof(v));
+}
+
+inline void emit_item_assign_test(vanacore::soulspire::EngineState& st, std::uint16_t pkt_id,
+                                  std::uint8_t bag, std::uint8_t slot, std::uint16_t item_id,
+                                  std::uint32_t qty, std::uint8_t status, std::uint64_t ts)
+{
+    if (pkt_id == 0x01Fu) {
+        std::uint8_t pkt[16]{};
+        put_u32_le_test(pkt + 4, qty);
+        put_u16_le_test(pkt + 8, item_id);
+        pkt[0x0A] = bag;
+        pkt[0x0B] = slot;
+        pkt[0x0C] = status;
+        vanacore::soulspire::packets::on_incoming(st, 0x01Fu, pkt, sizeof(pkt), ts);
+        return;
+    }
+    std::uint8_t pkt[44]{};
+    put_u32_le_test(pkt + 4, qty);
+    put_u16_le_test(pkt + 0x0C, item_id);
+    pkt[0x0E] = bag;
+    pkt[0x0F] = slot;
+    pkt[0x10] = status;
+    vanacore::soulspire::packets::on_incoming(st, 0x020u, pkt, sizeof(pkt), ts);
+}
+
+inline void emit_item_count_test(vanacore::soulspire::EngineState& st, std::uint8_t bag,
+                                 std::uint8_t slot, std::uint32_t qty, std::uint8_t status, std::uint64_t ts)
+{
+    std::uint8_t pkt[12]{};
+    put_u32_le_test(pkt + 4, qty);
+    pkt[8] = bag;
+    pkt[9] = slot;
+    pkt[0x0A] = status;
+    vanacore::soulspire::packets::on_incoming(st, 0x01Eu, pkt, sizeof(pkt), ts);
+}
+
+inline void emit_equip_slot_test(vanacore::soulspire::EngineState& st, std::uint8_t equip_slot,
+                                 std::uint8_t bag, std::uint8_t inv_slot, std::uint64_t ts)
+{
+    std::uint8_t pkt[8]{};
+    pkt[4] = inv_slot;
+    pkt[5] = equip_slot;
+    pkt[6] = bag;
+    vanacore::soulspire::packets::on_incoming(st, 0x050u, pkt, sizeof(pkt), ts);
+}
+
+inline void check_spellfletcher_rules()
+{
+    using namespace vanacore::soulspire;
+    using namespace vanacore::soulspire::ranged_slots;
+
+    EngineState st;
+    st.set_enabled(true);
+    st.set_active_soul(100u, kJobRng, kBranchSpellfletcher, 10u, true, "test", 1u);
+
+    constexpr std::uint16_t kShortbow = 17152;
+    constexpr std::uint16_t kCrossbow = 17213;
+    constexpr std::uint16_t kGun      = 17257;
+    constexpr std::uint16_t kDagger   = 16448;
+    constexpr std::uint16_t kOtherGrip = 19026;
+    constexpr std::uint16_t kWoodArrow = 17318;
+    constexpr std::uint16_t kBolt     = 17336;
+    constexpr std::uint16_t kFireII   = 4753;
+
+    // Main: RNG bows only, remapped from native Ranged slot 2.
+    check(st.allows_equipment_slot(0u, kShortbow), "Spellfletcher Lv10 allows RNG bow in Main");
+    check(!st.allows_equipment_slot(0u, kDagger) && !st.allows_equipment_slot(0u, kCrossbow) &&
+              !st.allows_equipment_slot(0u, kGun),
+          "Spellfletcher Lv10 blocks melee/crossbow/gun in Main");
+    check(remapped_source_slot(kJobRng, kBranchSpellfletcher, 10u, kShortbow, 0u) == 2,
+          "Spellfletcher remaps RNG bow Main validation to native slot 2");
+    check(st.restricted_equipment_job(4u, kShortbow) == 0u,
+          "Spellfletcher tooltip keeps RNG eligible for remapped bows");
+    check(st.restricted_equipment_job(4u, kCrossbow) == (1u << kJobRng),
+          "Spellfletcher tooltip restricts crossbows");
+
+    // Sub: Tuning Fork (18798), Lens (18799), Seal (18800) only, all Lv10 in Spellfletcher.
+    for (const std::uint16_t focus : {kFocusTuningFork, kFocusLens, kFocusSeal}) {
+        check(st.allows_equipment_slot(1u, focus), "Spellfletcher Lv10 allows focus grip in Sub");
+        const auto plan = plan_can_equip(kJobRng, kBranchSpellfletcher, 10u, focus, 1u, true, true, 2u);
+        check(plan.decision == CanEquipDecision::Allow, "Spellfletcher Lv10 overrides focus grip level to Lv10");
+        const auto unsafe_plan = plan_can_equip(kJobRng, kBranchSpellfletcher, 10u, focus, 1u, true, false, 0u);
+        check(unsafe_plan.decision == CanEquipDecision::Deny, "Focus grip override refuses non-equipment object");
+        unsigned lv = 55u;
+        std::uint32_t jobs = 0x7FFFFEu;
+        check(adjust_tooltip_display(kJobRng, kBranchSpellfletcher, 10u, focus, lv, jobs) && lv == 10u && jobs == (1u << kJobRng),
+              "Spellfletcher tooltip shows Lv10 for focus grip");
+        check(compare_eligibility_override(kJobRng, kBranchSpellfletcher, 10u, focus) == EquipOverride::Allow,
+              "Spellfletcher focus grip highlights equippable at Lv10");
+        check(allows_sub_weapon_equip(kJobRng, kBranchSpellfletcher, 10u, focus) &&
+                  allows_main_with_sub_equip(kJobRng, kBranchSpellfletcher, 10u, kShortbow, focus),
+              "Spellfletcher bow + focus grip passes Sub and Main-with-Sub gates");
+    }
+    check(!st.allows_equipment_slot(1u, kOtherGrip) && !st.allows_equipment_slot(1u, kDagger),
+          "Spellfletcher blocks non-focus Sub items");
+
+    // Ranged: ONLY the six real inventory usable scrolls, never reinterpreted as equipment.
+    for (const std::uint16_t scroll : {4752u, 4757u, 4762u, 4767u, 4772u, 4777u}) {
+        check(st.allows_equipment_slot(2u, static_cast<std::uint16_t>(scroll)),
+              "Spellfletcher Lv10 allows base elemental scroll in Ranged");
+        check(classify_menu_candidate(kJobRng, kBranchSpellfletcher, 10u, static_cast<std::uint16_t>(scroll), 4u, true) ==
+                  MenuFilterAction::AllowDirect,
+              "Spellfletcher Ranged menu allows scroll directly without reading equipment slot mask");
+        const auto plan = plan_can_equip(kJobRng, kBranchSpellfletcher, 10u, static_cast<std::uint16_t>(scroll), 2u, true, false, 0u);
+        check(plan.decision == CanEquipDecision::Allow,
+              "Spellfletcher Ranged scroll validates without equipment pointers");
+        check(compare_eligibility_override(kJobRng, kBranchSpellfletcher, 10u, static_cast<std::uint16_t>(scroll)) ==
+                  EquipOverride::Allow,
+              "Spellfletcher scroll compare eligibility succeeds safely without equipment pointers");
+    }
+    check(!st.allows_equipment_slot(2u, kShortbow) && !st.allows_equipment_slot(2u, kFireII),
+          "Spellfletcher Ranged denies bows and non-base scrolls");
+
+    // Ammo: RNG arrows only.
+    check(st.allows_equipment_slot(3u, kWoodArrow) && !st.allows_equipment_slot(3u, kBolt),
+          "Spellfletcher Ammo allows RNG arrows and denies bolts");
+
+    // Lv9 gate and non-Spellfletcher isolation: Auge Grip/Daduchos Grip/Telopanos Grip keep retail level.
+    st.update_live_job_level(kJobRng, 9u);
+    check(st.allows_equipment_slot(2u, kShortbow) && st.allows_equipment_slot(0u, kDagger),
+          "Spellfletcher Lv9 restores stock RNG slots");
+    struct GripCase {
+        std::uint8_t job, branch, level;
+        EquipOverride expected;
+    };
+    constexpr GripCase cases[] = {
+        {kJobRng, kBranchSpellfletcher, 9u, EquipOverride::None},
+        {kJobRng, kBranchSpellfletcher, 10u, EquipOverride::Allow},
+        {kJobRng, 1u, 10u, EquipOverride::None},
+        {1u, 2u, 10u, EquipOverride::None},
+    };
+    for (const auto& entry : cases)
+        check(equipment_level_job_override(entry.job, entry.branch, entry.level, kFocusTuningFork, 1u) == entry.expected,
+              "Only Spellfletcher at Lv10 or higher gains the Auge Grip override");
+}
+
+inline void check_bladewheel_rules()
+{
+    using namespace vanacore::soulspire;
+    using namespace vanacore::soulspire::ranged_slots;
+
+    EngineState st;
+    st.set_enabled(true);
+    st.set_active_soul(200u, kJobDnc, kBranchBladewheel, 10u, true, "test", 1u);
+
+    constexpr std::uint16_t kRogetsurin  = 18246; // retail Lv15 -> SQL Lv10
+    constexpr std::uint16_t kPlatoonDisc = 18171; // Lv10 on Bladewheel
+    constexpr std::uint16_t kDeathChak   = 18231; // retail BLU-only, Lv61 -> DNC Lv61
+    constexpr std::uint16_t kMamoolbane  = 18692; // retail Lv70 -> SQL Lv75
+    constexpr std::uint16_t kLamiabane   = 18693; // retail Lv70 -> SQL Lv75
+    constexpr std::uint16_t kTrollbane   = 18694; // retail Lv70 -> SQL Lv75
+    constexpr std::uint16_t kJinxDiscus  = 19261; // retail Lv83 -> SQL Lv75
+    constexpr std::uint16_t kAliyat      = 19770; // retail Lv95 -> SQL Lv75
+    constexpr std::uint16_t kHalakaala   = 21340; // retail Lv99 -> SQL Lv75
+    constexpr std::uint16_t kBestasBane  = 21368; // retail Lv99 -> SQL Lv75
+    constexpr std::uint16_t kDagger      = 16448;
+    constexpr std::uint16_t kBoomerang   = 17280;
+    constexpr std::uint16_t kStatAmmo    = 18136; // Morion Tathlum
+
+    // Main/Sub chakrams, no Ranged chakrams, optional stat Ammo.
+    check(st.allows_equipment_slot(0u, kRogetsurin) && st.allows_equipment_slot(1u, kRogetsurin),
+          "Bladewheel Lv10 allows Rogetsurin in Main and Sub");
+    check(!st.allows_equipment_slot(2u, kRogetsurin), "Bladewheel blocks chakrams in Ranged");
+    check(!st.allows_equipment_slot(0u, kDagger) && !st.allows_equipment_slot(1u, kDagger) &&
+              !st.allows_equipment_slot(0u, kBoomerang),
+          "Bladewheel blocks daggers and non-chakram throwing weapons in Main/Sub");
+    check(!st.allows_equipment_slot(3u, 18168u) && !st.allows_equipment_slot(3u, 17318u) &&
+          !st.allows_equipment_slot(2u, kBoomerang), "Bladewheel blocks throwing ammo, arrows and Ranged weapons");
+    check(st.allows_equipment_slot(3u, kStatAmmo), "Bladewheel preserves optional stat Ammo");
+    check(plan_can_equip(kJobDnc, kBranchBladewheel, 10u, kRogetsurin, 0u, true, true, 4u).decision ==
+              CanEquipDecision::Allow,
+          "Bladewheel Lv10 accepts Rogetsurin Lv10 override in Main");
+    check(plan_can_equip(kJobDnc, kBranchBladewheel, 10u, kRogetsurin, 1u, true, true, 4u).decision ==
+              CanEquipDecision::Allow,
+          "Bladewheel Lv10 accepts Rogetsurin Lv10 override in Sub");
+    check(plan_can_equip(kJobDnc, kBranchBladewheel, 10u, kPlatoonDisc, 0u, true, true, 4u).decision ==
+              CanEquipDecision::Allow,
+          "Bladewheel Lv10 accepts Platoon Disc in either hand");
+
+    // Death Chakram job override (DNC) at Lv61.
+    check(plan_can_equip(kJobDnc, kBranchBladewheel, 60u, kDeathChak, 0u, true, true, 4u).decision ==
+              CanEquipDecision::Deny,
+          "Bladewheel Lv60 rejects Lv61 Death Chakram");
+    check(plan_can_equip(kJobDnc, kBranchBladewheel, 61u, kDeathChak, 0u, true, true, 4u).decision ==
+              CanEquipDecision::Allow,
+          "Bladewheel Lv61 allows Death Chakram with DNC job override");
+    unsigned lv = 61u;
+    std::uint32_t jobs = 1u << 16; // Retail BLU only
+    check(adjust_tooltip_display(kJobDnc, kBranchBladewheel, 61u, kDeathChak, lv, jobs) &&
+              lv == 61u && jobs == kJobMaskDnc,
+          "Bladewheel tooltip overrides Death Chakram jobs to DNC");
+
+    // Lv70..74 must deny Mamoolbane/Lamiabane/Trollbane (SQL raised retail Lv70 -> Lv75).
+    for (const std::uint16_t bane : {kMamoolbane, kLamiabane, kTrollbane}) {
+        check(plan_can_equip(kJobDnc, kBranchBladewheel, 74u, bane, 0u, true, true, 4u).decision ==
+                  CanEquipDecision::Deny,
+              "Bladewheel Lv74 rejects Lv75-overridden bane chakram");
+        check(compare_eligibility_override(kJobDnc, kBranchBladewheel, 74u, bane) == EquipOverride::Deny,
+              "Bladewheel Lv74 dims Lv75-overridden bane chakram");
+        check(plan_can_equip(kJobDnc, kBranchBladewheel, 75u, bane, 0u, true, true, 4u).decision ==
+                  CanEquipDecision::Allow,
+              "Bladewheel Lv75 accepts Lv75 bane chakram");
+    }
+
+    // Endgame backports (retail Lv83/95/99 -> SQL Lv75) allowed at Lv75.
+    for (const std::uint16_t endg : {kJinxDiscus, kAliyat, kHalakaala, kBestasBane}) {
+        check(plan_can_equip(kJobDnc, kBranchBladewheel, 75u, endg, 0u, true, true, 4u).decision ==
+                  CanEquipDecision::Allow &&
+                  plan_can_equip(kJobDnc, kBranchBladewheel, 75u, endg, 1u, true, true, 4u).decision ==
+                  CanEquipDecision::Allow,
+              "Bladewheel Lv75 accepts Lv75-backported chakram in Main/Sub");
+        unsigned tlv = 99u;
+        std::uint32_t tjobs = 0u;
+        check(adjust_tooltip_display(kJobDnc, kBranchBladewheel, 75u, endg, tlv, tjobs) && tlv == 75u &&
+                  tjobs == kJobMaskDnc,
+              "Bladewheel tooltip displays Lv75 DNC for backported chakram");
+    }
+
+    // Dual-chakram sub / main-with-sub pairing and Lv9 deactivation.
+    check(allows_sub_weapon_equip(kJobDnc, kBranchBladewheel, 75u, kHalakaala) &&
+              allows_main_with_sub_equip(kJobDnc, kBranchBladewheel, 75u, kMamoolbane, kHalakaala),
+          "Bladewheel Lv75 allows paired chakrams in Main/Sub");
+    check(!allows_sub_weapon_equip(kJobDnc, kBranchBladewheel, 74u, kMamoolbane),
+          "Bladewheel Lv74 blocks under-leveled Sub chakram");
+    st.update_live_job_level(kJobDnc, 9u);
+    check(st.allows_equipment_slot(0u, kDagger) && st.allows_equipment_slot(2u, kRogetsurin),
+          "Bladewheel Lv9 restores stock DNC slots");
+}
+
+inline void check_flintlock_and_other_jobs()
+{
+    using namespace vanacore::soulspire;
+    using namespace vanacore::soulspire::ranged_slots;
+
+    // Flintlock regression: COR guns in Main/Sub, bullets in Ranged.
+    check(remapped_source_slot(kJobCor, kBranchFlintlock, 10u, 17257u, 1u) == 2 &&
+              remapped_source_slot(kJobCor, kBranchFlintlock, 10u, 17340u, 2u) == 3,
+          "Flintlock gun/bullet remapping remains intact");
+    check(allows_sub_weapon_equip(kJobCor, kBranchFlintlock, 10u, 17257u),
+          "Flintlock offhand gun remains allowed");
+    constexpr std::uint8_t levels[] = {9u, 10u, 75u};
+    for (const auto level : levels)
+        check(remapped_source_slot(kJobCor, kBranchFlintlock, level, 17257u, 0u) == (level < 10u ? -1 : 2),
+              "Flintlock remaps guns at Lv10 and above");
+
+    // Other jobs and other RNG/DNC Souls remain completely unchanged.
+    for (std::uint8_t job = 1u; job <= 22u; ++job) {
+        for (std::uint8_t branch = 1u; branch <= 3u; ++branch) {
+            if ((job == kJobRng && branch == kBranchSpellfletcher) ||
+                (job == kJobDnc && branch == kBranchBladewheel) ||
+                (job == kJobCor && branch == kBranchFlintlock))
+                continue;
+            check(slot_decision(job, branch, 75u, 0u, 16448u) == SlotDecision::Unmanaged &&
+                      slot_decision(job, branch, 75u, 2u, 17152u) == SlotDecision::Unmanaged &&
+                      slot_decision(job, branch, 75u, 2u, 18246u) == SlotDecision::Unmanaged &&
+                      remapped_source_slot(job, branch, 75u, 17152u, 0u) == -1 &&
+                      remapped_source_slot(job, branch, 75u, 18246u, 0u) == -1 &&
+                      equipment_level_job_override(job, branch, 75u, kFocusTuningFork, 1u) == EquipOverride::None &&
+                      equipment_level_job_override(job, branch, 75u, 18246u, 0u) == EquipOverride::None,
+                  "Other jobs and Souls remain unmodified");
+        }
+    }
+}
+
+inline void check_ranged_packet_tracking()
+{
+    using namespace vanacore::soulspire;
+    using namespace vanacore::soulspire::ranged_slots;
+
+    EngineState st;
+    st.set_enabled(true);
+    st.set_active_soul(300u, kJobRng, kBranchSpellfletcher, 10u, true, "test", 1u);
+
+    // Duplicate copies of Scroll of Fire in bag 0 slots 12 and 29, plus Blizzard in slot 31.
+    emit_item_assign_test(st, 0x020u, 0u, 12u, 4752u, 1u, 0u, 10u);
+    emit_item_assign_test(st, 0x020u, 0u, 29u, 4752u, 1u, 0u, 11u);
+    emit_item_assign_test(st, 0x01Fu, 0u, 31u, 4757u, 1u, 0u, 12u);
+    emit_item_assign_test(st, 0x020u, 0u, 4u, 17152u, 1u, 0u, 13u);  // Shortbow
+    emit_item_assign_test(st, 0x020u, 0u, 5u, 18798u, 1u, 0u, 14u);  // Auge Grip
+    emit_item_assign_test(st, 0x020u, 0u, 6u, 17318u, 12u, 0u, 15u); // Wooden Arrow x12
+
+    // Server confirms bindings via normal 0x050 Equipment packets (exact bound scroll index = 29).
+    emit_equip_slot_test(st, 0u, 0u, 4u, 20u);
+    emit_equip_slot_test(st, 1u, 0u, 5u, 21u);
+    emit_equip_slot_test(st, 2u, 0u, 29u, 22u);
+    emit_equip_slot_test(st, 3u, 0u, 6u, 23u);
+
+    auto snap = st.ranged_equipment();
+    check(snap.active && snap.scroll_bound && std::string(snap.scroll_element) == "Fire" &&
+              std::string(snap.focus_kind) == "tuning_fork" &&
+              snap.ranged.bag == 0u && snap.ranged.inv_slot == 29u && snap.ranged.item_id == 4752u &&
+              snap.ranged.status == EquipmentTracker::kStatusEquipped,
+          "Spellfletcher server-confirmed 0x050 tracks exact bound scroll index 29");
+    check(snap.owned_scrolls.size() == 3u &&
+              !snap.owned_scrolls[0].bound && snap.owned_scrolls[0].inv_slot == 12u &&
+              snap.owned_scrolls[1].bound && snap.owned_scrolls[1].inv_slot == 29u &&
+              !snap.owned_scrolls[2].bound && snap.owned_scrolls[2].inv_slot == 31u,
+          "Duplicate scroll copies distinguish unbound slot 12 from server-bound slot 29");
+
+    // Removing the unbound copy in slot 12 leaves bound slot 29 intact.
+    emit_item_count_test(st, 0u, 12u, 0u, 0u, 24u);
+    snap = st.ranged_equipment();
+    check(snap.scroll_bound && snap.ranged.inv_slot == 29u && snap.owned_scrolls.size() == 2u,
+          "Removing unbound duplicate copy preserves bound scroll index 29");
+
+    // Last arrow consumed via 0x01E qty=0 clears Ammo slot cleanly.
+    emit_item_count_test(st, 0u, 6u, 0u, 0u, 25u);
+    check(!st.equipped_slot(3u).equipped, "Consuming last arrow clears server-confirmed Ammo slot");
+
+    // Unequipping scroll via 0x050 inv_slot=0 releases Ranged binding while preserving inventory copy.
+    emit_equip_slot_test(st, 2u, 0u, 0u, 26u);
+    emit_item_count_test(st, 0u, 29u, 1u, 0u, 27u);
+    snap = st.ranged_equipment();
+    check(!snap.scroll_bound && !snap.ranged.equipped && snap.owned_scrolls.size() == 2u,
+          "Unequipping scroll via 0x050 releases binding without spending inventory item");
+
+    // Bladewheel: two identical Platoon Discs in bag 0 slots 7 and 8 + legacy Ranged migration.
+    st.set_active_soul(300u, kJobDnc, kBranchBladewheel, 75u, true, "test", 30u);
+    emit_item_assign_test(st, 0x020u, 0u, 7u, 18171u, 1u, 0u, 31u);
+    emit_item_assign_test(st, 0x020u, 0u, 8u, 18171u, 1u, 0u, 32u);
+    emit_equip_slot_test(st, 2u, 0u, 7u, 33u); // Legacy Ranged chakram
+    snap = st.ranged_equipment();
+    check(snap.legacy_ranged_chakram && !snap.main_chakram,
+          "Bladewheel detects legacy Ranged chakram for migration hint");
+    // Player explicitly moves slot 7 from Ranged -> Main, and equips second identical ring slot 8 in Sub.
+    emit_equip_slot_test(st, 0u, 0u, 7u, 34u);
+    emit_equip_slot_test(st, 1u, 0u, 8u, 35u);
+    snap = st.ranged_equipment();
+    check(snap.main_chakram && snap.sub_chakram && !snap.legacy_ranged_chakram &&
+              snap.main.inv_slot == 7u && snap.sub.inv_slot == 8u,
+          "Bladewheel tracks two distinct identical chakram instances and deduplicates legacy Ranged slot");
+
+    // Out-of-order 0x050 before 0x020 resolves cleanly once item arrives, and zone-out clears state.
+    std::uint8_t zone_out[8]{};
+    zone_out[4] = 2u;
+    packets::on_incoming(st, 0x00Bu, zone_out, sizeof(zone_out), 40u);
+    check(!st.equipped_slot(0u).equipped && !st.equipped_slot(1u).equipped,
+          "Zone-out clears stale server-confirmed equipment bindings");
+    emit_equip_slot_test(st, 2u, 0u, 15u, 41u);
+    emit_item_assign_test(st, 0x020u, 0u, 15u, 4777u, 1u, 5u, 42u);
+    st.set_active_soul(300u, kJobRng, kBranchSpellfletcher, 20u, true, "test", 43u);
+    snap = st.ranged_equipment();
+    check(snap.scroll_bound && snap.ranged.inv_slot == 15u && std::string(snap.scroll_element) == "Water",
+          "Out-of-order 0x050 before 0x020 resolves bound scroll cleanly");
+
+    // A quantity-only packet can have a zero lock flag even for equipped ammo.
+    emit_item_count_test(st, 0u, 15u, 1u, 0u, 43u);
+    check(st.ranged_equipment().scroll_bound, "Count refresh preserves live slot");
+    // Truncated packets must be ignored safely.
+    std::uint8_t short_pkt[4]{};
+    packets::on_incoming(st, 0x01Eu, short_pkt, sizeof(short_pkt), 44u);
+    packets::on_incoming(st, 0x01Fu, short_pkt, sizeof(short_pkt), 45u);
+    packets::on_incoming(st, 0x020u, short_pkt, sizeof(short_pkt), 46u);
+    packets::on_incoming(st, 0x050u, short_pkt, sizeof(short_pkt), 47u);
+    check(st.ranged_equipment().scroll_bound, "Truncated inventory/equip packets are ignored safely");
+    std::uint8_t clear[8]{};
+    packets::on_incoming(st, 0x04Fu, clear, sizeof(clear), 48u);
+    snap = st.ranged_equipment();
+    check(!snap.scroll_bound && snap.owned_scrolls.size() == 1u, "Equipment clear preserves inventory");
+}
+
+inline void check_ranged_equipment()
+{
+    check_spellfletcher_rules();
+    check_bladewheel_rules();
+    check_flintlock_and_other_jobs();
+    check_ranged_packet_tracking();
+}
