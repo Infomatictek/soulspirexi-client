@@ -243,6 +243,8 @@ bool wants_packets() noexcept
 
 void on_packet_in(std::uint16_t id, const std::uint8_t* data, std::size_t length)
 {
+    if (id == 0x00B)
+        hooks::clear_weapon_meshes();
     packets::on_incoming(engine(), id, data, length, GetTickCount64());
 }
 

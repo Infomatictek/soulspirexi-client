@@ -98,6 +98,18 @@ void on_incoming(EngineState& st, std::uint16_t id, const std::uint8_t* data, st
         return;
     }
 
+    // Ranged attacks can also start while the actor is disengaged. Let
+    // native animations own the bow from draw through release or interrupt.
+    if (id == 0x028 && length >= 15) {
+        const auto category = (data[10] >> 2) & 15;
+        const auto arg = (read_u32_le(data + 10) >> 6) | (static_cast<std::uint32_t>(data[14]) << 26);
+        if (category == 12 || category == 2 || category == 3) {
+            const bool drawing = category == 12 && arg != 0x676C7073u; // RangedInterrupt
+            st.note_bow_action(read_u32_le(data + 5), now_ms + (drawing ? 12000u : 2000u));
+        }
+        return;
+    }
+
     if (observe_inventory_equip_packet(st, id, data, length))
         return;
 

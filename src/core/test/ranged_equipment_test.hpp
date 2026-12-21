@@ -3,6 +3,8 @@
 #include "../soulspire/packets.hpp"
 #include "../soulspire/ranged_slots.hpp"
 #include "../soulspire/state.hpp"
+#include "../soulspire/scroll_menu.hpp"
+#include "../soulspire/bow_carry.hpp"
 
 #include <cstdint>
 #include <cstring>
@@ -378,8 +380,130 @@ inline void check_ranged_packet_tracking()
     check(!snap.scroll_bound && snap.owned_scrolls.size() == 1u, "Equipment clear preserves inventory");
 }
 
+inline void check_bow_carry()
+{
+    using namespace vanacore::soulspire;
+    EngineState st;
+    st.set_enabled(true);
+    st.set_active_soul(300, 11, 3, 10, true, "test", 1);
+    check(!st.should_carry_bow(300, 1), "no bow without Main");
+    emit_item_assign_test(st, 0x020, 0, 4, 17152, 1, 0, 10);
+    emit_equip_slot_test(st, 0, 0, 4, 11);
+    check(st.should_carry_bow(300, 12), "Spellfletcher carries Main bow without requiring a scroll");
+    check(bow_carry::model(50) && bow_carry::model(86) && !bow_carry::model(0) &&
+          !bow_carry::model(57) && !bow_carry::model(256), "ignore empty, firearm and paired pistol models");
+    st.upsert_peer_soul(301, 11, 3, 0, 10);
+    check(st.should_carry_bow(301, 12) && !st.should_carry_bow(301, 120011), "only current Spellfletcher peers");
+    auto action = [&](unsigned category, std::uint32_t arg, std::uint64_t now) {
+        std::uint8_t packet[16]{};
+        put_u32_le_test(packet + 5, 300);
+        put_u32_le_test(packet + 10, category * 4 + (arg << 6));
+        packet[14] = static_cast<std::uint8_t>(arg >> 26);
+        packets::on_incoming(st, 0x028, packet, sizeof packet, now);
+    };
+    action(12, 0x676C6163u, 50);
+    check(!st.should_carry_bow(300, 60) && st.should_carry_bow(301, 60), "draw only frees the firing actor's bow");
+    action(2, 0x676C6873u, 500);
+    check(!st.should_carry_bow(300, 600) && st.should_carry_bow(300, 2500), "return after ranged recovery");
+    action(12, 0x676C7073u, 2600);
+    check(st.should_carry_bow(300, 4600), "interruption ends the draw");
+    st.set_active_soul(300, 11, 1, 75, true, "test", 4700);
+    check(!st.should_carry_bow(300, 4701), "no carry on other Ranger branches");
+    st.set_active_soul(300, 11, 3, 9, true, "test", 4800);
+    check(!st.should_carry_bow(300, 4801), "no carry below Soul unlock");
+    st.reset_session();
+    check(!st.should_carry_bow(301, 4900), "remove peer carry on zoning");
+    float spine[16] = {1,0,0,0, 0,1,0,0, 0,0,1,0, 4,3,2,1};
+    float out[16]{};
+    check(bow_carry::pose(spine, out) && out[14] > 2.2f && out[13] < 3.f && out[4] < 0.f &&
+          std::abs(out[0]*out[5] - out[4]*out[1] - 1.f) < .00001f,
+          "spine-relative diagonal pose preserves scale and clears the back");
+    spine[0] = 0; spine[2] = -1; spine[8] = 1; spine[10] = 0;
+    check(bow_carry::pose(spine, out) && out[12] > 4.2f && out[14] == 2.f,
+          "bow follows the character when turning");
+    spine[5] = 0;
+    check(!bow_carry::pose(spine, out), "reject invalid skeletons");
+}
+
+inline void check_native_scroll_menu()
+{
+    using namespace vanacore::soulspire;
+    using namespace vanacore::soulspire::scroll_menu;
+    constexpr std::uint8_t instruction[] = {0x66, 0x89, 0x7C, 0xDA, 0x20};
+    const auto offset = table_offset(instruction);
+    check(offset == 0x1C && !table_offset(instruction + 1), "only accept recognized native row stores");
+    std::array<std::uint8_t, 0x1C + 3 * 81 * sizeof(Row)> store{};
+    store[0x0C] = 2;
+    store[0x10] = 4;
+    store[0x19] = 11;
+    store[0x1A] = 1;
+    auto* inventory = store.data() + offset + 81 * sizeof(Row);
+    auto* ranged = inventory + 81 * sizeof(Row);
+    EngineState st;
+    st.set_enabled(true);
+    st.set_active_soul(300, 11, 3, 10, true, "test", 1);
+    const std::uint16_t ids[] = {4752,4757,4762,4767,4772,4777,4752,4753,4757,4762};
+    for (std::uint8_t i = 0; i < 10; ++i) {
+        const Row row{7, ids[i], static_cast<std::uint8_t>(10 + i), 42};
+        std::memcpy(inventory + (1 + i) * sizeof(Row), &row, sizeof row);
+        emit_item_assign_test(st, 0x020, i == 8 ? 8 : 0, row.slot, row.item, 1, i == 9 ? 1 : 0, 5);
+    }
+    emit_equip_slot_test(st, 2, 0, 16, 8);
+    const auto gear = st.ranged_equipment();
+    const auto original = store;
+    check(include_scrolls(store.data(), offset, gear) == 7 && store[0x1A] == 8 &&
+          !std::memcmp(inventory + 8, ranged + 8, 7 * sizeof(Row)),
+          "native Ranged rows retain six spells and bound duplicate, skip higher tier, wardrobe and busy copies");
+    check(!include_scrolls(store.data(), offset, gear), "rebuilding does not duplicate rows");
+    store = original;
+    auto other = gear;
+    other.branch = 2;
+    check(!include_scrolls(store.data(), offset, other) && store == original, "other Rangers retain native lists");
+    other = gear;
+    other.effective_level = 9;
+    check(!include_scrolls(store.data(), offset, other) && store == original, "no scroll rows below unlock");
+    store[0x10] = 8;
+    check(!include_scrolls(store.data(), offset, gear), "leave Ammo intact");
+    store = original;
+    store[0x1A] = 82;
+    check(!include_scrolls(store.data(), offset, gear), "reject invalid row count");
+}
+
+inline void check_intercessor_spears()
+{
+    using namespace vanacore::soulspire::ranged_slots;
+    constexpr LevelRule spears[] = {{16833, 10}, {16835, 24}, {16836, 36}, {16839, 57}, {16842, 65}};
+    for (const auto& [item, level] : spears) {
+        check(compare_eligibility_override(3, 3, level, item) == EquipOverride::Allow,
+              "Intercessor spear is highlighted at unlock");
+        check(plan_can_equip(3, 3, level, item, 0, true, true, 1).decision == CanEquipDecision::Allow,
+              "Intercessor can equip an unlocked spear in Main");
+        check(plan_can_equip(3, 3, level - 1, item, 0, true, true, 1).decision != CanEquipDecision::Allow,
+              "no early spear override");
+        check(plan_can_equip(3, 3, level, item, 1, true, true, 1).decision == CanEquipDecision::Deny &&
+              plan_can_equip(3, 3, level, item, 0, true, true, 2).decision == CanEquipDecision::Deny &&
+              plan_can_equip(3, 3, level, item, 0, true, false, 0).decision == CanEquipDecision::Deny &&
+              plan_can_equip(3, 3, level, item, 0, false, true, 1).decision == CanEquipDecision::Deny,
+              "respect slot, metadata and config restrictions");
+        unsigned shown = 7;
+        std::uint32_t jobs = 1u << 14;
+        check(adjust_tooltip_display(3, 3, 10, item, shown, jobs) && shown == level &&
+              jobs == ((1u << 14) | (1u << 3)), "Intercessor tooltip retains native jobs");
+        for (const auto branch : {1, 2})
+            check(equipment_level_job_override(3, branch, 75, item, 0) == EquipOverride::None,
+                  "no Bishop or Penitent spear override");
+        check(compare_eligibility_override(14, 3, 75, item) == EquipOverride::None,
+              "Dragoon keeps its own spear rules");
+    }
+    check(compare_eligibility_override(3, 3, 75, 16834) == EquipOverride::None,
+          "unlisted polearms use stock checks");
+}
+
 inline void check_ranged_equipment()
 {
+    check_bow_carry();
+    check_native_scroll_menu();
+    check_intercessor_spears();
     check_spellfletcher_rules();
     check_bladewheel_rules();
     check_flintlock_and_other_jobs();
