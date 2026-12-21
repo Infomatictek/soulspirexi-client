@@ -8,6 +8,8 @@
 
 namespace vanacore::soulspire::ranged_slots {
 
+inline constexpr std::uint8_t kJobWhm = 3;
+inline constexpr std::uint8_t kBranchIntercessor = 3;
 inline constexpr std::uint8_t kJobRng = 11;
 inline constexpr std::uint8_t kJobCor = 17;
 inline constexpr std::uint8_t kJobDnc = 19;
@@ -63,6 +65,23 @@ struct ScrollSpec {
     std::uint16_t item_id;
     const char* element;
 };
+
+// Match valkyrie::canEquipPolearm on the server. Other jobs retain their
+// native job masks and levels. Zero means the Soul grants no exception.
+inline constexpr std::uint8_t intercessor_spear_level(std::uint8_t job, std::uint8_t branch,
+                                                       std::uint8_t effective_level, std::uint16_t item) noexcept
+{
+    if (job != kJobWhm || branch != kBranchIntercessor || effective_level < kMinSoulLevel)
+        return 0;
+    switch (item) {
+    case 16833: return kMinSoulLevel; // Bronze Spear
+    case 16835: return 24; // Spear
+    case 16836: return 36; // Halberd
+    case 16839: return 57; // Partisan
+    case 16842: return 65; // Golden Spear
+    default: return 0;
+    }
+}
 
 inline bool is_flintlock(std::uint8_t job, std::uint8_t branch, std::uint8_t effective_level) noexcept
 {
@@ -259,6 +278,8 @@ inline std::uint16_t override_expected_native_slot_mask(std::uint8_t job, std::u
                                                         std::uint8_t effective_level, std::uint16_t item,
                                                         std::uint32_t destination) noexcept
 {
+    if (destination == 0u && intercessor_spear_level(job, branch, effective_level, item))
+        return 1u; // Native Main only
     if (is_spellfletcher(job, branch, effective_level) && destination == 1u && is_spellfletcher_focus(item))
         return 1u << 1; // Native Sub grip
     if (is_bladewheel(job, branch, effective_level) && destination <= 1u && is_bladewheel_chakram(item))
@@ -270,6 +291,8 @@ inline std::uint16_t override_expected_native_slot_mask(std::uint8_t job, std::u
 inline EquipOverride equipment_level_job_override(std::uint8_t job, std::uint8_t branch, std::uint8_t effective_level,
                                                   std::uint16_t item, std::uint32_t destination) noexcept
 {
+    if (const auto req = intercessor_spear_level(job, branch, effective_level, item))
+        return destination == 0u && effective_level >= req ? EquipOverride::Allow : EquipOverride::Deny;
     if (is_spellfletcher(job, branch, effective_level) && destination == 1u && is_spellfletcher_focus(item))
         return EquipOverride::Allow; // 18798/18799/18800 are Lv10 for Spellfletcher only.
     if (is_bladewheel(job, branch, effective_level) && destination <= 1u) {
@@ -285,6 +308,8 @@ inline EquipOverride equipment_level_job_override(std::uint8_t job, std::uint8_t
 inline EquipOverride compare_eligibility_override(std::uint8_t job, std::uint8_t branch, std::uint8_t effective_level,
                                                   std::uint16_t item) noexcept
 {
+    if (const auto req = intercessor_spear_level(job, branch, effective_level, item))
+        return effective_level >= req ? EquipOverride::Allow : EquipOverride::Deny;
     if (is_spellfletcher(job, branch, effective_level)) {
         if (is_spellfletcher_scroll(item) || is_spellfletcher_focus(item))
             return EquipOverride::Allow;
@@ -301,6 +326,11 @@ inline EquipOverride compare_eligibility_override(std::uint8_t job, std::uint8_t
 inline bool adjust_tooltip_display(std::uint8_t job, std::uint8_t branch, std::uint8_t effective_level,
                                    std::uint16_t item, unsigned& level, std::uint32_t& jobs) noexcept
 {
+    if (const auto req = intercessor_spear_level(job, branch, effective_level, item)) {
+        level = req;
+        jobs |= 1u << kJobWhm;
+        return true;
+    }
     if (is_spellfletcher(job, branch, effective_level) && is_spellfletcher_focus(item)) {
         level = kMinSoulLevel;
         jobs = 1u << kJobRng;

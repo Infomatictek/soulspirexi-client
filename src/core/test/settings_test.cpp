@@ -140,9 +140,10 @@ DWORD WINAPI plain_echo_server(void* p)
 }
 
 #include "xinput_test.hpp"
-#include "ranged_equipment_test.hpp"
 
 } // namespace
+
+#include "ranged_equipment_test.hpp"
 
 int main()
 {

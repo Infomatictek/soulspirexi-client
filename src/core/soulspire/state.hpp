@@ -405,6 +405,8 @@ public:
                           std::uint8_t effective_level, std::uint64_t now_ms);
     bool authorizes_sub_main_namespace(std::uint32_t actor_id, std::uint16_t sub_model_id,
                                        std::uint64_t now_ms) const;
+    void note_bow_action(std::uint32_t actor, std::uint64_t until_ms);
+    bool should_carry_bow(std::uint32_t actor, std::uint64_t now_ms) const;
     bool should_hide_weapon_slot(std::uint32_t actor_id, std::uint32_t equip_model_slot,
                                  std::uint64_t now_ms) const;
     bool is_ranged_only_active() const;
@@ -483,6 +485,7 @@ private:
     std::vector<AppearanceMaskRecord> appearance_masks_;
     std::vector<RangedOnlyRecord> ranged_only_;
     std::unordered_map<std::uint32_t, PeerSoulRecord> peers_;
+    std::unordered_map<std::uint32_t, std::uint64_t> bow_action_until_;
     struct SearchSoul { std::uint8_t job, branch; };
     std::unordered_map<std::uint32_t, SearchSoul> search_souls_;
     std::string weapon_config_hash_;
@@ -587,6 +590,49 @@ inline EquippedSlotSnapshot EngineState::equipped_slot(std::uint8_t equip_slot) 
 {
     std::lock_guard lock(mutex_);
     return equipment_tracker_.slot_snapshot(equip_slot);
+}
+
+inline void EngineState::note_bow_action(std::uint32_t actor, std::uint64_t until_ms)
+{
+    std::lock_guard lock(mutex_);
+    if (!actor || (actor != active_.character_id && !peers_.count(actor)))
+        return;
+    bow_action_until_[actor] = until_ms;
+}
+
+inline bool EngineState::should_carry_bow(std::uint32_t actor, std::uint64_t now_ms) const
+{
+    if (!enabled() || !actor)
+        return false;
+    std::lock_guard lock(mutex_);
+    const auto action = bow_action_until_.find(actor);
+    if (action != bow_action_until_.end() && now_ms < action->second)
+        return false;
+    if (actor == active_.character_id) {
+        return active_.known && ranged_slots::is_spellfletcher(active_.job, active_.branch, active_.effective_level) &&
+               ranged_slots::is_rng_bow(equipment_tracker_.slot_snapshot(0).item_id);
+    }
+    const auto peer = peers_.find(actor);
+    if (peer == peers_.end() || now_ms - peer->second.updated_ms > 120000u)
+        return false;
+    const auto& p = peer->second;
+    // Variable-length peer announcements only carry an active branch, no level.
+    return p.job == ranged_slots::kJobRng && p.branch == ranged_slots::kBranchSpellfletcher &&
+           (!p.effective_level || p.effective_level >= ranged_slots::kMinSoulLevel);
+}
+
+inline bool EngineState::is_ranged_only_active() const
+{
+    if (!enabled())
+        return false;
+    std::lock_guard lock(mutex_);
+    if (!active_.known || active_.job < 1 || active_.branch < 1)
+        return false;
+    for (const auto& r : ranged_only_) {
+        if (r.job == active_.job && r.branch == active_.branch && r.firearm_only)
+            return true;
+    }
+    return false;
 }
 
 inline RangedEquipmentSnapshot EngineState::ranged_equipment() const

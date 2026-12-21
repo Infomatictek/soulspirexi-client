@@ -360,6 +360,7 @@ void EngineState::reset_all()
     appearance_masks_.clear();
     ranged_only_.clear();
     peers_.clear();
+    bow_action_until_.clear();
     search_souls_.clear();
     weapon_config_hash_.clear();
     local_equip_main_item_id_ = 0;
@@ -384,6 +385,7 @@ void EngineState::reset_session(std::uint32_t local_character_id)
     confirmed_empty_soul_ = false;
     active_.character_id = local_character_id;
     peers_.clear();
+    bow_action_until_.clear();
     search_souls_.clear();
     local_equip_main_item_id_ = 0;
     local_equip_main_skill_ = 0;
@@ -1896,6 +1898,7 @@ void EngineState::upsert_peer_soul(std::uint32_t actor_id, std::uint8_t job, std
     std::lock_guard lock(mutex_);
     if (!branch) {
         peers_.erase(actor_id);
+        bow_action_until_.erase(actor_id);
         return;
     }
     peers_[actor_id] = {actor_id, job, branch, effective_level, now_ms};
@@ -1905,8 +1908,10 @@ void EngineState::upsert_peer_soul(std::uint32_t actor_id, std::uint8_t job, std
             if (it->second.updated_ms < oldest->second.updated_ms)
                 oldest = it;
         }
-        if (oldest != peers_.end() && oldest->first != actor_id)
+        if (oldest != peers_.end() && oldest->first != actor_id) {
+            bow_action_until_.erase(oldest->first);
             peers_.erase(oldest);
+        }
     }
 }
 
@@ -2004,20 +2009,6 @@ bool EngineState::should_hide_weapon_slot(std::uint32_t actor_id, std::uint32_t 
         if (equip_model_slot == 6u && m.hide_main)
             return true;
         if (equip_model_slot == 7u && m.hide_sub)
-            return true;
-    }
-    return false;
-}
-
-bool EngineState::is_ranged_only_active() const
-{
-    if (!enabled())
-        return false;
-    std::lock_guard lock(mutex_);
-    if (!active_.known || active_.job < 1 || active_.branch < 1)
-        return false;
-    for (const auto& r : ranged_only_) {
-        if (r.job == active_.job && r.branch == active_.branch && r.firearm_only)
             return true;
     }
     return false;

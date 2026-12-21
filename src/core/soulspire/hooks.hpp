@@ -9,6 +9,7 @@
 namespace vanacore::soulspire::hooks {
 
 void install_if_ready();
+void clear_weapon_meshes() noexcept;
 void refresh_spell_menu() noexcept;
 void uninstall();
 
