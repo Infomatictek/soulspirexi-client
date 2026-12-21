@@ -9,11 +9,48 @@
 namespace vanacore::soulspire::packets {
 namespace {
 
+std::uint16_t read_u16_le(const std::uint8_t* p) noexcept
+{
+    std::uint16_t v = 0;
+    std::memcpy(&v, p, sizeof(v));
+    return v;
+}
+
 std::uint32_t read_u32_le(const std::uint8_t* p) noexcept
 {
     std::uint32_t v = 0;
     std::memcpy(&v, p, sizeof(v));
     return v;
+}
+
+bool observe_inventory_equip_packet(EngineState& st, std::uint16_t id, const std::uint8_t* data, std::size_t length)
+{
+    if (id == 0x01E) {
+        if (length >= 0x0Bu)
+            st.observe_inventory_count(data[8], data[9], read_u32_le(data + 4), data[0x0A]);
+        return true;
+    }
+    if (id == 0x01F) {
+        if (length >= 0x0Du)
+            st.observe_inventory_item(data[0x0A], data[0x0B], read_u16_le(data + 8), read_u32_le(data + 4), data[0x0C]);
+        return true;
+    }
+    if (id == 0x020) {
+        if (length >= 0x11u)
+            st.observe_inventory_item(data[0x0E], data[0x0F], read_u16_le(data + 0x0C), read_u32_le(data + 4), data[0x10]);
+        return true;
+    }
+    if (id == 0x04F) {
+        if (length >= 8u)
+            st.clear_equipment();
+        return true;
+    }
+    if (id == 0x050) {
+        if (length >= 0x07u)
+            st.observe_equip_slot(data[5], data[6], data[4]);
+        return true;
+    }
+    return false;
 }
 
 // Extracts the null-terminated message payload from an S2C 0x017 chat packet (offset 23, 0-based).
@@ -60,6 +97,9 @@ void on_incoming(EngineState& st, std::uint16_t id, const std::uint8_t* data, st
         input_ownership().release_all(id == 0x00A ? "zone_in" : "zone_out", now_ms);
         return;
     }
+
+    if (observe_inventory_equip_packet(st, id, data, length))
+        return;
 
     // 0x0C8 (Party Roster / GP_SERV_COMMAND_GROUP_TBL): reconcile active Echo identities against
     // the authoritative party roster so dismissed/left/reordered Echoes never leave stale icons.

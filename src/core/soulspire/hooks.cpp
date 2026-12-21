@@ -1,6 +1,7 @@
 #include "flintlock_slots.hpp"
 #include "flintlock_models.hpp"
 #include "hooks.hpp"
+#include "ranged_slots.hpp"
 #include "spell_menu.hpp"
 
 #include <windows.h>
@@ -758,6 +759,15 @@ std::uint32_t restricted_item_job(const std::uint8_t* item) noexcept
 
 std::uint8_t __fastcall hook_compare_equipment(void* self, void*, const std::uint8_t* item) noexcept
 {
+    if (item != nullptr && engine().enabled()) {
+        const ActiveSoul soul = engine().active_soul();
+        if (soul.known) {
+            const auto ov = ranged_slots::compare_eligibility_override(
+                soul.job, soul.branch, soul.effective_level, read_u16_le(item + 0x14B0));
+            if (ov != ranged_slots::EquipOverride::None)
+                return ov == ranged_slots::EquipOverride::Allow ? 1u : 0u;
+        }
+    }
     return g_orig_compare_equipment(self, nullptr, item) && !restricted_item_job(item);
 }
 
@@ -766,6 +776,15 @@ void __fastcall hook_tooltip_jobs(const std::uint8_t* self, void*, char* out, un
 {
     const std::uint8_t* item = nullptr;
     std::memcpy(&item, self + 0x1C, sizeof(item));
+    if (item != nullptr && engine().enabled()) {
+        const std::uint8_t* slots = nullptr;
+        std::memcpy(&slots, item + 0x14D4, sizeof(slots));
+        const ActiveSoul soul = engine().active_soul();
+        if (slots != nullptr && soul.known) {
+            ranged_slots::adjust_tooltip_display(
+                soul.job, soul.branch, soul.effective_level, read_u16_le(item + 0x14B0), level, jobs);
+        }
+    }
     const auto filtered = jobs & ~restricted_item_job(item);
     // A zero mask skips the entire line. Bit zero belongs to no job and
     // lets the native formatter emit just the level for a sole denied job.
@@ -1377,21 +1396,16 @@ __declspec(naked) void thunk_menuwind_key_item()
 // Phase D — Native Weapon Equipment & 3D Presentation Hooks (#22, #25-#27, #32-#35)
 // ============================================================================
 
-int flintlock_source_slot(std::uint16_t item, std::uint32_t slot) noexcept
-{
-    const auto source = flintlock::source_slot(item, slot);
-    if (source < 0 || !engine().enabled())
-        return -1;
-    const auto soul = engine().active_soul();
-    return soul.known && soul.job == 17 && soul.branch == 1 && soul.effective_level >= 10 ? source : -1;
-}
-
 std::uint8_t __stdcall soul_allows_sub_weapon(const std::uint8_t* sub_item_res, const std::uint8_t* stack_frame) noexcept
 {
     if (!engine().enabled() || sub_item_res == nullptr || stack_frame == nullptr)
         return 0;
-    if (flintlock_source_slot(read_u16_le(sub_item_res), 1) == 2)
+    const ActiveSoul soul = engine().active_soul();
+    if (soul.known && ranged_slots::allows_sub_weapon_equip(
+            soul.job, soul.branch, soul.effective_level, read_u16_le(sub_item_res))) {
+        engine().increment_hook_hit("sub_weapon_equip");
         return 1;
+    }
     if (g_orig_get_inv_item == nullptr || g_orig_get_item_res == nullptr || g_item_res_mgr_slot == nullptr)
         return 0;
     if (!engine().has_weapon_rules_for_active())
@@ -1468,20 +1482,18 @@ std::uint8_t __stdcall soul_allows_dual_2h_menu_item(std::uint32_t item_id) noex
     return 0;
 }
 
-std::uint8_t __stdcall soul_allows_pistol_menu_item(std::uint32_t item_id, std::uint32_t mask) noexcept
+std::uint8_t __stdcall soul_classify_menu_candidate(std::uint32_t item_id, std::uint32_t mask) noexcept
 {
-    if (mask != 1 && mask != 2 && mask != 4)
-        return 0;
-    const auto slot = mask == 1 ? 0u : mask == 2 ? 1u : 2u;
-    return flintlock_source_slot(static_cast<std::uint16_t>(item_id), slot) >= 0;
-}
-
-std::uint8_t __stdcall soul_allows_slot_candidate(std::uint32_t item_id, std::uint32_t mask) noexcept
-{
-    if (!engine().enabled() || (mask != 1 && mask != 2 && mask != 4 && mask != 8))
-        return 1;
-    const auto slot = mask == 1 ? 0u : mask == 2 ? 1u : mask == 4 ? 2u : 3u;
-    return engine().allows_equipment_slot(slot, static_cast<std::uint16_t>(item_id));
+    if (!engine().enabled() || (mask != 1u && mask != 2u && mask != 4u && mask != 8u))
+        return static_cast<std::uint8_t>(ranged_slots::MenuFilterAction::Stock);
+    const std::uint32_t slot = mask == 1u ? 0u : mask == 2u ? 1u : mask == 4u ? 2u : 3u;
+    const auto item = static_cast<std::uint16_t>(item_id);
+    const bool allowed = engine().allows_equipment_slot(slot, item);
+    const ActiveSoul soul = engine().active_soul();
+    if (!soul.known)
+        return static_cast<std::uint8_t>(allowed ? ranged_slots::MenuFilterAction::Stock : ranged_slots::MenuFilterAction::Deny);
+    return static_cast<std::uint8_t>(ranged_slots::classify_menu_candidate(
+        soul.job, soul.branch, soul.effective_level, item, mask, allowed));
 }
 
 __declspec(naked) void thunk_sub_menu_filter()
@@ -1492,27 +1504,15 @@ __declspec(naked) void thunk_sub_menu_filter()
         push eax
         movzx ecx, di
         push ecx
-        call soul_allows_slot_candidate
+        call soul_classify_menu_candidate
+        cmp al, 2
+        je allow_direct
         test al, al
         jz deny_item
         popad
         popfd
         test [esi - 0x0C], eax
         jnz allow_item
-        pushfd
-        pushad
-        push eax
-        movzx ecx, di
-        push ecx
-        call soul_allows_pistol_menu_item
-        test al, al
-        jz check_sub_filter
-        popad
-        popfd
-        jmp allow_item
-    check_sub_filter:
-        popad
-        popfd
         cmp eax, 2
         jne skip_item
         test dword ptr [esi - 0x0C], 1
@@ -1524,6 +1524,7 @@ __declspec(naked) void thunk_sub_menu_filter()
         call soul_allows_dual_2h_menu_item
         test al, al
         jz deny_item
+    allow_direct:
         popad
         popfd
     allow_item:
@@ -1541,8 +1542,14 @@ std::uint8_t __stdcall soul_allows_2h_main_with_sub(const std::uint8_t* main_res
     if (!engine().enabled() || main_res == nullptr || sub_res == nullptr)
         return 0;
     const std::uint16_t main_item_id = read_u16_le(main_res);
-    const std::uint16_t main_skill = read_u16_le(main_res + 0x10);
     const std::uint16_t sub_item_id = read_u16_le(sub_res);
+    const ActiveSoul soul = engine().active_soul();
+    if (soul.known && ranged_slots::allows_main_with_sub_equip(
+            soul.job, soul.branch, soul.effective_level, main_item_id, sub_item_id)) {
+        engine().increment_hook_hit("sub_2h_main_equip");
+        return 1;
+    }
+    const std::uint16_t main_skill = read_u16_le(main_res + 0x10);
     const std::uint16_t sub_skill = read_u16_le(sub_res + 0x10);
     if (engine().allows_2h_main_with_sub(main_skill, main_item_id, sub_skill, sub_item_id)) {
         engine().record_local_equipped_weapons(main_item_id, main_skill, sub_item_id, sub_skill);
@@ -1578,16 +1585,35 @@ std::uint8_t __fastcall hook_can_equip_in_slot(
 {
     if (g_orig_can_equip_in_slot == nullptr)
         return 0;
-    if (parsed_item && engine().enabled() &&
-        !engine().allows_equipment_slot(equip_slot, read_u16_le(parsed_item + 0x14B0)))
-        return 0;
+    ranged_slots::CanEquipPlan plan{};
+    if (parsed_item != nullptr && engine().enabled()) {
+        const std::uint16_t item_id = read_u16_le(parsed_item + 0x14B0);
+        const bool allowed = engine().allows_equipment_slot(equip_slot, item_id);
+        if (!allowed)
+            return 0;
+        const ActiveSoul soul = engine().active_soul();
+        if (soul.known) {
+            if (ranged_slots::is_direct_usable_equip(soul.job, soul.branch, soul.effective_level, item_id, equip_slot)) {
+                engine().increment_hook_hit("can_equip_in_slot");
+                return 1;
+            }
+            const std::uint8_t* slots_ptr = nullptr;
+            std::memcpy(&slots_ptr, parsed_item + 0x14D4, sizeof(slots_ptr));
+            plan = ranged_slots::plan_can_equip(
+                soul.job, soul.branch, soul.effective_level, item_id, equip_slot, allowed,
+                slots_ptr != nullptr, slots_ptr != nullptr ? read_u16_le(slots_ptr) : 0u);
+            if (plan.decision == ranged_slots::CanEquipDecision::Deny)
+                return 0;
+            if (plan.decision == ranged_slots::CanEquipDecision::Allow) {
+                engine().increment_hook_hit("can_equip_in_slot");
+                return 1;
+            }
+        }
+    }
     if (g_orig_can_equip_in_slot(self, nullptr, parsed_item, equip_slot) != 0)
         return 1;
-    if (parsed_item != nullptr) {
-        const auto source = flintlock_source_slot(read_u16_le(parsed_item + 0x14B0), equip_slot);
-        if (source >= 0)
-            return g_orig_can_equip_in_slot(self, nullptr, parsed_item, static_cast<std::uint32_t>(source));
-    }
+    if (parsed_item != nullptr && plan.decision == ranged_slots::CanEquipDecision::CheckSourceSlot)
+        return g_orig_can_equip_in_slot(self, nullptr, parsed_item, plan.source_slot);
     if (!engine().enabled() || equip_slot != 1u || parsed_item == nullptr)
         return 0;
     if (g_orig_can_equip_in_slot(self, nullptr, parsed_item, 0u) == 0)

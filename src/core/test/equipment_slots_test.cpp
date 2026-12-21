@@ -26,16 +26,18 @@ int run_equipment_slots_tests(int argc, char** argv)
             state.set_active_soul(1, job, soul, 75, true, "test", 1);
             const bool ber = job == 1 && soul == 2;
             const bool spt = job == 1 && soul == 3;
-            expect(0, sword, !ber && !spt);
-            expect(0, axe, !ber && !spt);
-            expect(0, greatAxe, !spt);
-            expect(0, spear, !ber);
-            expect(1, sword, !ber && !spt);
-            expect(1, shield, !ber);
-            expect(1, greatAxe, !spt);
-            expect(2, 17152, true);
-            expect(2, 17248, true);
-            expect(3, 17316, true);
+            const bool spf = job == 11 && soul == 3;
+            const bool blw = job == 19 && soul == 2;
+            expect(0, sword, !ber && !spt && !spf && !blw);
+            expect(0, axe, !ber && !spt && !spf && !blw);
+            expect(0, greatAxe, !spt && !spf && !blw);
+            expect(0, spear, !ber && !spf && !blw);
+            expect(1, sword, !ber && !spt && !spf && !blw);
+            expect(1, shield, !ber && !spf && !blw);
+            expect(1, greatAxe, !spt && !spf && !blw);
+            expect(2, 17152, !spf && !blw);
+            expect(2, 17248, !spf && !blw);
+            expect(3, 17316, !spf && !blw);
             expect(0, 0, true);
         }
     }

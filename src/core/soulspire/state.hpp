@@ -9,6 +9,8 @@
 #include <unordered_map>
 #include <vector>
 
+#include "equipment_state.hpp"
+
 // SoulspireXI VanaCore-Native Soul State Engine (CLIENT-MODERN-001, Phase A+B).
 //
 // Authoritative in-process state shared across VanaCore's native packet lifecycle,
@@ -382,6 +384,16 @@ public:
     bool has_weapon_rules_for_active() const;
     bool allows_equipment_slot(std::uint32_t slot, std::uint16_t item) const;
     std::uint32_t restricted_equipment_job(std::uint16_t slots, std::uint16_t item) const;
+    void clear_equipment() {
+        std::lock_guard lock(mutex_);
+        equipment_tracker_.clear_equipment();
+    }
+    void observe_inventory_count(std::uint8_t bag, std::uint8_t slot, std::uint32_t quantity, std::uint8_t status);
+    void observe_inventory_item(std::uint8_t bag, std::uint8_t slot, std::uint16_t item_id,
+                                std::uint32_t quantity, std::uint8_t status);
+    void observe_equip_slot(std::uint8_t equip_slot, std::uint8_t bag, std::uint8_t inv_slot);
+    EquippedSlotSnapshot equipped_slot(std::uint8_t equip_slot) const;
+    RangedEquipmentSnapshot ranged_equipment() const;
     bool allows_sub_weapon(std::uint16_t main_skill, std::uint16_t main_item_id,
                            std::uint16_t sub_skill, std::uint16_t sub_item_id) const;
     bool allows_dual_2h_menu_item(std::uint16_t sub_skill, std::uint16_t sub_item_id) const;
@@ -478,6 +490,7 @@ private:
     std::uint16_t local_equip_main_skill_ = 0;
     std::uint16_t local_equip_sub_item_id_ = 0;
     std::uint16_t local_equip_sub_skill_ = 0;
+    EquipmentTracker equipment_tracker_{};
 
     HudSnapshot hud_{};
     std::unordered_map<std::uint32_t, MobStatusSnapshot> mobs_;
@@ -548,6 +561,38 @@ inline std::vector<VisibilityRecord> EngineState::spell_menu_unlocks(unsigned& l
             rules.push_back(rule);
     }
     return rules;
+}
+
+inline void EngineState::observe_inventory_count(std::uint8_t bag, std::uint8_t slot,
+                                                 std::uint32_t quantity, std::uint8_t status)
+{
+    std::lock_guard lock(mutex_);
+    equipment_tracker_.on_item_count(bag, slot, quantity, status);
+}
+
+inline void EngineState::observe_inventory_item(std::uint8_t bag, std::uint8_t slot, std::uint16_t item_id,
+                                                std::uint32_t quantity, std::uint8_t status)
+{
+    std::lock_guard lock(mutex_);
+    equipment_tracker_.on_item_assign(bag, slot, item_id, quantity, status);
+}
+
+inline void EngineState::observe_equip_slot(std::uint8_t equip_slot, std::uint8_t bag, std::uint8_t inv_slot)
+{
+    std::lock_guard lock(mutex_);
+    equipment_tracker_.on_equip_slot(equip_slot, bag, inv_slot);
+}
+
+inline EquippedSlotSnapshot EngineState::equipped_slot(std::uint8_t equip_slot) const
+{
+    std::lock_guard lock(mutex_);
+    return equipment_tracker_.slot_snapshot(equip_slot);
+}
+
+inline RangedEquipmentSnapshot EngineState::ranged_equipment() const
+{
+    std::lock_guard lock(mutex_);
+    return equipment_tracker_.ranged_snapshot(enabled(), active_.known, active_.job, active_.branch, active_.effective_level);
 }
 
 // Process-global VanaCore-native Soulspire state instance.

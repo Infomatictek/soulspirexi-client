@@ -36,6 +36,7 @@
 #include "outline.hpp"
 #include "packets.hpp"
 #include "scan.hpp"
+#include "soulspire/state.hpp"
 #include "uispace.hpp"
 
 namespace vanacore::equipstats {
@@ -718,6 +719,11 @@ void gear(std::vector<int>& sums)
         std::uint32_t container = 0, index = 0;
         ashita::ItemSlot item{};
         if (ashita::equipped(slot, container, index) && index != 0 && ashita::container_item(container, index, item) && item.id != 0) {
+            // Scrolls have no equipment stats. The three repurposed grips
+            // use server effects instead of the retail description's bonuses.
+            if ((slot == 2 && soulspire::ranged_slots::is_spellfletcher_scroll(item.id)) ||
+                (slot == 1 && soulspire::ranged_slots::is_spellfletcher_focus(item.id) && soulspire::engine().enabled()))
+                continue;
             item_sums(sums, item, static_cast<int>(slot), world);
             worn[slot] = item.id;
         }
@@ -1124,6 +1130,26 @@ void cells(std::vector<Cell>& totals, std::vector<Cell>& added)
     std::vector<int> sums;
     gear(sums);
     totals_of(totals, sums);
+    const auto& engine = soulspire::engine();
+    const auto soul = engine.active_soul();
+    if (engine.enabled() && soul.known &&
+        soulspire::ranged_slots::is_spellfletcher(soul.job, soul.branch, soul.effective_level)) {
+        const auto loadout = engine.ranged_equipment();
+        Cell scroll{"Bound scroll", "Scroll", {}};
+        if (loadout.scroll_bound)
+            std::snprintf(scroll.value, sizeof scroll.value, "%s #%u", loadout.scroll_element,
+                          static_cast<unsigned>(loadout.ranged.inv_slot));
+        else
+            std::snprintf(scroll.value, sizeof scroll.value, "None");
+        totals.push_back(scroll);
+        Cell focus{"Focus", "", {}};
+        const auto id = loadout.sub.item_id;
+        const char* name = id == soulspire::ranged_slots::kFocusTuningFork ? "Tuning Fork" :
+                           id == soulspire::ranged_slots::kFocusLens ? "Lens" :
+                           id == soulspire::ranged_slots::kFocusSeal ? "Seal" : "None";
+        std::snprintf(focus.value, sizeof focus.value, "%s", name);
+        totals.push_back(focus);
+    }
     for (std::size_t i = 0; i < sums.size(); ++i) {
         if (sums[i] == 0 || !g_stats[i].shown || std::find(std::begin(g_total_at), std::end(g_total_at), static_cast<int>(i)) != std::end(g_total_at))
             continue;
