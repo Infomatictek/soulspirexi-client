@@ -151,6 +151,18 @@ public:
         return out;
     }
 
+    // Used while drawing individual Equipment rows. Avoid building the full
+    // inventory snapshot (and allocating a vector) for each visible scroll.
+    bool available_scroll(std::uint8_t slot, std::uint16_t item) const noexcept
+    {
+        if (!slot || slot >= kMaxSlots || !ranged_slots::is_spellfletcher_scroll(item))
+            return false;
+        const auto& entry = bags_[0][slot];
+        const auto& ranged = equipped_[2];
+        const bool bound = ranged.equipped && ranged.bag == 0 && ranged.inv_slot == slot;
+        return entry.item_id == item && entry.quantity == 1 && (!entry.status || bound);
+    }
+
     RangedEquipmentSnapshot ranged_snapshot(bool enabled, bool soul_known, std::uint8_t job,
                                             std::uint8_t branch, std::uint8_t effective_level) const
     {
@@ -178,14 +190,10 @@ public:
             }
             for (std::uint8_t slot = 1u; slot < kMaxSlots; ++slot) {
                 const auto& entry = bags_[0][slot];
-                if (entry.quantity != 1u || entry.item_id == 0u)
+                if (!available_scroll(slot, entry.item_id))
                     continue;
                 const char* elem = ranged_slots::spellfletcher_scroll_element(entry.item_id);
-                if (elem[0] == '\0')
-                    continue;
-                const bool bound = out.scroll_bound && out.ranged.bag == 0u && out.ranged.inv_slot == slot;
-                if (!bound && entry.status != 0u)
-                    continue;
+                const bool bound = out.scroll_bound && out.ranged.inv_slot == slot;
                 out.owned_scrolls.push_back({0u, slot, entry.item_id, entry.quantity, entry.status, bound, elem});
             }
         } else if (ranged_slots::is_bladewheel(job, branch, effective_level)) {

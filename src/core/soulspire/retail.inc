@@ -38,6 +38,7 @@ constexpr Requirement required[] = {
     {"attach_equip_model", 1u << 18},
     {"model_part_add_mesh", 1u << 18},
     {"model_part_mark_sub_bone", 1u << 18},
+    {"bow_visibility", 1u << 18},
     {"model_mesh_draw", 1u << 18},
 };
 constexpr Profile profiles[] = {

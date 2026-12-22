@@ -155,6 +155,10 @@
       "group": "models",
       "capability": 18
     },
+    "bow_visibility": {
+      "group": "models",
+      "capability": 18
+    },
     "model_mesh_draw": {
       "group": "models",
       "capability": 18
