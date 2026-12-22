@@ -561,6 +561,10 @@ void sync_dynamic_spell_res_table(const std::uint8_t* observed_spell_res, std::u
         const std::uint16_t dsb_icon_v2 = 240u;
         std::memcpy(entry + 64u, &dsb_icon_v1, sizeof(dsb_icon_v1));
         std::memcpy(entry + 66u, &dsb_icon_v2, sizeof(dsb_icon_v2));
+        if (sp.icon_source > 0 && sp.icon_source < 512) {
+            const auto* source = g_spell_res_table_base + static_cast<std::size_t>(sp.icon_source) * 100u;
+            std::memcpy(entry + 64u, source + 64u, 4u);
+        }
         // Clear BLU-inherited requirements/range/AoE/cursor fields (SOUL-ACTION-002):
         // Self spells (0x01) use range=0, cursor=0x01; enemy/ally spells use range=12 (20y), cursor=0x0D/0x00.
         entry[68] = 0u;
@@ -580,11 +584,11 @@ void sync_dynamic_spell_res_table(const std::uint8_t* observed_spell_res, std::u
 // SOUL-ACTION-002: Consolidates magic_list_filter (0x22DAB9 -> 0x22DAC9: `cmp esi, 0x200; jl +0x64`).
 // Retail Magic::Populate gates all spell IDs >= 512 through Blue Magic set-spell checks even when
 // CanShowSpell (0x22CDE0) returns 1 and spell_res->Type is Black Magic. For active non-BLU dynamic
-// spells in the retail BLU range (512..735), jump to the add-row path (0x22DB35).
+// spells in the retail BLU range (512..767), jump to the add-row path (0x22DB35).
 // Otherwise the thunk replays the comparison and resumes at the original branch.
 std::uint8_t __stdcall should_bypass_magic_list_blu_check(std::uint32_t spell_id) noexcept
 {
-    if (engine().enabled() && spell_id >= 0x200u && spell_id < 0x2E0u &&
+    if (engine().enabled() && spell_id >= 0x200u && spell_id < 0x300u &&
         engine().is_dynamic_non_blu_spell_allowed(static_cast<std::uint16_t>(spell_id))) {
         engine().increment_hook_hit("magic_list_filter");
         return 1;

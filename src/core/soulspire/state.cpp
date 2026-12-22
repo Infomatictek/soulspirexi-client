@@ -779,12 +779,13 @@ bool EngineState::pair_to_soul_key(std::uint8_t job, std::uint8_t branch, std::s
     return true;
 }
 
-// SSDSB can precede the first identity packet. Match the server's wire
-// keys, which can differ from the display names in the client registry.
+// SSDSB can arrive before identity, so match server keys rather than display names.
 bool EngineState::matches_book_locked(std::string_view key) const
 {
     if (confirmed_empty_soul_ || (active_.effective_level && active_.effective_level < 10))
         return false;
+    if (key == "crimsonduelist")
+        return (!active_.job || active_.job == 5) && (!active_.known || active_.branch == 1);
     if (active_.job != 0 && active_.job != 4)
         return false;
     if (key == "astromancer")
@@ -1022,16 +1023,19 @@ VisibilityDecision EngineState::decide_visibility(ActionKind kind, std::uint16_t
 {
     std::lock_guard lock(mutex_);
     if (kind == ActionKind::Spell && action_id >= kTrustSpellBaseId && action_id <= kTrustSpellMaxId) {
-        // Legacy Trust spells (962..1017) are permanently hidden in SoulspireXI.
+        // Only server-authorized Soul Companions are visible in the Trust range.
         if (action_id > kTrustSpellLastSoulId)
             return VisibilityDecision::Hide;
-        // Soul Companion spells (896..961) are visible ONLY when server authorized.
         if (!companions_enabled_.load(std::memory_order_acquire))
             return VisibilityDecision::Hide;
         return companion_spells_.count(action_id) > 0 ? VisibilityDecision::Show : VisibilityDecision::Hide;
     }
     if (kind == ActionKind::Spell) {
-        const bool is_dynamic_slot = dynamic_spells_.count(action_id) > 0;
+        const auto slot = dynamic_spells_.find(action_id);
+        const bool is_dynamic_slot = slot != dynamic_spells_.end();
+        if (is_dynamic_slot && (slot->second.soul_key != dynamic_runtime_.soul_key ||
+            (active_.effective_level && active_.effective_level < slot->second.unlock_level)))
+            return VisibilityDecision::Hide;
         if (dynamic_runtime_.active) {
             for (const std::uint16_t allowed_id : dynamic_runtime_.allowed_spells) {
                 if (allowed_id == action_id)
@@ -1499,6 +1503,10 @@ bool EngineState::load_dynamic_spellbooks_json(std::string_view json_text)
                                     std::int64_t v = 37;
                                     if (!s.parse_int(v)) return false;
                                     rec.server_skill = static_cast<std::uint16_t>(v);
+                                } else if (fkey == "iconSource") {
+                                    std::int64_t v = 0;
+                                    if (!s.parse_int(v)) return false;
+                                    if (v > 0 && v < 512) rec.icon_source = static_cast<std::uint16_t>(v);
                                 } else if (fkey == "mpCost") {
                                     std::int64_t v = 0;
                                     if (!s.parse_int(v)) return false;
@@ -1668,9 +1676,10 @@ bool EngineState::is_dynamic_non_blu_spell_allowed(std::uint16_t spell_id) const
     const auto dit = dynamic_spells_.find(spell_id);
     if (dit == dynamic_spells_.end())
         return false;
-    // Only non-Blue Magic dynamic spells (e.g. Black/White/Dark Magic on repurposed >=512 slots)
-    // bypass FFXiMain's hardcoded `cmp esi, 0x200` retail ID-range checks for the Magic List and menu casting.
-    if (dit->second.client_magic_type == 6u)
+    // Only authorized non-Blue spells may bypass the menu's Blue Magic check for IDs >= 512.
+    if (dit->second.soul_key != dynamic_runtime_.soul_key ||
+        (active_.effective_level && active_.effective_level < dit->second.unlock_level) ||
+        dit->second.client_magic_type == 6u)
         return false;
     for (const std::uint16_t allowed_id : dynamic_runtime_.allowed_spells) {
         if (allowed_id == spell_id)
@@ -1692,6 +1701,8 @@ int EngineState::resolve_dynamic_spell_name(std::string_view name, int magic_typ
             to_lower_ascii(spell.name) != query)
             continue;
 
+        if (active_.effective_level && active_.effective_level < spell.unlock_level)
+            return -2;
         const auto& allowed = dynamic_runtime_.allowed_spells;
         return std::find(allowed.begin(), allowed.end(), spell_id) != allowed.end() ? spell_id : -2;
     }

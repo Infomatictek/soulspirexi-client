@@ -125,6 +125,7 @@ struct DynamicSpellEntry {
     std::uint16_t client_valid_targets = 1; // 0x01=Self, 0x05=Self/Party, 0x20=Enemy
     std::uint16_t server_skill = 37;        // 37 = Dark Magic
     std::uint16_t mp_cost = 0;
+    std::uint16_t icon_source = 0; // Native spell whose icon pair matches this effect.
     std::uint8_t client_cast_qsec = 4;
     std::uint8_t client_recast_qsec = 32;
     std::string soul_key;

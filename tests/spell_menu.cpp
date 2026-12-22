@@ -173,6 +173,29 @@ int main()
     assert(state.observe_ssdsb_frame(necro));
     activate(3,1,10);
     assert(!state.dynamic_spellbook_active());
+    assert(state.load_dynamic_spellbooks_json(R"({"spellbooks":[
+        {"canonicalKey":"necromancer","jobId":4,"branchId":3,"spells":[{"spellId":715,"name":"Raise Wight"}]},
+        {"canonicalKey":"crimsonduelist","jobId":5,"branchId":1,"spells":[
+        {"spellId":625,"name":"Briar Mantle","unlockLevel":10,"iconSource":251},
+        {"spellId":755,"name":"Garden of Thorns","unlockLevel":75}]}]})"));
+    activate(5,1,75);
+    const auto thorns = "active=1|soul=crimsonduelist|level=75|replace_base=0|allowed=625,755,715";
+    assert(state.observe_ssdsb_frame(thorns));
+    assert(state.all_dynamic_spells().size() == 2);
+    for (const auto& sp : state.all_dynamic_spells())
+        if (sp.spell_id == 625) assert(sp.icon_source == 251);
+    assert(state.decide_visibility(ActionKind::Spell, 54) == VisibilityDecision::Unmanaged);
+    assert(state.decide_visibility(ActionKind::Spell, 715) == VisibilityDecision::Hide);
+    assert(state.decide_visibility(ActionKind::Spell, 625) == VisibilityDecision::Show);
+    assert(state.resolve_dynamic_spell_name("Briar Mantle", 2) == 625);
+    assert(state.is_dynamic_non_blu_spell_allowed(755));
+    state.update_live_job_level(5, 10);
+    assert(state.decide_visibility(ActionKind::Spell, 755) == VisibilityDecision::Hide);
+    assert(!state.is_dynamic_non_blu_spell_allowed(755));
+    assert(state.resolve_dynamic_spell_name("Garden of Thorns", 2) == -2);
+    activate(5,2,75);
+    assert(!state.dynamic_spellbook_active() && !state.observe_ssdsb_frame(thorns));
+    assert(state.decide_visibility(ActionKind::Spell, 625) == VisibilityDecision::Hide);
     MagicRow row{};
     prepare_soul_spell(row, grant(22,1,363,15), 15);
     assert(row[10] == 4);
