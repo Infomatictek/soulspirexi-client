@@ -35,7 +35,7 @@ struct SavedBoneMatrixState {
 };
 thread_local SavedBoneMatrixState g_tls_saved_main_weapon_bone{};
 
-bool prepare_bow_pose(float* matrices, std::uint32_t idx_spine, std::uint16_t appearance,
+bool prepare_bow_pose(float* matrices, std::uint32_t idx_spine, std::uint32_t idx_chest, std::uint16_t appearance,
                       const std::uint32_t* target_bones, std::size_t target_count,
                       std::uint16_t os2_num_bones) noexcept
 {
@@ -45,8 +45,17 @@ bool prepare_bow_pose(float* matrices, std::uint32_t idx_spine, std::uint16_t ap
         os2_num_bones > kMaxSavedWeaponBones || g_tls_saved_main_weapon_bone.count)
         return false;
     const auto* fit = bow_carry::fit(target_bones, target_count, appearance);
+    if (!fit)
+        return false;
+    const float* chest = nullptr;
+    if (fit->root == bow_carry::kHumeFemaleGrip) {
+        if (!idx_chest || idx_chest >= 0xFFu || idx_chest == idx_spine ||
+            std::find(target_bones, target_bones + target_count, idx_chest) != target_bones + target_count)
+            return false;
+        chest = matrices + idx_chest * 16u;
+    }
     float back[16]{};
-    if (!fit || !bow_carry::pose(matrices + idx_spine * 16u, *fit, back))
+    if (!bow_carry::pose(matrices + idx_spine * 16u, chest, *fit, back))
         return false;
     const auto depth = bow_carry::string_depth(appearance, fit->root);
     // A few variants list extra body joints with negligible weights. Never
