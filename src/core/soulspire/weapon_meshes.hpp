@@ -1,5 +1,9 @@
 #pragma once
 
+#include "bow_carry.hpp"
+#include "state.hpp"
+
+#include <cstring>
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
@@ -9,6 +13,47 @@ namespace vanacore::soulspire::hooks {
 namespace {
 
 constexpr std::size_t kMaxSavedWeaponBones = 8u;
+struct SavedBoneMatrixEntry {
+    float* target = nullptr;
+    float  saved[16]{};
+};
+struct SavedBoneMatrixState {
+    std::size_t          count = 0;
+    SavedBoneMatrixEntry entries[kMaxSavedWeaponBones]{};
+};
+thread_local SavedBoneMatrixState g_tls_saved_main_weapon_bone{};
+
+bool prepare_bow_pose(float* matrices, std::uint32_t idx_spine, std::uint32_t root,
+                      const std::uint32_t* target_bones, std::size_t target_count,
+                      std::uint16_t os2_num_bones) noexcept
+{
+    // Never guess a bone for an unsupported mesh. Restore the original
+    // matrices immediately after this draw, before any other mesh uses them.
+    float back[16]{};
+    if (!idx_spine || idx_spine == 0xFFu || !target_count || os2_num_bones > kMaxSavedWeaponBones ||
+        !bow_carry::pose(matrices + idx_spine * 16u, back))
+        return false;
+    // The string and limbs use different bone tables. Move both relative
+    // to the same ranged root, preserving the offsets between the joints.
+    if (!root || root == 0xFFu || root == idx_spine)
+        return false;
+    float carried[kMaxSavedWeaponBones][16]{};
+    for (std::size_t i = 0; i < target_count; ++i) {
+        auto& saved = g_tls_saved_main_weapon_bone.entries[i];
+        saved.target = matrices + target_bones[i] * 16u;
+        std::memcpy(saved.saved, saved.target, sizeof saved.saved);
+        float relative[16]{};
+        if (!compute_local_rigid_delta(saved.saved, matrices + root * 16u, relative) ||
+            !apply_local_rigid_delta(relative, back, carried[i]))
+            return false;
+    }
+    for (std::size_t i = 0; i < target_count; ++i) {
+        std::memcpy(g_tls_saved_main_weapon_bone.entries[i].target, carried[i], sizeof carried[i]);
+        ++g_tls_saved_main_weapon_bone.count;
+    }
+    return true;
+}
+
 struct HolsteredCrossCache {
     bool          has_x = false;
     bool          locked = false;
