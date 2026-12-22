@@ -327,6 +327,7 @@ std::uintptr_t         g_model_mesh_draw_resume = 0;
 //   0x7A = Sub weapon bone (wep1: e.g. Hume F bone 96, Hume M 20, Elvaan M 94, Elvaan F 48, Taru 67, Mithra 107, Galka 97)
 //   0x7F = Left-hand attachment locator (diagnostic reference)
 constexpr std::int32_t kSk2TagSpineBone      = 0x01;
+constexpr std::int32_t kSk2TagChestBone      = 0x07;
 constexpr std::int32_t kSk2TagMainWeaponBone = 0x72;
 constexpr std::int32_t kSk2TagSubWeaponBone  = 0x7A;
 constexpr std::int32_t kSk2TagLeftHandBone   = 0x7F;
@@ -1975,6 +1976,8 @@ void soul_pre_mesh_draw_swap_impl(void* model_part, void* mesh, bool hidden = fa
         return;
 
     const std::uint32_t idx_spine = g_orig_lookup_bone_index(model_part, nullptr, kSk2TagSpineBone) & 0xFFu;
+    if (bow_owner && (!idx_spine || idx_spine == 0xFFu))
+        return;
 
     // Ensure b0, 0x7A, and 0x01 remain marked active for CXiModelPart::UpdateSkeleton even if no
     // vanilla sub-namespace OS2 mesh is attached to this model_part.
@@ -2005,7 +2008,18 @@ void soul_pre_mesh_draw_swap_impl(void* model_part, void* mesh, bool hidden = fa
         return;
 
     if (bow_owner) {
-        if (!prepare_bow_pose(matrices, idx_spine, bow.appearance, target_bones, target_count, os2_num_bones))
+        // Only the Hume female bow needs the rib cage. Leave projectile
+        // meshes and the other races' bone activation masks alone.
+        std::uint32_t idx_chest = 0;
+        const auto* fit = bow_carry::fit(target_bones, target_count, bow.appearance);
+        if (!fit)
+            return;
+        if (fit->root == bow_carry::kHumeFemaleGrip) {
+            idx_chest = g_orig_lookup_bone_index(model_part, nullptr, kSk2TagChestBone) & 0xFFu;
+            if (active_bones && idx_chest > 0u && idx_chest < 0xFFu)
+                active_bones[idx_chest] |= 0x80u;
+        }
+        if (!prepare_bow_pose(matrices, idx_spine, idx_chest, bow.appearance, target_bones, target_count, os2_num_bones))
             return;
         engine().increment_hook_hit("model_mesh_draw");
         return;
