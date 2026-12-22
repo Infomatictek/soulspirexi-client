@@ -779,8 +779,7 @@ bool EngineState::pair_to_soul_key(std::uint8_t job, std::uint8_t branch, std::s
     return true;
 }
 
-// SSDSB can precede the first identity packet. Match the server's wire
-// keys, which can differ from the display names in the client registry.
+// SSDSB can arrive before identity, so match server keys rather than display names.
 bool EngineState::matches_book_locked(std::string_view key) const
 {
     if (confirmed_empty_soul_ || (active_.effective_level && active_.effective_level < 10))
@@ -1024,10 +1023,9 @@ VisibilityDecision EngineState::decide_visibility(ActionKind kind, std::uint16_t
 {
     std::lock_guard lock(mutex_);
     if (kind == ActionKind::Spell && action_id >= kTrustSpellBaseId && action_id <= kTrustSpellMaxId) {
-        // Legacy Trust spells (962..1017) are permanently hidden in SoulspireXI.
+        // Only server-authorized Soul Companions are visible in the Trust range.
         if (action_id > kTrustSpellLastSoulId)
             return VisibilityDecision::Hide;
-        // Soul Companion spells (896..961) are visible ONLY when server authorized.
         if (!companions_enabled_.load(std::memory_order_acquire))
             return VisibilityDecision::Hide;
         return companion_spells_.count(action_id) > 0 ? VisibilityDecision::Show : VisibilityDecision::Hide;
@@ -1678,8 +1676,7 @@ bool EngineState::is_dynamic_non_blu_spell_allowed(std::uint16_t spell_id) const
     const auto dit = dynamic_spells_.find(spell_id);
     if (dit == dynamic_spells_.end())
         return false;
-    // Only non-Blue Magic dynamic spells (e.g. Black/White/Dark Magic on repurposed >=512 slots)
-    // bypass FFXiMain's hardcoded `cmp esi, 0x200` retail ID-range checks for the Magic List and menu casting.
+    // Only authorized non-Blue spells may bypass the menu's Blue Magic check for IDs >= 512.
     if (dit->second.soul_key != dynamic_runtime_.soul_key ||
         (active_.effective_level && active_.effective_level < dit->second.unlock_level) ||
         dit->second.client_magic_type == 6u)
