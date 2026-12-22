@@ -396,6 +396,8 @@ inline void check_bow_carry()
     check(bow_carry::model(50) && bow_carry::model(86) && !bow_carry::model(0) &&
           !bow_carry::model(57) && !bow_carry::model(256), "ignore empty, firearm and paired pistol models");
     st.upsert_peer_soul(301, 11, 3, 0, 10);
+    check(st.should_carry_bow(300, 12, true) && !st.should_carry_bow(301, 12, true),
+          "only the local Spellfletcher has the equipped ready stance");
     check(st.should_carry_bow(301, 12) && !st.should_carry_bow(301, 120011), "only current Spellfletcher peers");
     auto action = [&](unsigned category, std::uint32_t arg, std::uint64_t now) {
         std::uint8_t packet[16]{};
@@ -405,17 +407,25 @@ inline void check_bow_carry()
         packets::on_incoming(st, 0x028, packet, sizeof packet, now);
     };
     action(12, 0x676C6163u, 50);
+    check(!st.should_carry_bow(300, 60, true), "yield the ready bow during the native draw");
     check(!st.should_carry_bow(300, 60) && st.should_carry_bow(301, 60), "draw only frees the firing actor's bow");
     action(2, 0x676C6873u, 500);
+    check(!st.should_carry_bow(300, 1299, true) && st.should_carry_bow(300, 1300, true) &&
+          !st.should_carry_bow(300, 1300), "resume the hand during follow-through without stowing");
     check(!st.should_carry_bow(300, 600) && st.should_carry_bow(300, 2500), "return after ranged recovery");
     action(12, 0x676C7073u, 2600);
+    check(!st.should_carry_bow(300, 2799, true) && st.should_carry_bow(300, 2800, true),
+          "interrupted shot recovers to low ready");
     check(st.should_carry_bow(300, 4600), "interruption ends the draw");
-    st.set_active_soul(300, 11, 1, 75, true, "test", 4700);
-    check(!st.should_carry_bow(300, 4701), "no carry on other Ranger branches");
-    st.set_active_soul(300, 11, 3, 9, true, "test", 4800);
-    check(!st.should_carry_bow(300, 4801), "no carry below Soul unlock");
+    action(3, 1, 4600);
+    check(!st.should_carry_bow(300, 5500, true), "weapon skills retain their full recovery");
+    check(st.should_carry_bow(300, 6600, true), "ready after skill");
+    st.set_active_soul(300, 11, 1, 75, true, "test", 6700);
+    check(!st.should_carry_bow(300, 6701) && !st.should_carry_bow(300, 6701, true), "no carry on other Ranger branches");
+    st.set_active_soul(300, 11, 3, 9, true, "test", 6800);
+    check(!st.should_carry_bow(300, 6801) && !st.should_carry_bow(300, 6801, true), "no carry below Soul unlock");
     st.reset_session();
-    check(!st.should_carry_bow(301, 4900), "remove peer carry on zoning");
+    check(!st.should_carry_bow(301, 6900), "remove peer carry on zoning");
     using namespace vanacore::soulspire::hooks;
     constexpr std::uint32_t arrow[] = {80}, limbs[] = {82,78,81,80}, wrong[] = {78,79,80,81};
     float matrices[108 * 16]{};
@@ -425,6 +435,8 @@ inline void check_bow_carry()
     }
     float* spine = matrices + 3 * 16;
     spine[12] = 4.f; spine[13] = 3.f; spine[14] = 2.f;
+    float* bowPalm = matrices + 52 * 16;
+    bowPalm[12] = .48f; bowPalm[13] = -1.08f; bowPalm[14] = .25f;
     auto* chest = matrices + 28 * 16;
     // Tag 7 is oriented up, back, right. The waist is behind the rib
     // cage in idle and underneath it when leaning into a stride.
@@ -481,6 +493,15 @@ inline void check_bow_carry()
     check(!std::memcmp(original, matrices, sizeof matrices) && !g_tls_saved_main_weapon_bone.count,
           "restore the original shot and arrow matrices byte for byte");
     constexpr std::uint32_t small[] = {45,47,48,49};
+    check(!prepare_bow_pose(matrices, 3, 0, 37, limbs, 4, 4, 67) &&
+          !prepare_bow_pose(matrices, 3, 0, 37, small, 4, 4, 52) &&
+          !prepare_bow_pose(matrices, 3, 0, 37, arrow, 1, 1, 52),
+          "do not attach to the string hand, another race, or the projectile");
+    check(prepare_bow_pose(matrices, 3, 0, 37, limbs, 4, 4, 52) &&
+          std::equal(grip + 12, grip + 15, bowPalm + 12) && grip[0] == .9f && straight(-.25f, .412f),
+          "low ready rests the string and anchors to the native firing palm");
+    g_tls_saved_main_weapon_bone.restore();
+    check(!std::memcmp(original, matrices, sizeof matrices), "hand placement leaves the next native shot intact");
     check(prepare_bow_pose(matrices, 3, 0, 86, small, 4, 4) && point(49, -.245f, -.709f, 1) < 3.29f,
           "Tarutaru lower limb clears the ground on the asymmetric longbow");
     g_tls_saved_main_weapon_bone.restore();

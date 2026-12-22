@@ -37,7 +37,7 @@ thread_local SavedBoneMatrixState g_tls_saved_main_weapon_bone{};
 
 bool prepare_bow_pose(float* matrices, std::uint32_t idx_spine, std::uint32_t idx_chest, std::uint16_t appearance,
                       const std::uint32_t* target_bones, std::size_t target_count,
-                      std::uint16_t os2_num_bones) noexcept
+                      std::uint16_t os2_num_bones, std::uint32_t bow_hand = 0) noexcept
 {
     // Never guess a bone for an unsupported mesh. Restore the original
     // matrices immediately after this draw, before any other mesh uses them.
@@ -47,16 +47,20 @@ bool prepare_bow_pose(float* matrices, std::uint32_t idx_spine, std::uint32_t id
     const auto* fit = bow_carry::fit(target_bones, target_count, appearance);
     if (!fit)
         return false;
-    const float* chest = nullptr;
-    if (fit->root == bow_carry::kHumeFemaleGrip) {
+    float back[16]{};
+    if (bow_hand) {
+        if (fit->root != bow_carry::kHumeFemaleGrip || bow_hand != bow_carry::kHumeFemaleBowHand ||
+            bow_hand == idx_spine || !bow_carry::in_hand(matrices + bow_hand * 16u, back))
+            return false;
+    } else if (fit->root == bow_carry::kHumeFemaleGrip) {
         if (!idx_chest || idx_chest >= 0xFFu || idx_chest == idx_spine ||
             std::find(target_bones, target_bones + target_count, idx_chest) != target_bones + target_count)
             return false;
-        chest = matrices + idx_chest * 16u;
-    }
-    float back[16]{};
-    if (!bow_carry::pose(matrices + idx_spine * 16u, chest, *fit, back))
+        if (!bow_carry::pose(matrices + idx_spine * 16u, matrices + idx_chest * 16u, *fit, back))
+            return false;
+    } else if (!bow_carry::pose(matrices + idx_spine * 16u, nullptr, *fit, back)) {
         return false;
+    }
     const auto depth = bow_carry::string_depth(appearance, fit->root);
     // A few variants list extra body joints with negligible weights. Never
     // move those joints, even for the duration of this draw.

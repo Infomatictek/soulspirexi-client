@@ -101,7 +101,11 @@ bool observe_zone_or_action(EngineState& st, std::uint16_t id, const std::uint8_
         const auto arg = (read_u32_le(data + 10) >> 6) | (static_cast<std::uint32_t>(data[14]) << 26);
         if (category == 12 || category == 2 || category == 3) {
             const bool drawing = category == 12 && arg != 0x676C7073u; // RangedInterrupt
-            st.note_bow_action(read_u32_le(data + 5), now_ms + (drawing ? 12000u : 2000u));
+            // The back must wait for the entire release. A hidden bow can
+            // rejoin the hand during follow-through. Visible draws always win.
+            const auto back = drawing ? 12000u : 2000u;
+            const auto hand = category == 2 ? 800u : (category == 12 && !drawing ? 200u : back);
+            st.note_bow_action(read_u32_le(data + 5), now_ms + back, now_ms + hand);
         }
         return true;
     }
