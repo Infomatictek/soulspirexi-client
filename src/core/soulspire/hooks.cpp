@@ -2,7 +2,6 @@
 #include "flintlock_models.hpp"
 #include "hooks.hpp"
 #include "ranged_slots.hpp"
-#include "scroll_menu.hpp"
 #include "bow_carry.hpp"
 #include "weapon_meshes.hpp"
 #include "spell_menu.hpp"
@@ -62,8 +61,7 @@ constexpr char kPatMenuWindKeyItem[]       = "0F BF 44 24 04 83 C0 FD 56 83 F8 1
 constexpr char kPatCanEquipInSlot[]        = "E8 ?? ?? ?? ?? 84 C0 75 24 FE 8E B3 01 00 00 5F 5E 5D 32 C0 5B 83 C4 10";
 constexpr char kPatSubWeaponEquip[]        = "68 8B 00 00 00 E8 ?? ?? ?? ?? E9 D7 00 00 00 8A 44 24 10 84 C0 0F 84 DD";
 // Same KmItem::Sort prologue as itemlist.cpp. Patch only the Equipment caller.
-constexpr char kPatItemSort[] = "A1 ?? ?? ?? ?? 83 EC 08 85 C0 53 55 56 57 8B D1 0F 84 ?? ?? ?? ?? 8B 44 24 1C 8B 5C 24 20 89 42 10 "
-                                "8A 44 24 28 84 C0 89 5A 0C";
+constexpr char kPatEquipmentScrollRow[] = "53 8B 5C 24 0C 56 57 8B 83 D0 14 00 00 8B F1 85 C0 0F 84 88 01 00 00 66 83 38 00 0F 84 7E 01 00 00 8B 83 D8 14 00 00 85 C0 0F 84 70 01 00 00 66 83 38 00 0F 84 66 01 00 00 8B 06 FF 50 54";
 constexpr char kPatSubMenuFilter[]         = "85 46 F4 74 5F 8B 42 0C 33 DB 8A 5C 10 18 8D 04 C0 8D 04 C0 03 D8 66 89";
 constexpr char kPatSub2HMainEquip[]        = "68 99 00 00 00 E8 ?? ?? ?? ?? 8A 8E B3 01 00 00 FE C9 88 8E B3 01 00 00";
 constexpr char kPatGetInventoryItem[]      = "8B 15 ?? ?? ?? ?? 85 D2 75 03 33 C0 C3 8B 44 24 04 8B 4C 24 08 56 8B F1";
@@ -73,6 +71,7 @@ constexpr char kPatAttachEquipModel[]      = "8A 44 24 10 53 8B 5C 24 0C 55 C1 F
 constexpr char kPatModelPartAddMesh[]      = "E8 ?? ?? ?? ?? 8B 0E E8 ?? ?? ?? ?? 6A 00 8D 4C 24 14 E8 ?? ?? ?? ?? 8B";
 constexpr char kPatModelPartMarkSubBone[]  = "6A 7F 8B CB E8 ?? ?? ?? ?? 85 C0 74 04 C6 04 38 80 6A 7E 8B CB E8";
 constexpr char kPatMeshVfn28[]             = "8B 41 08 85 C0 74 49 8B 0D ?? ?? ?? ?? 50 E8 ?? ?? ?? ?? 85 C0 74 39 33 C9 66 39 48 40";
+constexpr char kPatBowVisibility[]         = "8B 46 0C 85 C0 75 50 8B 16 8B CE FF 52 2C 85 C0 74 28 8B 4E 18";
 constexpr char kPatModelMeshDraw[]         = "8B 54 24 24 55 52 8B 54 24 34 53 52 FF 50 1C 8B 3F 83 C7 04 8B 37 85 F6";
 
 // Disambiguators for magic vs ability row name/desc/icon (both share similar surrounding code):
@@ -217,11 +216,10 @@ CallPatch g_ability_filter_call_patch{};
 JumpPatch g_menu_spell_elig_patch{};
 CallPatch g_item_job_patch{};
 CallPatch g_compare_equipment_patch{};
-CallPatch g_equipment_sort_patch{};
 CallPatch g_confirm_equipment_patch{};
-using ItemSortFn = void(__fastcall*)(std::uint8_t*, void*, int, int, int, int);
-ItemSortFn g_orig_equipment_sort = nullptr;
-unsigned g_item_table_offset = 0;
+JumpPatch g_equipment_row_patch{};
+std::uintptr_t g_row_stock = 0;
+std::uintptr_t g_row_visible = 0;
 CallPatch g_tooltip_jobs_patch{};
 CallPatch g_full_job1_patch{};
 CallPatch g_full_job2_patch{};
@@ -240,6 +238,8 @@ JumpPatch g_sub_2h_main_equip_patch{};
 JumpPatch g_pc_sub_model_resolve_patch{};
 JumpPatch g_attach_equip_model_patch{};
 JumpPatch g_model_mesh_draw_patch{};
+JumpPatch g_bow_visibility_patch{};
+std::uintptr_t g_bow_visibility_resume = 0;
 
 std::uintptr_t g_orig_magic_name = 0;
 std::uintptr_t g_orig_magic_desc = 0;
@@ -1486,15 +1486,39 @@ std::uintptr_t unique_call_to(std::uintptr_t begin, std::uintptr_t end, std::uin
     return result;
 }
 
-void __fastcall hook_equipment_sort(std::uint8_t* store, void* edx, int mask, int key, int arg, int flag)
+// The Ranged filter has already included these rows. The Equipment
+// colour callback would return transparent before comparing eligibility
+// because spell scrolls have no equipment level or slot fields.
+bool __stdcall soul_show_scroll_row(const std::uint8_t* controller, const std::uint8_t* row,
+                                    const std::uint8_t* parsed) noexcept
 {
-    g_orig_equipment_sort(store, edx, mask, key, arg, flag);
-    if (mask != 4 || key != 2 || arg != 0x12 || flag != 0 || !engine().enabled())
-        return;
-    const auto soul = engine().active_soul();
-    if (soul.known && ranged_slots::is_spellfletcher(soul.job, soul.branch, soul.effective_level) &&
-        scroll_menu::include_scrolls(store, g_item_table_offset, engine().ranged_equipment()))
-        engine().increment_hook_hit("equipment_scroll_list");
+    if (!row || !parsed || !engine().show_scroll_row(read_u32_le(controller + 0x10), row[2],
+                                                     read_u16_le(parsed + 0x14B0)))
+        return false;
+    engine().increment_hook_hit("equipment_scroll_list");
+    return true;
+}
+
+__declspec(naked) void thunk_equipment_row()
+{
+    __asm {
+        push ebx
+        mov ebx, [esp + 0x0C]
+        push esi
+        push edi
+        mov esi, ecx
+        mov eax, [esp + 0x10]
+        push ebx
+        push eax
+        push esi
+        call soul_show_scroll_row
+        mov ecx, esi
+        test al, al
+        jnz show_scroll
+        jmp dword ptr [g_row_stock]
+    show_scroll:
+        jmp dword ptr [g_row_visible]
+    }
 }
 
 std::uint8_t __stdcall soul_classify_menu_candidate(std::uint32_t item_id, std::uint32_t mask) noexcept
@@ -1969,14 +1993,14 @@ bool read_weapon_bones(void* mesh, bool bow_owner, std::uint32_t idx_spine, std:
     return true;
 }
 
-void soul_pre_mesh_draw_swap_impl(void* model_part, void* mesh) noexcept
+void soul_pre_mesh_draw_swap_impl(void* model_part, void* mesh, bool hidden = false) noexcept
 {
     g_tls_saved_main_weapon_bone.count = 0;
     if (!engine().enabled() || g_orig_lookup_bone_index == nullptr)
         return;
     void* actor = nullptr;
     std::uint32_t bow_owner = 0;
-    if (!find_weapon_actor(model_part, mesh, actor, bow_owner))
+    if (!find_weapon_actor(model_part, mesh, actor, bow_owner) || (hidden && !bow_owner))
         return;
     if (bow_owner) {
         std::uint32_t current_id = 0, status = 0;
@@ -2028,13 +2052,23 @@ void soul_pre_mesh_draw_swap_impl(void* model_part, void* mesh) noexcept
         if (!idx_spine || idx_spine == 0xFFu || !target_count || os2_num_bones > kMaxSavedWeaponBones ||
             !bow_carry::pose(matrices + idx_spine * 16u, back))
             return;
+        // The string and limbs use different bone tables. Move both relative
+        // to the same ranged root, preserving the offsets between the joints.
+        const auto root = g_orig_lookup_bone_index(model_part, nullptr, 0x68) & 0xFFu;
+        if (!root || root == 0xFFu || root == idx_spine)
+            return;
+        float carried[kMaxSavedWeaponBones][16]{};
         for (std::size_t i = 0; i < target_count; ++i) {
             auto& saved = g_tls_saved_main_weapon_bone.entries[i];
             saved.target = matrices + target_bones[i] * 16u;
             std::memcpy(saved.saved, saved.target, sizeof saved.saved);
+            float relative[16]{};
+            if (!compute_local_rigid_delta(saved.saved, matrices + root * 16u, relative) ||
+                !apply_local_rigid_delta(relative, back, carried[i]))
+                return;
         }
         for (std::size_t i = 0; i < target_count; ++i) {
-            std::memcpy(g_tls_saved_main_weapon_bone.entries[i].target, back, sizeof back);
+            std::memcpy(g_tls_saved_main_weapon_bone.entries[i].target, carried[i], sizeof carried[i]);
             ++g_tls_saved_main_weapon_bone.count;
         }
         engine().increment_hook_hit("model_mesh_draw");
@@ -2270,16 +2304,51 @@ void __stdcall soul_post_mesh_draw_restore() noexcept
     g_tls_saved_main_weapon_bone.count = 0;
 }
 
+// The stock render loop skips hidden ranged meshes before the draw hook.
+// Prepare only a registered, currently eligible idle bow. Leave the native
+// visibility field untouched and restore its bones in the normal post-draw.
+bool __stdcall soul_prepare_hidden_bow(void* model_part, void* mesh) noexcept
+{
+    __try {
+        soul_pre_mesh_draw_swap_impl(model_part, mesh, true);
+        return g_tls_saved_main_weapon_bone.count != 0;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        soul_post_mesh_draw_restore();
+        return false;
+    }
+}
+
+__declspec(naked) void thunk_bow_visibility()
+{
+    __asm {
+        mov eax, [esi + 0x0C]
+        cmp eax, 1
+        jne stock
+        mov ecx, [esp + 0x1C]
+        push esi
+        push ecx
+        call soul_prepare_hidden_bow
+        movzx eax, al
+        xor eax, 1
+    stock:
+        test eax, eax
+        jmp dword ptr [g_bow_visibility_resume]
+    }
+}
+
 __declspec(naked) void thunk_model_mesh_draw()
 {
     __asm {
         push eax
         push ecx
         push edx
+        cmp dword ptr [ecx + 0x0C], 0
+        jne prepared
         mov edx, dword ptr [esp + 0x30]
         push ecx
         push edx
         call soul_pre_mesh_draw_swap
+    prepared:
         pop edx
         pop ecx
         pop eax
@@ -2317,18 +2386,11 @@ std::uintptr_t scan_in_module(HMODULE mod, const char* pattern, std::uintptr_t a
 }
 
 template<typename InstallCall>
-void install_equipment_menu(HMODULE ffxi, std::uintptr_t sub_weap_at, std::uintptr_t sub_menu_at,
-                            bool w_can_equip, InstallCall& install_call, std::vector<HookStatus>& statuses)
+void install_equipment_menu(HMODULE ffxi, bool w_can_equip, InstallCall& install_call,
+                            std::vector<HookStatus>& statuses)
 {
     const auto base = reinterpret_cast<std::uintptr_t>(ffxi);
     bool ambiguous = false;
-    const auto sort_at = scan::find(ffxi, kPatItemSort);
-    if (sub_weap_at && sort_at && sub_menu_at > sort_at && sub_menu_at - sort_at < 0x300 && w_can_equip) {
-        g_item_table_offset = scroll_menu::table_offset(reinterpret_cast<const std::uint8_t*>(sub_menu_at + 22));
-        const auto caller = unique_call_to(sub_weap_at - 0x700, sub_weap_at, sort_at, ambiguous);
-        install_call("equipment_scroll_list", "weapons", g_item_table_offset ? caller : 0,
-                     g_equipment_sort_patch, reinterpret_cast<void*>(&hook_equipment_sort), 0u, g_orig_equipment_sort);
-    }
     // Some builds check general equipment eligibility again just before
     // CanEquipItemInSlot. Reuse the list colour decision at that same call.
     if (w_can_equip && g_orig_compare_equipment) {
@@ -2345,6 +2407,24 @@ void install_equipment_menu(HMODULE ffxi, std::uintptr_t sub_weap_at, std::uintp
                                 static_cast<std::uint32_t>(slot_call - base), true, 0, "via can_equip_in_slot"});
         }
     }
+    // Only accept the known colour routine with our compare at its tail.
+    const auto row = scan::find(ffxi, kPatEquipmentScrollRow);
+    const bool verified = row && w_can_equip && g_confirm_equipment_patch.site &&
+                          reinterpret_cast<std::uintptr_t>(g_compare_equipment_patch.site) == row + 0x186;
+    if (verified) {
+        g_row_stock = row + 7;     // original equipment metadata checks
+        g_row_visible = row + 57;  // keep bag, selection, equipped colour and comparison
+    }
+    const bool installed = verified && g_equipment_row_patch.install(row, reinterpret_cast<void*>(&thunk_equipment_row));
+    HookStatus st{};
+    st.id = "equipment_scroll_list";
+    st.group = "weapons";
+    st.owner = "soulspire";
+    st.disposition = "migrated";
+    st.rva = row ? static_cast<std::uint32_t>(row - base) : 0u;
+    st.installed = installed;
+    st.detail = installed ? "native equipment row installed" : "equipment row unavailable";
+    statuses.push_back(st);
 }
 
 } // namespace
@@ -2709,7 +2789,7 @@ void install_if_ready()
                                           reinterpret_cast<void*>(&thunk_sub_weapon_equip), sub_weap_at);
 
     std::uintptr_t sub_menu_at = scan::find(ffxi, kPatSubMenuFilter);
-    install_equipment_menu(ffxi, sub_weap_at, sub_menu_at, w_can_equip, install_call, statuses);
+    install_equipment_menu(ffxi, w_can_equip, install_call, statuses);
     if (sub_menu_at != 0) {
         g_sub_menu_allow_resume = sub_menu_at + 5u;
         g_sub_menu_skip_resume  = sub_menu_at + 0x64u;
@@ -2806,11 +2886,19 @@ void install_if_ready()
     const bool w_mesh_draw = install_jump("model_mesh_draw", "weapons", kPatModelMeshDraw, g_model_mesh_draw_patch,
                                           reinterpret_cast<void*>(&thunk_model_mesh_draw), mesh_draw_at);
 
-    if (g_orig_lookup_bone_index && mesh_vfn28_at && w_attach && w_add_mesh && w_mesh_draw)
+    const bool mesh_ready = g_orig_lookup_bone_index && mesh_vfn28_at && w_attach && w_add_mesh && w_mesh_draw;
+    const auto visibility = scan::find(ffxi, kPatBowVisibility);
+    if (mesh_ready && visibility && visibility + 0x48 == mesh_draw_at) {
+        g_bow_visibility_resume = visibility + 5;
+        std::uintptr_t installed_at = 0;
+        install_jump("bow_visibility", "weapons", kPatBowVisibility, g_bow_visibility_patch,
+                     reinterpret_cast<void*>(&thunk_bow_visibility), installed_at);
+    }
+    if (mesh_ready && g_bow_visibility_patch.site)
         caps |= kCapWeaponOffhandBone;
 
-    log::write(L"Soulspire: native Ranged scroll list %ls (table +0x%X), shared confirmation %ls",
-               g_equipment_sort_patch.site ? L"installed" : L"unavailable", g_item_table_offset,
+    log::write(L"Soulspire: native Ranged scroll display %ls, shared confirmation %ls",
+               g_equipment_row_patch.site ? L"installed" : L"unavailable",
                g_confirm_equipment_patch.site ? L"installed" : L"stock");
     retail::reconcile(statuses, caps);
     std::uint32_t ok_count = 0;
@@ -2841,7 +2929,7 @@ void uninstall()
     g_menu_spell_elig_patch.uninstall();
     g_item_job_patch.uninstall();
     g_tooltip_jobs_patch.uninstall();
-    g_equipment_sort_patch.uninstall();
+    g_equipment_row_patch.uninstall();
     g_confirm_equipment_patch.uninstall();
     g_compare_equipment_patch.uninstall();
     g_search_encode_patch.uninstall();
@@ -2865,6 +2953,7 @@ void uninstall()
     g_sub_2h_main_equip_patch.uninstall();
     g_pc_sub_model_resolve_patch.uninstall();
     g_attach_equip_model_patch.uninstall();
+    g_bow_visibility_patch.uninstall();
     g_model_mesh_draw_patch.uninstall();
     g_res_mgr_slot = nullptr;
     g_orig_resolve_resource = nullptr;

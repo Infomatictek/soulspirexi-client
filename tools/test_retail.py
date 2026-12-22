@@ -12,7 +12,7 @@ class RetailTests(unittest.TestCase):
                      'Soulspire: loaded 66 Soul identities from test (hash=abc)',
                      'Soulspire: retail adapter dec26 (offline validation)']
         self.hooks = [f'Soulspire hook [{name}] (test): OK' for name in qa.CONFIG['features']]
-        self.end = ['Soulspire: VanaCore-native hooks ready (39/39 active, caps=0x3F7FFF)']
+        self.end = ['Soulspire: VanaCore-native hooks ready (40/40 active, caps=0x3F7FFF)']
 
     def audit(self, lines, known=True):
         with patch.object(qa,'identify',return_value=(self.profile,self.profile if known else None)), \
@@ -28,9 +28,9 @@ class RetailTests(unittest.TestCase):
         self.assertGreater(overlay.index('soulspire::on_frame();'), overlay.index('buttons::on_frame();'))
 
     def test_historical_regression(self):
-        hooks = [h for h in self.hooks if '[equipment_scroll_list]' not in h and '[confirm_equipment_eligibility]' not in h and not any('['+k+']' in h for k,v in qa.CONFIG['layout'].items() if 'callee' in v)]
+        hooks = [h for h in self.hooks if '[bow_visibility]' not in h and '[equipment_scroll_list]' not in h and '[confirm_equipment_eligibility]' not in h and not any('['+k+']' in h for k,v in qa.CONFIG['layout'].items() if 'callee' in v)]
         result = self.audit(self.head+hooks+['Soulspire: VanaCore-native hooks ready (30/30 active, caps=0x3F7FFD)'])
-        self.assertEqual((30,39,'0x2'),(result['active'],result['required'],result['missingCapabilities']))
+        self.assertEqual((30,40,'0x2'),(result['active'],result['required'],result['missingCapabilities']))
         self.assertFalse(result['startupPassed'])
 
     def test_startup_is_not_certification(self):
@@ -48,7 +48,7 @@ class RetailTests(unittest.TestCase):
                 self.assertFalse(self.audit(self.head + lines + self.end)['startupPassed'])
 
     def test_equipment_list_and_confirmation_are_required(self):
-        for name in ('equipment_scroll_list', 'confirm_equipment_eligibility'):
+        for name in ('bow_visibility', 'equipment_scroll_list', 'confirm_equipment_eligibility'):
             with self.subTest(name=name):
                 hooks = [line for line in self.hooks if f'[{name}]' not in line]
                 report = self.audit(self.head + hooks + self.end)
@@ -57,7 +57,7 @@ class RetailTests(unittest.TestCase):
 
     def test_failed_menu_hook_and_missing_capability(self):
         hooks = [h.replace('OK', 'FAIL') if '[menuwind_key_item]' in h else h for h in self.hooks]
-        summary = self.end[0].replace('39/39', '38/38').replace('3F7FFF', '3E7FFF')
+        summary = self.end[0].replace('40/40', '39/39').replace('3F7FFF', '3E7FFF')
         result = self.audit(self.head + hooks + [summary])
         self.assertFalse(result['startupPassed'])
         self.assertEqual('0x10000', result['missingCapabilities'])

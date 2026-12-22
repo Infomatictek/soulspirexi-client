@@ -3,7 +3,6 @@
 #include "../soulspire/packets.hpp"
 #include "../soulspire/ranged_slots.hpp"
 #include "../soulspire/state.hpp"
-#include "../soulspire/scroll_menu.hpp"
 #include "../soulspire/bow_carry.hpp"
 
 #include <cstdint>
@@ -390,6 +389,10 @@ inline void check_bow_carry()
     emit_item_assign_test(st, 0x020, 0, 4, 17152, 1, 0, 10);
     emit_equip_slot_test(st, 0, 0, 4, 11);
     check(st.should_carry_bow(300, 12), "Spellfletcher carries Main bow without requiring a scroll");
+    emit_item_assign_test(st, 0x020, 0, 4, 17167, 1, 5, 12);
+    check(!st.should_carry_bow(300, 12), "slot reuse invalidates the previous bow binding");
+    emit_equip_slot_test(st, 0, 0, 4, 13);
+    check(st.should_carry_bow(300, 13) && bow_carry::model(37), "Royal Archer's Longbow is eligible while idle");
     check(bow_carry::model(50) && bow_carry::model(86) && !bow_carry::model(0) &&
           !bow_carry::model(57) && !bow_carry::model(256), "ignore empty, firearm and paired pistol models");
     st.upsert_peer_soul(301, 11, 3, 0, 10);
@@ -428,45 +431,29 @@ inline void check_bow_carry()
 inline void check_native_scroll_menu()
 {
     using namespace vanacore::soulspire;
-    using namespace vanacore::soulspire::scroll_menu;
-    constexpr std::uint8_t instruction[] = {0x66, 0x89, 0x7C, 0xDA, 0x20};
-    const auto offset = table_offset(instruction);
-    check(offset == 0x1C && !table_offset(instruction + 1), "only accept recognized native row stores");
-    std::array<std::uint8_t, 0x1C + 3 * 81 * sizeof(Row)> store{};
-    store[0x0C] = 2;
-    store[0x10] = 4;
-    store[0x19] = 11;
-    store[0x1A] = 1;
-    auto* inventory = store.data() + offset + 81 * sizeof(Row);
-    const auto* ranged = inventory + 81 * sizeof(Row);
     EngineState st;
     st.set_enabled(true);
     st.set_active_soul(300, 11, 3, 10, true, "test", 1);
-    const std::uint16_t ids[] = {4752,4757,4762,4767,4772,4777,4752,4753,4757,4762};
-    for (std::uint8_t i = 0; i < 10; ++i) {
-        const Row row{7, ids[i], static_cast<std::uint8_t>(10 + i), 42};
-        std::memcpy(inventory + (1 + i) * sizeof(Row), &row, sizeof row);
-        emit_item_assign_test(st, 0x020, i == 8 ? 8 : 0, row.slot, row.item, 1, i == 9 ? 1 : 0, 5);
-    }
-    emit_equip_slot_test(st, 2, 0, 16, 8);
-    const auto gear = st.ranged_equipment();
-    const auto original = store;
-    check(include_scrolls(store.data(), offset, gear) == 7 && store[0x1A] == 8 &&
-          !std::memcmp(inventory + 8, ranged + 8, 7 * sizeof(Row)),
-          "native Ranged rows retain six spells and bound duplicate, skip higher tier, wardrobe and busy copies");
-    check(!include_scrolls(store.data(), offset, gear), "rebuilding does not duplicate rows");
-    store = original;
-    auto other = gear;
-    other.branch = 2;
-    check(!include_scrolls(store.data(), offset, other) && store == original, "other Rangers retain native lists");
-    other = gear;
-    other.effective_level = 9;
-    check(!include_scrolls(store.data(), offset, other) && store == original, "no scroll rows below unlock");
-    store[0x10] = 8;
-    check(!include_scrolls(store.data(), offset, gear), "leave Ammo intact");
-    store = original;
-    store[0x1A] = 82;
-    check(!include_scrolls(store.data(), offset, gear), "reject invalid row count");
+    const std::uint16_t ids[] = {4752, 4767, 4757, 4762, 4772, 4777, 4752, 4753, 4757, 4762};
+    for (std::uint8_t i = 0; i < 10; ++i)
+        emit_item_assign_test(st, 0x020, i == 8 ? 8 : 0, 65 - i, ids[i], 1, i == 9 ? 1 : 0, 5);
+    for (std::uint8_t i = 0; i < 6; ++i)
+        check(st.show_scroll_row(0, 65 - i, ids[i]), "Ranged shows each starter scroll without equipment metadata");
+    check(!st.show_scroll_row(0, 65, 4767) && !st.show_scroll_row(0, 64, 4752), "match exact Fire and Stone copies");
+    check(!st.show_scroll_row(0, 58, 4753) && !st.show_scroll_row(8, 57, 4757) &&
+          !st.show_scroll_row(0, 56, 4762) && !st.show_scroll_row(8, 65, 4752), "exclude higher tier, wardrobe and busy");
+    check(!st.show_scroll_row(0, 0, 4752) && !st.show_scroll_row(0, 81, 4752), "reject invalid slots");
+    emit_equip_slot_test(st, 2, 0, 59, 8);
+    check(st.show_scroll_row(0, 59, 4752) && st.show_scroll_row(0, 65, 4752), "bound duplicate stays removable");
+    emit_item_assign_test(st, 0x020, 0, 65, 4752, 2, 0, 9);
+    check(!st.show_scroll_row(0, 65, 4752), "exclude invalid quantity");
+    st.set_active_soul(300, 11, 2, 10, true, "test", 10);
+    check(!st.show_scroll_row(0, 64, 4767), "other Rangers retain stock rows");
+    st.set_active_soul(300, 11, 3, 9, true, "test", 11);
+    check(!st.show_scroll_row(0, 64, 4767), "no scroll rows below unlock");
+    st.set_active_soul(300, 11, 3, 10, true, "test", 12);
+    st.set_enabled(false);
+    check(!st.show_scroll_row(0, 64, 4767), "disabled engine retains stock rows");
 }
 
 inline void check_intercessor_spears()

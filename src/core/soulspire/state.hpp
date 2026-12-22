@@ -394,6 +394,15 @@ public:
     void observe_equip_slot(std::uint8_t equip_slot, std::uint8_t bag, std::uint8_t inv_slot);
     EquippedSlotSnapshot equipped_slot(std::uint8_t equip_slot) const;
     RangedEquipmentSnapshot ranged_equipment() const;
+    bool show_scroll_row(std::uint32_t bag, std::uint8_t slot, std::uint16_t item) const
+    {
+        if (bag != 0 || !ranged_slots::is_spellfletcher_scroll(item))
+            return false;
+        std::lock_guard lock(mutex_);
+        return enabled() && active_.known &&
+               ranged_slots::is_spellfletcher(active_.job, active_.branch, active_.effective_level) &&
+               equipment_tracker_.available_scroll(slot, item);
+    }
     bool allows_sub_weapon(std::uint16_t main_skill, std::uint16_t main_item_id,
                            std::uint16_t sub_skill, std::uint16_t sub_item_id) const;
     bool allows_dual_2h_menu_item(std::uint16_t sub_skill, std::uint16_t sub_item_id) const;
