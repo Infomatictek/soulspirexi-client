@@ -1858,9 +1858,9 @@ void __fastcall hook_attach_equip_model(
 
     // Keep the original ranged attachment so the same model draws and fires.
     // Only the draw-time pose changes, after checking the current Soul and gear.
-    const auto prev_owner = g_tls_bow_owner;
+    const auto prev_bow = g_tls_bow;
     void* const prev_actor = g_tls_weapon_attach_actor;
-    g_tls_bow_owner = 0;
+    g_tls_bow = {};
     g_tls_weapon_attach_actor = nullptr;
     if (engine().enabled() && actor && (slot == 7u || slot == 8u)) {
         std::uint32_t actor_id = 0;
@@ -1877,8 +1877,9 @@ void __fastcall hook_attach_equip_model(
             }
         } else {
             clear_weapon_meshes_for_actor(actor, true);
-            if (flag && res_handle && have_actor_id && bow_carry::model(static_cast<std::uint16_t>(slot_and_model & 0xFFFu))) {
-                g_tls_bow_owner = actor_id;
+            const auto appearance = static_cast<std::uint16_t>(slot_and_model & 0xFFFu);
+            if (flag && res_handle && have_actor_id && bow_carry::model(appearance)) {
+                g_tls_bow = {actor_id, appearance};
                 g_tls_weapon_attach_actor = actor;
             }
         }
@@ -1887,7 +1888,7 @@ void __fastcall hook_attach_equip_model(
     if (g_orig_attach_equip_model != nullptr) {
         g_orig_attach_equip_model(actor, edx, res_handle, slot_and_model, actor_gen, flag);
     }
-    g_tls_bow_owner = prev_owner;
+    g_tls_bow = prev_bow;
     g_tls_weapon_attach_actor = prev_actor;
 }
 
@@ -1899,7 +1900,7 @@ void* __fastcall hook_model_part_add_mesh(void* model_part, void* edx, void* os2
     if (g_tls_weapon_attach_actor != nullptr &&
         model_part != nullptr && mesh != nullptr) {
         register_weapon_mesh(g_tls_weapon_attach_actor, model_part, mesh);
-        if (!g_tls_bow_owner)
+        if (!g_tls_bow.owner)
             safe_mark_sub_weapon_bone_active(model_part);
         engine().increment_hook_hit("model_part_add_mesh");
     }
@@ -1952,8 +1953,13 @@ void soul_pre_mesh_draw_swap_impl(void* model_part, void* mesh, bool hidden = fa
     if (!engine().enabled() || g_orig_lookup_bone_index == nullptr)
         return;
     void* actor = nullptr;
-    std::uint32_t bow_owner = 0;
-    if (!find_weapon_actor(model_part, mesh, actor, bow_owner) || (hidden && !bow_owner))
+    bow_carry::Attachment bow{};
+    if (!find_weapon_actor(model_part, mesh, actor, bow))
+        return;
+    // The game owns every visible ranged draw, even before the first
+    // action packet arrives. Carry only the otherwise hidden idle model.
+    const auto bow_owner = bow.owner;
+    if (hidden != (bow_owner != 0))
         return;
     if (bow_owner) {
         std::uint32_t current_id = 0, status = 0;
@@ -1999,8 +2005,7 @@ void soul_pre_mesh_draw_swap_impl(void* model_part, void* mesh, bool hidden = fa
         return;
 
     if (bow_owner) {
-        const auto root = g_orig_lookup_bone_index(model_part, nullptr, 0x68) & 0xFFu;
-        if (!prepare_bow_pose(matrices, idx_spine, root, target_bones, target_count, os2_num_bones))
+        if (!prepare_bow_pose(matrices, idx_spine, bow.appearance, target_bones, target_count, os2_num_bones))
             return;
         engine().increment_hook_hit("model_mesh_draw");
         return;
@@ -2225,14 +2230,7 @@ void __stdcall soul_pre_mesh_draw_swap(void* model_part, void* mesh) noexcept
 
 void __stdcall soul_post_mesh_draw_restore() noexcept
 {
-    for (std::size_t i = 0; i < g_tls_saved_main_weapon_bone.count && i < kMaxSavedWeaponBones; ++i) {
-        auto& slot = g_tls_saved_main_weapon_bone.entries[i];
-        if (slot.target != nullptr) {
-            std::memcpy(slot.target, slot.saved, sizeof(slot.saved));
-            slot.target = nullptr;
-        }
-    }
-    g_tls_saved_main_weapon_bone.count = 0;
+    g_tls_saved_main_weapon_bone.restore();
 }
 
 // The stock render loop skips hidden ranged meshes before the draw hook.

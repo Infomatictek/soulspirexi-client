@@ -3,7 +3,7 @@
 #include "../soulspire/packets.hpp"
 #include "../soulspire/ranged_slots.hpp"
 #include "../soulspire/state.hpp"
-#include "../soulspire/bow_carry.hpp"
+#include "../soulspire/weapon_meshes.hpp"
 
 #include <cstdint>
 #include <cstring>
@@ -416,16 +416,62 @@ inline void check_bow_carry()
     check(!st.should_carry_bow(300, 4801), "no carry below Soul unlock");
     st.reset_session();
     check(!st.should_carry_bow(301, 4900), "remove peer carry on zoning");
-    float spine[16] = {1,0,0,0, 0,1,0,0, 0,0,1,0, 4,3,2,1};
-    float out[16]{};
-    check(bow_carry::pose(spine, out) && out[14] > 2.2f && out[13] < 3.f && out[4] < 0.f &&
-          std::abs(out[0]*out[5] - out[4]*out[1] - 1.f) < .00001f,
-          "spine-relative diagonal pose preserves scale and clears the back");
+    using namespace vanacore::soulspire::hooks;
+    constexpr std::uint32_t arrow[] = {80}, limbs[] = {82,78,81,80}, wrong[] = {78,79,80,81};
+    float matrices[108 * 16]{};
+    for (unsigned i = 0; i < 108; ++i) {
+        auto* joint = matrices + 16 * i;
+        joint[0] = joint[5] = joint[10] = joint[15] = 1.f;
+    }
+    float* spine = matrices + 3 * 16;
+    spine[12] = 4.f; spine[13] = 3.f; spine[14] = 2.f;
+    matrices[80 * 16 + 13] = -.74f; // The projectile joint starts at full draw.
+    float original[std::size(matrices)];
+    std::memcpy(original, matrices, sizeof matrices);
+    check(!prepare_bow_pose(matrices, 3, 37, arrow, 1, 1) &&
+          !prepare_bow_pose(matrices, 3, 37, wrong, 4, 4) &&
+          !prepare_bow_pose(matrices, 3, 37, limbs, 4, 9) &&
+          !prepare_bow_pose(matrices, 3, 57, limbs, 4, 4) &&
+          !std::memcmp(original, matrices, sizeof matrices),
+          "keep the arrow hidden and reject unknown tables without touching the rig");
+    check(prepare_bow_pose(matrices, 3, 37, limbs, 4, 4) && g_tls_saved_main_weapon_bone.count == 4,
+          "carry the Hume female bow independently of the arrow and mesh order");
+    const auto* grip = matrices + 78 * 16;
+    check(grip[14] > 2.2f && grip[13] < 3.f && grip[12] > 4.f &&
+          grip[8] > .29f && grip[9] < -.8f && std::abs(std::hypot(grip[8],grip[9]) - .88f) < .00001f,
+          "carry the grip behind the left shoulder blade with the span running down to the right");
+    auto point = [&](int joint, float y, float z, int axis) {
+        const float* m = matrices + joint * 16;
+        return m[12+axis] + y * m[4+axis] + z * m[8+axis];
+    };
+    auto straight = [&](float y, float z) {
+        for (int j = 0; j < 3; ++j) {
+            const auto middle = point(80, .003f, 0, j);
+            const auto ends = point(81, y, z, j) + point(82, y, -z, j);
+            if (!(std::abs(middle - .5f * ends) < .0001f))
+                return false;
+        }
+        return true;
+    };
+    check(straight(-.25f, .412f), "Royal Archer's Longbow string rests on the line between the tips");
+    g_tls_saved_main_weapon_bone.restore();
+    check(!std::memcmp(original, matrices, sizeof matrices) && !g_tls_saved_main_weapon_bone.count,
+          "restore the original shot and arrow matrices byte for byte");
+    constexpr std::uint32_t small[] = {45,47,48,49};
+    check(prepare_bow_pose(matrices, 3, 86, small, 4, 4) && point(49, -.245f, -.709f, 1) < 3.29f,
+          "Tarutaru lower limb clears the ground on the asymmetric longbow");
+    g_tls_saved_main_weapon_bone.restore();
+    constexpr std::uint32_t extra[] = {78,82,81,80,7,13};
+    check(prepare_bow_pose(matrices, 3, 122, extra, 6, 6) &&
+          !std::memcmp(matrices, original, 78 * 16 * sizeof(float)),
+          "variant tables never move extra body joints");
+    g_tls_saved_main_weapon_bone.restore();
     spine[0] = 0; spine[2] = -1; spine[8] = 1; spine[10] = 0;
-    check(bow_carry::pose(spine, out) && out[12] > 4.2f && out[14] == 2.f,
-          "bow follows the character when turning");
+    check(prepare_bow_pose(matrices, 3, 50, limbs, 4, 4) && grip[12] > 4.2f && grip[14] < 2.f &&
+          straight(-.247f, .159f), "shortbow has its own rest depth and follows turns");
+    g_tls_saved_main_weapon_bone.restore();
     spine[5] = 0;
-    check(!bow_carry::pose(spine, out), "reject invalid skeletons");
+    check(!prepare_bow_pose(matrices, 3, 37, limbs, 4, 4), "reject invalid skeletons");
 }
 
 inline void check_native_scroll_menu()
