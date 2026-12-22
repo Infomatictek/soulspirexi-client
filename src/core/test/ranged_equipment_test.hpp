@@ -426,6 +426,11 @@ inline void check_bow_carry()
     check(!st.should_carry_bow(300, 6801) && !st.should_carry_bow(300, 6801, true), "no carry below Soul unlock");
     st.reset_session();
     check(!st.should_carry_bow(301, 6900), "remove peer carry on zoning");
+}
+
+inline void check_bow_transforms()
+{
+    using namespace vanacore::soulspire;
     using namespace vanacore::soulspire::hooks;
     constexpr std::uint32_t arrow[] = {80}, limbs[] = {82,78,81,80}, wrong[] = {78,79,80,81};
     float matrices[108 * 16]{};
@@ -596,6 +601,7 @@ inline void check_intercessor_spears()
 inline void check_ranged_equipment()
 {
     check_bow_carry();
+    check_bow_transforms();
     check_native_scroll_menu();
     check_intercessor_spears();
     check_spellfletcher_rules();

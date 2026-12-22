@@ -35,6 +35,21 @@ struct SavedBoneMatrixState {
 };
 thread_local SavedBoneMatrixState g_tls_saved_main_weapon_bone{};
 
+struct BowAnchor {
+    std::uint32_t chest = 0, hand = 0;
+
+    bool activate(std::uint8_t* active, std::uint32_t joint, bool ready) noexcept
+    {
+        if (ready && joint != bow_carry::kHumeFemaleBowHand)
+            return false;
+        if (active && joint > 0u && joint < 0xFFu)
+            active[joint] |= 0x80u;
+        chest = ready ? 0 : joint;
+        hand = ready ? joint : 0;
+        return true;
+    }
+};
+
 bool prepare_bow_pose(float* matrices, std::uint32_t idx_spine, std::uint32_t idx_chest, std::uint16_t appearance,
                       const std::uint32_t* target_bones, std::size_t target_count,
                       std::uint16_t os2_num_bones, std::uint32_t bow_hand = 0) noexcept

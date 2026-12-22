@@ -2010,27 +2010,20 @@ void soul_pre_mesh_draw_swap_impl(void* model_part, void* mesh, bool hidden = fa
         return;
 
     if (bow_owner) {
-        // Only the Hume female bow needs the rib cage. Leave projectile
-        // meshes and the other races' bone activation masks alone.
-        std::uint32_t idx_chest = 0, bow_hand = 0;
         const auto* fit = bow_carry::fit(target_bones, target_count, bow.appearance);
         if (!fit)
             return;
-        if (bow_status == 1) {
-            if (fit->root != bow_carry::kHumeFemaleGrip)
-                return;
-            bow_hand = g_orig_lookup_bone_index(model_part, nullptr, kSk2TagBowHand) & 0xFFu;
-            if (bow_hand != bow_carry::kHumeFemaleBowHand)
-                return;
-            if (active_bones)
-                active_bones[bow_hand] |= 0x80u;
-        } else if (fit->root == bow_carry::kHumeFemaleGrip) {
-            idx_chest = g_orig_lookup_bone_index(model_part, nullptr, kSk2TagChestBone) & 0xFFu;
-            if (active_bones && idx_chest > 0u && idx_chest < 0xFFu)
-                active_bones[idx_chest] |= 0x80u;
-        }
-        if (!prepare_bow_pose(matrices, idx_spine, idx_chest, bow.appearance, target_bones,
-                              target_count, os2_num_bones, bow_hand))
+        const bool ready = bow_status == 1;
+        if (ready && fit->root != bow_carry::kHumeFemaleGrip)
+            return;
+        const auto tag = ready ? kSk2TagBowHand : kSk2TagChestBone;
+        const auto joint = fit->root == bow_carry::kHumeFemaleGrip
+            ? g_orig_lookup_bone_index(model_part, nullptr, tag) & 0xFFu : 0u;
+        BowAnchor anchor{};
+        if (!anchor.activate(active_bones, joint, ready))
+            return;
+        if (!prepare_bow_pose(matrices, idx_spine, anchor.chest, bow.appearance, target_bones,
+                              target_count, os2_num_bones, anchor.hand))
             return;
         engine().increment_hook_hit("model_mesh_draw");
         return;
