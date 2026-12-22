@@ -2319,6 +2319,9 @@ std::uintptr_t scan_in_module(HMODULE mod, const char* pattern, std::uintptr_t a
 template<typename InstallJump>
 bool install_bow_visibility(HMODULE ffxi, std::uintptr_t mesh_draw_at, InstallJump& install_jump)
 {
+    if (!g_orig_lookup_bone_index || !g_orig_resolve_resource || !g_res_mgr_slot ||
+        !g_attach_equip_model_patch.site || !g_model_part_add_mesh_patch.site || !g_model_mesh_draw_patch.site)
+        return false;
     const auto visibility = scan::find(ffxi, kPatBowVisibility);
     if (!visibility || visibility + 0x48 != mesh_draw_at)
         return false;
@@ -2767,7 +2770,6 @@ void install_if_ready()
         caps |= kCapWeaponModelResolve;
 
     clear_all_sub_offhand_meshes();
-    bool w_attach = false;
     const std::uintptr_t attach_at = scan::find(ffxi, kPatAttachEquipModel);
     {
         HookStatus st{};
@@ -2783,7 +2785,6 @@ void install_if_ready()
                 g_orig_attach_equip_model = reinterpret_cast<AttachEquipModelFn>(trampoline);
                 st.installed = true;
                 st.detail = "detour installed (5B)";
-                w_attach = true;
             } else {
                 st.detail = "detour install failed";
             }
@@ -2793,7 +2794,7 @@ void install_if_ready()
         statuses.push_back(std::move(st));
     }
 
-    const bool w_add_mesh = install_call("model_part_add_mesh", "weapons", scan::find(ffxi, kPatModelPartAddMesh),
+    install_call("model_part_add_mesh", "weapons", scan::find(ffxi, kPatModelPartAddMesh),
                                          g_model_part_add_mesh_patch, reinterpret_cast<void*>(&hook_model_part_add_mesh),
                                          0u, g_orig_model_part_add_mesh);
 
@@ -2826,11 +2827,10 @@ void install_if_ready()
     std::uintptr_t mesh_draw_at = scan::find(ffxi, kPatModelMeshDraw);
     if (mesh_draw_at != 0)
         g_model_mesh_draw_resume = mesh_draw_at + 15u;
-    const bool w_mesh_draw = install_jump("model_mesh_draw", "weapons", kPatModelMeshDraw, g_model_mesh_draw_patch,
+    install_jump("model_mesh_draw", "weapons", kPatModelMeshDraw, g_model_mesh_draw_patch,
                                           reinterpret_cast<void*>(&thunk_model_mesh_draw), mesh_draw_at);
 
-    const bool mesh_ready = g_orig_lookup_bone_index && mesh_vfn28_at && w_attach && w_add_mesh && w_mesh_draw;
-    if (mesh_ready && install_bow_visibility(ffxi, mesh_draw_at, install_jump))
+    if (install_bow_visibility(ffxi, mesh_draw_at, install_jump))
         caps |= kCapWeaponOffhandBone;
 
     log::write(L"Soulspire: native Ranged scroll display %ls, shared confirmation %ls",
