@@ -30,6 +30,7 @@ struct Fit {
 };
 constexpr std::uint32_t kTarutaruGrip = 45;
 constexpr std::uint32_t kHumeFemaleGrip = 78;
+constexpr std::uint32_t kHumeFemaleBowHand = 52;
 
 // The string midpoint and projectile share a joint, but the projectile is
 // a separate one-joint mesh. Only unhide a complete bow, in any table order.
@@ -98,6 +99,19 @@ inline bool valid_anchor(const float* anchor) noexcept
         if (!(norm > 1e-6f && norm < 100.f) || !std::isfinite(anchor[12+row]))
             return false;
     }
+    return true;
+}
+
+// The Hume female native shot binds 78 to tag 126 (52) at 90% scale.
+// Retain the palm frame, but rebuild the string and limbs at rest.
+inline bool in_hand(const float* hand, float* out) noexcept
+{
+    if (!valid_anchor(hand))
+        return false;
+    std::copy_n(hand, 16, out);
+    for (unsigned row = 0; row < 3; ++row)
+        for (unsigned col = 0; col < 3; ++col)
+            out[4*row+col] *= .9f;
     return true;
 }
 
