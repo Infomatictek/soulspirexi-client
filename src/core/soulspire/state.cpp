@@ -1,4 +1,5 @@
 #include "state.hpp"
+#include "spellbook_sync.hpp"
 
 #include <algorithm>
 #include <cctype>
@@ -1037,6 +1038,8 @@ VisibilityDecision EngineState::decide_visibility(ActionKind kind, std::uint16_t
             (active_.effective_level && active_.effective_level < slot->second.unlock_level)))
             return VisibilityDecision::Hide;
         if (dynamic_runtime_.active) {
+            if (dynamic_runtime_.soul_key == "crimsonduelist" && !is_dynamic_slot && dynamic_runtime_.replace_base)
+                return VisibilityDecision::Hide;
             for (const std::uint16_t allowed_id : dynamic_runtime_.allowed_spells) {
                 if (allowed_id == action_id)
                     return VisibilityDecision::Show;
@@ -1573,6 +1576,7 @@ bool EngineState::observe_ssdsb_frame(std::string_view payload)
         return false;
 
     DynamicSpellbookRuntime next{};
+    bool compact = false;
     bool parsed = false;
     std::size_t pos = 0;
     while (pos < payload.size()) {
@@ -1611,38 +1615,20 @@ bool EngineState::observe_ssdsb_frame(std::string_view payload)
                     next.weapon_skill = static_cast<std::uint16_t>(ws);
             } else if (k == "stance") {
                 next.stance = to_lower_ascii(v);
+            } else if (k == "ranges") {
+                // The server compresses only the long Thornveil book. Keep
+                // old comma-separated frames and other Souls independent.
+                if (compact || next.soul_key != "crimsonduelist" || !next.allowed_spells.empty())
+                    return false;
+                compact = true;
+                if (!spellbook_sync::parse_thorn_ranges(v, next.allowed_spells))
+                    return false;
             } else if (k == "allowed") {
-                std::size_t cpos = 0;
-                while (cpos < v.size()) {
-                    const std::size_t comma = v.find(',', cpos);
-                    const std::string_view tok = (comma == std::string_view::npos)
-                        ? v.substr(cpos)
-                        : v.substr(cpos, comma - cpos);
-                    std::uint32_t sid = 0;
-                    if (!tok.empty() && std::from_chars(tok.data(), tok.data() + tok.size(), sid).ec == std::errc{} &&
-                        sid >= 1 && sid <= 1023) {
-                        next.allowed_spells.push_back(static_cast<std::uint16_t>(sid));
-                    }
-                    if (comma == std::string_view::npos)
-                        break;
-                    cpos = comma + 1;
-                }
+                if (compact)
+                    return false;
+                spellbook_sync::parse_action_ids(v, next.allowed_spells, 1, 1023);
             } else if (k == "allowed_abilities") {
-                std::size_t cpos = 0;
-                while (cpos < v.size()) {
-                    const std::size_t comma = v.find(',', cpos);
-                    const std::string_view tok = (comma == std::string_view::npos)
-                        ? v.substr(cpos)
-                        : v.substr(cpos, comma - cpos);
-                    std::uint32_t aid = 0;
-                    if (!tok.empty() && std::from_chars(tok.data(), tok.data() + tok.size(), aid).ec == std::errc{} &&
-                        aid <= 2047) {
-                        next.allowed_abilities.push_back(static_cast<std::uint16_t>(aid));
-                    }
-                    if (comma == std::string_view::npos)
-                        break;
-                    cpos = comma + 1;
-                }
+                spellbook_sync::parse_action_ids(v, next.allowed_abilities, 0, 2047);
             }
         }
         if (bar == std::string_view::npos)
@@ -1654,6 +1640,8 @@ bool EngineState::observe_ssdsb_frame(std::string_view payload)
         return false;
 
     std::lock_guard lock(mutex_);
+    if (compact && (!next.active || !next.replace_base || next.soul_key != "crimsonduelist"))
+        return false;
     if (next.active && ((next.level && next.level < 10) || !matches_book_locked(next.soul_key)))
         return false;
     if (dynamic_runtime_.soul_key != next.soul_key)

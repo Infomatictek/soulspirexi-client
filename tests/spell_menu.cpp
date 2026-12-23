@@ -177,11 +177,13 @@ int main()
         {"canonicalKey":"necromancer","jobId":4,"branchId":3,"spells":[{"spellId":715,"name":"Raise Wight"}]},
         {"canonicalKey":"crimsonduelist","jobId":5,"branchId":1,"spells":[
         {"spellId":625,"name":"Briar Mantle","unlockLevel":10,"iconSource":251},
+        {"spellId":700,"name":"Wicked Thorn","unlockLevel":10},
+        {"spellId":870,"name":"Final Withering","unlockLevel":72},
         {"spellId":755,"name":"Garden of Thorns","unlockLevel":75}]}]})"));
     activate(5,1,75);
     const auto thorns = "active=1|soul=crimsonduelist|level=75|replace_base=0|allowed=625,755,715";
     assert(state.observe_ssdsb_frame(thorns));
-    assert(state.all_dynamic_spells().size() == 2);
+    assert(state.all_dynamic_spells().size() == 4);
     for (const auto& sp : state.all_dynamic_spells())
         if (sp.spell_id == 625) assert(sp.icon_source == 251);
     assert(state.decide_visibility(ActionKind::Spell, 54) == VisibilityDecision::Unmanaged);
@@ -189,9 +191,22 @@ int main()
     assert(state.decide_visibility(ActionKind::Spell, 625) == VisibilityDecision::Show);
     assert(state.resolve_dynamic_spell_name("Briar Mantle", 2) == 625);
     assert(state.is_dynamic_non_blu_spell_allowed(755));
+    const std::string prefix = "active=1|soul=crimsonduelist|replace_base=1|level=75|ranges=";
+    const auto full = prefix + "625,627,630,635,639,649,676,691,700-714,750-755,857-862,865-870";
+    assert(full.size() + 8 <= 149 && state.observe_ssdsb_frame(full));
+    assert(state.resolve_dynamic_spell_name("Final Withering", 2) == 870);
+    assert(state.is_dynamic_non_blu_spell_allowed(870));
+    assert(state.decide_visibility(ActionKind::Spell, 715) == VisibilityDecision::Hide);
+    assert(state.decide_visibility(ActionKind::Spell, 714) == VisibilityDecision::Hide);
+    assert(state.decide_visibility(ActionKind::Spell, 54) == VisibilityDecision::Hide);
+    for (auto bad : {"700-71", "700-714,", "714-700", "700-710,709", "865-896", "700|allowed=715"})
+        assert(!state.observe_ssdsb_frame(prefix + bad));
+    assert(state.resolve_dynamic_spell_name("Wicked Thorn", 2) == 700);
     state.update_live_job_level(5, 10);
     assert(state.decide_visibility(ActionKind::Spell, 755) == VisibilityDecision::Hide);
     assert(!state.is_dynamic_non_blu_spell_allowed(755));
+    assert(!state.is_dynamic_non_blu_spell_allowed(870));
+    assert(state.resolve_dynamic_spell_name("Wicked Thorn", 2) == 700);
     assert(state.resolve_dynamic_spell_name("Garden of Thorns", 2) == -2);
     activate(5,2,75);
     assert(!state.dynamic_spellbook_active() && !state.observe_ssdsb_frame(thorns));
