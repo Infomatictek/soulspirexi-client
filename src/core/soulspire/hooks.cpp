@@ -584,11 +584,11 @@ void sync_dynamic_spell_res_table(const std::uint8_t* observed_spell_res, std::u
 // SOUL-ACTION-002: Consolidates magic_list_filter (0x22DAB9 -> 0x22DAC9: `cmp esi, 0x200; jl +0x64`).
 // Retail Magic::Populate gates all spell IDs >= 512 through Blue Magic set-spell checks even when
 // CanShowSpell (0x22CDE0) returns 1 and spell_res->Type is Black Magic. For active non-BLU dynamic
-// spells in the retail BLU range (512..767), jump to the add-row path (0x22DB35).
+// spells in the dynamic range below Trusts (512..895), jump to the add-row path (0x22DB35).
 // Otherwise the thunk replays the comparison and resumes at the original branch.
 std::uint8_t __stdcall should_bypass_magic_list_blu_check(std::uint32_t spell_id) noexcept
 {
-    if (engine().enabled() && spell_id >= 0x200u && spell_id < 0x300u &&
+    if (engine().enabled() && spell_id >= 0x200u && spell_id < 0x380u &&
         engine().is_dynamic_non_blu_spell_allowed(static_cast<std::uint16_t>(spell_id))) {
         engine().increment_hook_hit("magic_list_filter");
         return 1;
@@ -659,7 +659,7 @@ std::uint8_t __stdcall decide_menu_spell_range(std::uint32_t spell_id) noexcept
         engine().increment_hook_hit("menu_spell_elig");
         return 2;
     }
-    if (spell_id >= 0x200u && spell_id < 0x300u && engine().is_dynamic_non_blu_spell_allowed(id)) {
+    if (spell_id >= 0x200u && spell_id < 0x380u && engine().is_dynamic_non_blu_spell_allowed(id)) {
         engine().increment_hook_hit("menu_spell_elig");
         return 1;
     }
