@@ -948,8 +948,8 @@ void ensure_soul_levels()
     namespace status = soulspire::status;
     namespace levels = soulspire::levels;
     alignas(16) static std::uint8_t original[kPayloadMax], label[kSheetMost];
-    static char* installed = nullptr;
-    static char* owned_sheet = nullptr;
+    static const char* installed = nullptr;
+    static const char* owned_sheet = nullptr;
     static bool failed = false;
     if (failed || !found())
         return;
