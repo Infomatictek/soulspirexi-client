@@ -1,5 +1,6 @@
 #pragma once
 
+#include "../equipment_cells.hpp"
 #include "../soulspire/packets.hpp"
 #include "../soulspire/ranged_slots.hpp"
 #include "../soulspire/state.hpp"
@@ -114,22 +115,29 @@ inline void check_spellfletcher_rules()
     check(!st.allows_equipment_slot(1u, kOtherGrip) && !st.allows_equipment_slot(1u, kDagger),
           "Spellfletcher blocks non-focus Sub items");
 
-    // Ranged: ONLY the six real inventory usable scrolls, never reinterpreted as equipment.
-    for (const std::uint16_t scroll : {4752u, 4757u, 4762u, 4767u, 4772u, 4777u}) {
-        check(st.allows_equipment_slot(2u, static_cast<std::uint16_t>(scroll)),
-              "Spellfletcher Lv10 allows base elemental scroll in Ranged");
-        check(classify_menu_candidate(kJobRng, kBranchSpellfletcher, 10u, static_cast<std::uint16_t>(scroll), 4u, true) ==
+    // Real inventory scrolls must never be reinterpreted as equipment.
+    constexpr std::uint16_t scrolls[] = {4752, 4757, 4762, 4767, 4772, 4777, 4716, 4717, 4665, 4651, 4656, 4609, 4751, 4662};
+    for (const auto scroll : scrolls) {
+        check(st.allows_equipment_slot(2u, scroll) && !st.allows_equipment_slot(0u, scroll) &&
+                  !st.allows_equipment_slot(1u, scroll) && !st.allows_equipment_slot(3u, scroll),
+              "Spellfletcher Lv10 allows elemental and support scrolls only in Ranged");
+        check(classify_menu_candidate(kJobRng, kBranchSpellfletcher, 10u, scroll, 4u, true) ==
                   MenuFilterAction::AllowDirect,
               "Spellfletcher Ranged menu allows scroll directly without reading equipment slot mask");
-        const auto plan = plan_can_equip(kJobRng, kBranchSpellfletcher, 10u, static_cast<std::uint16_t>(scroll), 2u, true, false, 0u);
+        const auto plan = plan_can_equip(kJobRng, kBranchSpellfletcher, 10u, scroll, 2u, true, false, 0u);
         check(plan.decision == CanEquipDecision::Allow,
               "Spellfletcher Ranged scroll validates without equipment pointers");
-        check(compare_eligibility_override(kJobRng, kBranchSpellfletcher, 10u, static_cast<std::uint16_t>(scroll)) ==
-                  EquipOverride::Allow,
+        check(compare_eligibility_override(kJobRng, kBranchSpellfletcher, 10u, scroll) == EquipOverride::Allow,
               "Spellfletcher scroll compare eligibility succeeds safely without equipment pointers");
+        check(!is_direct_usable_equip(kJobRng, kBranchSpellfletcher, 9, scroll, 2) &&
+                  !is_direct_usable_equip(kJobRng, 1, 75, scroll, 2) &&
+                  !is_direct_usable_equip(kJobWhm, 3, 75, scroll, 2),
+              "No scroll override before unlock, on another Ranger Soul or on White Mage");
     }
-    check(!st.allows_equipment_slot(2u, kShortbow) && !st.allows_equipment_slot(2u, kFireII),
-          "Spellfletcher Ranged denies bows and non-base scrolls");
+    constexpr std::uint16_t rejected[] = {kShortbow, kFireII, 4610, 4652, 4657, 4692, 4718, 4850, 4663};
+    for (const auto item : rejected)
+        check(!st.allows_equipment_slot(2u, item) && !*spellfletcher_scroll_element(item),
+              "Ranged denies bows, higher tiers and unrelated scrolls");
 
     // Ammo: RNG arrows only.
     check(st.allows_equipment_slot(3u, kWoodArrow) && !st.allows_equipment_slot(3u, kBolt),
@@ -565,6 +573,72 @@ inline void check_native_scroll_menu()
     check(!st.show_scroll_row(0, 64, 4767), "disabled engine retains stock rows");
 }
 
+inline void check_support_scrolls()
+{
+    using namespace vanacore::soulspire;
+    using namespace vanacore::equipstats;
+    EngineState st;
+    st.set_enabled(true);
+    st.set_active_soul(300, 11, 3, 10, true, "test", 1);
+    struct Page { std::uint16_t item; const char* name; const char* element; };
+    constexpr Page pages[] = {
+        {4716, "Regen", "Fire"}, {4717, "Refresh", "Ice"}, {4665, "Haste", "Wind"},
+        {4651, "Protect", "Earth"}, {4656, "Shell", "Lightning"}, {4609, "Cure", "Water"},
+        {4751, "Erase", "Wind"}, {4662, "Stoneskin", "Earth"},
+    };
+    std::uint64_t time = 2;
+    for (const auto& page : pages) {
+        emit_item_assign_test(st, 0x020, 0, 80, page.item, 1, 0, time++);
+        check(st.show_scroll_row(0, 80, page.item) && !st.ranged_equipment().scroll_bound,
+              "An available support scroll is selectable but not bound until confirmation");
+        emit_equip_slot_test(st, 2, 0, 80, time++);
+        const auto snap = st.ranged_equipment();
+        check(snap.scroll_bound && snap.scroll_support && snap.ranged.item_id == page.item &&
+                  std::string(snap.scroll_name) == page.name && std::string(snap.scroll_element) == page.element,
+              "Support scroll identity and attunement match server equipment");
+        check(snap.owned_scrolls.size() == 1 && snap.owned_scrolls[0].bound && snap.owned_scrolls[0].support &&
+                  std::string(snap.owned_scrolls[0].name) == page.name && std::string(snap.owned_scrolls[0].element) == page.element,
+              "Owned scroll identifies the exact support page even when elements coincide");
+        std::vector<Cell> stats;
+        add_spellfletcher_cells(stats, st);
+        check(stats.size() == 3 && std::string(stats[0].value) == std::string(page.name) + " #80" &&
+                  std::string(stats[1].value) == page.element && std::string(stats[2].value) == "None",
+              "Equipment reports the full support scroll name, inventory index, element and missing focus");
+        emit_equip_slot_test(st, 2, 0, 0, time++);
+        const auto released = st.ranged_equipment();
+        check(!released.scroll_bound && !released.scroll_support && !*released.scroll_name && !*released.scroll_element &&
+                  released.owned_scrolls.size() == 1 && !released.owned_scrolls[0].bound,
+              "Unequip clears support metadata and releases the original item");
+    }
+
+    // One more Stoneskin alongside the copy in slot 80 and a same-element base scroll.
+    emit_item_assign_test(st, 0x01F, 0, 1, 4662, 1, 0, time++);
+    emit_item_assign_test(st, 0x020, 0, 2, 4767, 1, 0, time++);
+    emit_item_assign_test(st, 0x020, 0, 3, 4651, 1, 1, time++);
+    emit_item_assign_test(st, 0x020, 8, 4, 4662, 1, 0, time++);
+    emit_item_assign_test(st, 0x020, 0, 5, 4609, 2, 0, time++);
+    emit_equip_slot_test(st, 2, 0, 80, time++);
+    const auto bound = st.ranged_equipment();
+    check(bound.owned_scrolls.size() == 3 && !bound.owned_scrolls[0].bound && !bound.owned_scrolls[1].support &&
+              bound.owned_scrolls[2].bound && bound.owned_scrolls[2].inv_slot == 80 &&
+              st.show_scroll_row(0, 1, 4662) && st.show_scroll_row(0, 80, 4662),
+          "Duplicate support scrolls and same-element base scrolls stay distinct");
+    check(!st.show_scroll_row(0, 2, 4662) && !st.show_scroll_row(0, 3, 4651) &&
+              !st.show_scroll_row(8, 4, 4662) && !st.show_scroll_row(0, 5, 4609),
+          "Reject wrong slot, locked, wardrobe and stacked support copies");
+    st.update_live_job_level(11, 9);
+    check(!st.show_scroll_row(0, 80, 4662) && !st.ranged_equipment().scroll_support &&
+              st.ranged_equipment().owned_scrolls.empty(), "Level sync hides the support scroll and inventory choices");
+    st.update_live_job_level(11, 10);
+    emit_equip_slot_test(st, 2, 0, 0, time++);
+    emit_equip_slot_test(st, 2, 0, 2, time++);
+    std::vector<Cell> stats;
+    add_spellfletcher_cells(stats, st);
+    check(!st.ranged_equipment().scroll_support && stats.size() == 2 && std::string(stats[0].value) == "Earth #2" &&
+              st.show_scroll_row(0, 80, 4662) && st.show_scroll_row(0, 1, 4662),
+          "Returning to an elemental scroll preserves the original element and index display");
+}
+
 inline void check_intercessor_spears()
 {
     using namespace vanacore::soulspire::ranged_slots;
@@ -603,6 +677,7 @@ inline void check_ranged_equipment()
     check_bow_carry();
     check_bow_transforms();
     check_native_scroll_menu();
+    check_support_scrolls();
     check_intercessor_spears();
     check_spellfletcher_rules();
     check_bladewheel_rules();

@@ -628,6 +628,8 @@ int l_ranged_equipment(lua_State* L)
     push_equipped_slot(L, r.ammo);        lua_setfield(L, -2, "ammo");
     lua_pushstring(L, r.focus_kind);      lua_setfield(L, -2, "focus_kind");
     lua_pushstring(L, r.scroll_element);  lua_setfield(L, -2, "scroll_element");
+    lua_pushstring(L, r.scroll_name);     lua_setfield(L, -2, "scroll_name");
+    lua_pushboolean(L, r.scroll_support ? 1 : 0); lua_setfield(L, -2, "scroll_support");
     lua_pushboolean(L, r.scroll_bound ? 1 : 0); lua_setfield(L, -2, "scroll_bound");
     lua_pushboolean(L, r.main_chakram ? 1 : 0); lua_setfield(L, -2, "main_chakram");
     lua_pushboolean(L, r.sub_chakram ? 1 : 0);  lua_setfield(L, -2, "sub_chakram");
@@ -643,6 +645,8 @@ int l_ranged_equipment(lua_State* L)
         lua_pushinteger(L, sc.status);   lua_setfield(L, -2, "status");
         lua_pushboolean(L, sc.bound ? 1 : 0); lua_setfield(L, -2, "bound");
         lua_pushstring(L, sc.element);   lua_setfield(L, -2, "element");
+        lua_pushstring(L, sc.name);      lua_setfield(L, -2, "name");
+        lua_pushboolean(L, sc.support ? 1 : 0); lua_setfield(L, -2, "support");
         lua_rawseti(L, -2, static_cast<int>(i + 1));
     }
     lua_setfield(L, -2, "owned_scrolls");

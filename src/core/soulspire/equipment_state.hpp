@@ -27,6 +27,8 @@ struct OwnedScrollSnapshot {
     std::uint8_t status = 0;
     bool bound = false;
     const char* element = "";
+    const char* name = "";
+    bool support = false;
 };
 
 struct RangedEquipmentSnapshot {
@@ -40,6 +42,8 @@ struct RangedEquipmentSnapshot {
     EquippedSlotSnapshot ammo;
     const char* focus_kind = "";
     const char* scroll_element = "";
+    const char* scroll_name = "";
+    bool scroll_support = false;
     bool scroll_bound = false;
     std::vector<OwnedScrollSnapshot> owned_scrolls;
     bool main_chakram = false;
@@ -155,12 +159,7 @@ public:
     // inventory snapshot (and allocating a vector) for each visible scroll.
     bool available_scroll(std::uint8_t slot, std::uint16_t item) const noexcept
     {
-        if (!slot || slot >= kMaxSlots || !ranged_slots::is_spellfletcher_scroll(item))
-            return false;
-        const auto& entry = bags_[0][slot];
-        const auto& ranged = equipped_[2];
-        const bool bound = ranged.equipped && ranged.bag == 0 && ranged.inv_slot == slot;
-        return entry.item_id == item && entry.quantity == 1 && (!entry.status || bound);
+        return available_scroll_spec(slot, item) != nullptr;
     }
 
     RangedEquipmentSnapshot ranged_snapshot(bool enabled, bool soul_known, std::uint8_t job,
@@ -181,20 +180,20 @@ public:
         if (ranged_slots::is_spellfletcher(job, branch, effective_level)) {
             if (out.sub.equipped)
                 out.focus_kind = ranged_slots::spellfletcher_focus_kind(out.sub.item_id);
-            if (out.ranged.equipped && out.ranged.bag == 0 && out.ranged.quantity == 1) {
-                const char* elem = ranged_slots::spellfletcher_scroll_element(out.ranged.item_id);
-                if (elem[0] != '\0') {
-                    out.scroll_element = elem;
-                    out.scroll_bound = true;
-                }
-            }
             for (std::uint8_t slot = 1u; slot < kMaxSlots; ++slot) {
                 const auto& entry = bags_[0][slot];
-                if (!available_scroll(slot, entry.item_id))
+                const auto* scroll = available_scroll_spec(slot, entry.item_id);
+                if (!scroll)
                     continue;
-                const char* elem = ranged_slots::spellfletcher_scroll_element(entry.item_id);
-                const bool bound = out.scroll_bound && out.ranged.inv_slot == slot;
-                out.owned_scrolls.push_back({0u, slot, entry.item_id, entry.quantity, entry.status, bound, elem});
+                const bool bound = out.ranged.equipped && out.ranged.bag == 0 && out.ranged.inv_slot == slot;
+                if (bound) {
+                    out.scroll_element = scroll->element;
+                    out.scroll_name = scroll->name;
+                    out.scroll_support = scroll->support;
+                    out.scroll_bound = true;
+                }
+                out.owned_scrolls.push_back({0u, slot, entry.item_id, entry.quantity, entry.status, bound,
+                                             scroll->element, scroll->name, scroll->support});
             }
         } else if (ranged_slots::is_bladewheel(job, branch, effective_level)) {
             out.main_chakram = out.main.equipped && ranged_slots::is_bladewheel_chakram(out.main.item_id);
@@ -205,6 +204,18 @@ public:
     }
 
 private:
+    const ranged_slots::ScrollSpec* available_scroll_spec(std::uint8_t slot, std::uint16_t item) const noexcept
+    {
+        if (!slot || slot >= kMaxSlots)
+            return nullptr;
+        const auto& entry = bags_[0][slot];
+        const auto& ranged = equipped_[2];
+        const bool bound = ranged.equipped && ranged.bag == 0 && ranged.inv_slot == slot;
+        if (entry.item_id != item || entry.quantity != 1 || (entry.status && !bound))
+            return nullptr;
+        return ranged_slots::spellfletcher_scroll(item);
+    }
+
     struct InventorySlotEntry {
         std::uint16_t item_id = 0;
         std::uint32_t quantity = 0;

@@ -14,20 +14,25 @@ struct Cell {
     char value[16];
 };
 
-inline void add_spellfletcher_cells(std::vector<Cell>& totals)
+inline void add_spellfletcher_cells(std::vector<Cell>& totals, const soulspire::EngineState& engine = soulspire::engine())
 {
-    const auto& engine = soulspire::engine();
     const auto soul = engine.active_soul();
     if (engine.enabled() && soul.known &&
         soulspire::ranged_slots::is_spellfletcher(soul.job, soul.branch, soul.effective_level)) {
         const auto loadout = engine.ranged_equipment();
-        Cell scroll{"Bound scroll", "Scroll", {}};
+        Cell scroll{loadout.scroll_support ? "Support scroll" : "Bound scroll", "Scroll", {}};
         if (loadout.scroll_bound)
-            std::snprintf(scroll.value, sizeof scroll.value, "%s #%u", loadout.scroll_element,
+            std::snprintf(scroll.value, sizeof scroll.value, "%s #%u",
+                          loadout.scroll_support ? loadout.scroll_name : loadout.scroll_element,
                           static_cast<unsigned>(loadout.ranged.inv_slot));
         else
             std::snprintf(scroll.value, sizeof scroll.value, "None");
         totals.push_back(scroll);
+        if (loadout.scroll_support) {
+            Cell element{"Scroll element", "Element", {}};
+            std::snprintf(element.value, sizeof element.value, "%s", loadout.scroll_element);
+            totals.push_back(element);
+        }
         Cell focus{"Focus", "", {}};
         const auto id = loadout.sub.item_id;
         const char* name = id == soulspire::ranged_slots::kFocusTuningFork ? "Tuning Fork" :
