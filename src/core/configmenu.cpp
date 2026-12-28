@@ -949,6 +949,7 @@ void ensure_soul_levels()
     namespace levels = soulspire::levels;
     alignas(16) static std::uint8_t original[kPayloadMax], label[kSheetMost];
     static const char* installed = nullptr;
+    static int action_id = 0;
     static const char* owned_sheet = nullptr;
     static bool failed = false;
     if (failed || !found())
@@ -959,7 +960,7 @@ void ensure_soul_levels()
         if (lists.first != lists.ours)
             levels::bind(nullptr, 0, nullptr);
         else if (installed != lists.ours)
-            levels::bind(lists.ours, status_layout[kCountAt], g_manager);
+            levels::bind(lists.ours, action_id, g_manager);
         installed = lists.first == lists.ours ? lists.ours : nullptr;
         return;
     }
@@ -1033,6 +1034,8 @@ void ensure_soul_levels()
         log::write(L"Soul Levels: game rejected the extended Status menu");
         return;
     }
+    // Remember the action even when a different layout temporarily takes priority.
+    action_id = id;
     if (now.first != now.ours)
         return;
     installed = now.ours;

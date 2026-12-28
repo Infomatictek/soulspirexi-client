@@ -74,6 +74,40 @@ static char decode(int u, int v)
     return 0;
 }
 
+// Titled menus mark the final item inactive at creation (see hudwin.cpp).
+// Walk the actual block order as the cursor does, including the wrap around.
+static void check_navigation(std::span<const Byte> data, int soul)
+{
+    const int title = data[17];
+    assert(soul > 0 && soul + 1 == title);
+    const Byte* items[17]{};
+    std::size_t offset = 32;
+    for (int i = 0; i <= title; ++i) {
+        assert(offset + 32 <= data.size());
+        items[i] = data.data() + offset;
+        assert(!i || word(items[i] + 18) == i);
+        offset += word(items[i]);
+        assert(offset <= data.size());
+    }
+    for (int k = 21; k <= 26; ++k)
+        assert(items[title][k] == 255);
+    assert(!std::memcmp(items[soul] + 36, sheet, 16));
+    for (int link : {21, 22, 23, 24}) {
+        int current = soul;
+        bool visited[17]{};
+        for (int step = 1; step < title; ++step) {
+            assert(!visited[current]);
+            visited[current] = true;
+            const int next = items[current][link];
+            assert(next > 0 && next < title);
+            const int reverse = link % 2 ? link + 1 : link - 1;
+            assert(items[next][reverse] == current);
+            current = next;
+        }
+        assert(current == soul);
+    }
+}
+
 static void layout()
 {
     std::vector<Byte> parts;
@@ -121,17 +155,21 @@ static void layout()
     for (std::size_t n = 0; n < raw.size(); ++n)
         assert(!insert({raw.data(), n}, out, match));
     assert(!insert(raw, out, [](const char*, int) { return true; }));
-    assert(insert(raw, out, match) == 14);
+    assert(insert(raw, out, match) == 13);
     assert(out[17] == 14 && word(block(out, 0) + 12) == 218 && word(block(out, 0) + 34) == 12);
-    assert(block(out, 3)[24] == 14 && block(out, 4)[23] == 14);
-    assert(block(out, 14)[23] == 3 && block(out, 14)[24] == 4 && word(block(out, 14) + 18) == 14);
-    assert(word(block(out, 14) + 4) == 54 && word(block(out, 4) + 4) == 70);
-    assert(!std::memcmp(block(out, 14) + 36, sheet, 16));
+    assert(block(out, 3)[24] == 13 && block(out, 4)[23] == 13);
+    assert(block(out, 13)[23] == 3 && block(out, 13)[24] == 4 && word(block(out, 13) + 18) == 13);
+    assert(word(block(out, 13) + 4) == 54 && word(block(out, 4) + 4) == 70);
+    assert(!std::memcmp(block(out, 13) + 36, sheet, 16));
     for (int i = 1; i <= 12; ++i)
         assert(word(block(out, i) + 18) == i && word(block(out, i) + 34) == 200 + i);
-    assert(!std::memcmp(block(raw, 13), block(out, 13), 64));
-    assert(insert(raw, out, [](const char*, int sprite) { return sprite == 212; }) == 14);
-    assert(block(out, 12)[24] == 14 && block(out, 14)[24] == 1 && block(out, 1)[23] == 14);
+    check_navigation(out, 13);
+    auto title = std::array<Byte, 64>{};
+    std::memcpy(title.data(), block(raw, 13), title.size());
+    put(title.data() + 18, 14);
+    assert(!std::memcmp(title.data(), block(out, 14), title.size()));
+    assert(insert(raw, out, [](const char*, int sprite) { return sprite == 212; }) == 13);
+    assert(block(out, 12)[24] == 13 && block(out, 13)[24] == 1 && block(out, 1)[23] == 13);
 
     // Two synthetic DAT chunks, with Job Levels on sprite 203.
     std::vector<Byte> dat;
@@ -149,10 +187,10 @@ static void layout()
     sprites.back() = static_cast<Byte>(glyphs.size() / 61);
     sprites.insert(sprites.end(), glyphs.begin(), glyphs.end());
     add_chunk(menu_dat::kSheetChunk, sprites);
-    assert(extend(raw, out, dat, decode) == 14);
+    assert(extend(raw, out, dat, decode) == 13);
     w[50] = 'e';
     w[51] = 'n';
-    assert(extend(raw, out, dat, decode) == 14);
+    assert(extend(raw, out, dat, decode) == 13);
     block(raw, 3)[34]++;
     assert(!extend(raw, out, dat, decode));
     block(raw, 3)[34]--;
@@ -176,6 +214,7 @@ int main(int argc, char** argv)
         std::array<Byte, 4096> out{};
         int id = extend({src.data, src.size}, out, dat, decode);
         std::cout << "Installed Status layout bytes " << src.size << ", Soul Levels item " << id << "\n";
-        return id ? 0 : 1;
+        check_navigation(out, id);
+        std::cout << "Status cursor reached every selectable row in both directions\n";
     }
 }

@@ -45,9 +45,9 @@ bool job_label(std::span<const Byte> parts, Decode decode)
     return label == "JobLevels" || label == "JobLevel" || label == "JobLv." || label == "JobLvls.";
 }
 
-// See configmenu.cpp for the layout format. Preserve all handler-visible IDs. Append
-// our ID after the optional non-selectable title, insert it visually and in both
-// navigation chains immediately after Job Levels. Return zero on an unfamiliar DAT.
+// As in Config, keep the title last. CreateDrawMenu can deactivate the final
+// item of a titled window (hudwin.cpp). Keep every stock action at its original
+// ID and link our new action immediately after Job Levels in both chains.
 template<class Match>
 int insert(std::span<const Byte> src, std::span<Byte> out, Match matches)
 {
@@ -103,9 +103,15 @@ int insert(std::span<const Byte> src, std::span<Byte> out, Match matches)
     if (next[21] != job || next[23] != job || (word(next + 4) != y + 16 && word(next + 4) >= y))
         return 0;
 
-    const auto id = static_cast<Byte>(count + 1);
+    const auto id = static_cast<Byte>(rows + 1);
     auto* p = out.data();
-    std::memcpy(p, src.data(), end);
+    const auto insertion = title ? pos[count] : end;
+    std::memcpy(p, src.data(), insertion);
+    if (title) {
+        auto* tab = p + insertion + 64;
+        std::memcpy(tab, src.data() + insertion, end - insertion);
+        put(tab + 18, count + 1);
+    }
     p[17]++;
     put(p + pos[0] + 12, word(window + 12) + 16);
     put(p + pos[0] + 34, rows); // next comwin frame, one more button well
@@ -116,7 +122,7 @@ int insert(std::span<const Byte> src, std::span<Byte> out, Match matches)
     }
     p[pos[job] + 22] = p[pos[job] + 24] = id;
     p[pos[below] + 21] = p[pos[below] + 23] = id;
-    auto* item = p + end;
+    auto* item = p + insertion;
     std::memset(item, 0, 64);
     put(item, 64);
     put(item + 2, word(anchor + 2));
