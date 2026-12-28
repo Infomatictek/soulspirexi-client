@@ -33,7 +33,7 @@ inline Span chunk(const std::vector<std::uint8_t>& dat, unsigned type, const cha
 inline std::vector<std::uint8_t> sprite_parts(Span sheet, int number)
 {
     std::size_t at = 16;
-    if (at >= sheet.size)
+    if (number < 0 || at >= sheet.size)
         return {};
     at += 1 + 16 * static_cast<std::size_t>(sheet.data[at]);
     if (at + 2 > sheet.size || number >= (sheet.data[at] | sheet.data[at + 1] << 8))

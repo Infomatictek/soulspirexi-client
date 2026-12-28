@@ -32,7 +32,7 @@ struct Panel {
     std::uint32_t owner = 0;
     std::uint16_t sequence = 0;
     int page = 0, attempts = 0;
-    std::uint64_t next = 0;
+    std::uint64_t send_after = 0, deadline = 0;
     std::array<Job, jobs> rows{};
 
     void close()
@@ -49,16 +49,18 @@ struct Panel {
             close();
             return false;
         }
+        if (owner != player)
+            close();
         if (event <= 2 || !player)
             return true;
-        if (state == closed || owner != player || state == timeout) {
+        if (event == 5 && (state == closed || state == timeout)) {
             close();
             owner = player;
             page = job >= 1 && job <= jobs ? (job - 1) / per_page : 0;
             sequence = static_cast<std::uint16_t>(sequence % 65535 + 1);
             attempts = 0;
             state = loading;
-        } else {
+        } else if (state == ready) {
             page = (page + (event == 4 ? pages - 1 : 1)) % pages;
         }
         return true;
@@ -66,14 +68,15 @@ struct Panel {
 
     bool due(std::uint64_t now)
     {
-        if (state != loading || now < next)
+        if (state != loading || now < send_after || (attempts && now < deadline))
             return false;
         if (attempts == 2) {
             state = timeout;
             return false;
         }
         // Respect the server's one-second limit even across rapid reopens.
-        next = now + (++attempts == 1 ? 1200 : 3000);
+        send_after = now + 1200;
+        deadline = ++attempts == 1 ? send_after : now + 3000;
         return true;
     }
 

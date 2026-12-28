@@ -20,11 +20,11 @@ static void protocol()
     const auto request = levels::request(0x1234);
     assert(request[0] == 31 && request[1] == 9 && request[8] == 1 && request[9] == 11);
     assert(request[10] == 0x34 && request[11] == 0x12);
+    assert(p.input(3, 42, 22) && p.input(4, 42, 22) && p.state == p.closed);
+    assert(p.input(5, 0, 22) && p.state == p.closed);
     assert(p.input(2, 42, 22) && !p.due(0));
     assert(p.input(5, 42, 22) && p.page == 4 && p.due(0));
-    assert(p.input(3, 42, 22) && p.page == 0);
-    assert(p.input(4, 42, 22) && p.page == 4);
-    assert(p.input(5, 42, 22) && p.page == 0);
+    assert(p.input(3, 42, 22) && p.input(5, 42, 22) && p.page == 4);
     auto send = [&](const std::string& body, int missing = 0) {
         auto bytes = levels::request(1);
         std::vector<Byte> reply(bytes.begin(), bytes.begin() + 12);
@@ -44,14 +44,26 @@ static void protocol()
         assert(send(prefix + data + bad) && !p.rows[0].equipped && p.state == p.loading);
     assert(send(prefix + data + "3101075") && p.state == p.ready);
     assert(p.rows[0].equipped == 2 && p.rows[0].level[1] == 75 && p.rows[21].level[2] == 75);
+    assert(p.input(3, 42, 22) && p.page == 0);
+    assert(p.input(4, 42, 22) && p.page == 4);
+    assert(p.input(5, 42, 22) && p.page == 0);
     assert(!p.input(6, 42, 22) && p.state == p.closed && !p.rows[0].equipped);
     assert(send(prefix + data + "3101075") && p.state == p.closed);
     assert(p.input(5, 43, 1) && !p.due(500) && p.due(1200));
     assert(send(prefix + data + "3101075") && p.state == p.loading);
     assert(send("SSLEVELS|43|2|unavailable") && !p.due(4000) && p.state == p.unavailable);
+    assert(p.input(3, 43, 1) && p.page == 0 && p.state == p.unavailable);
     p.close();
     assert(p.input(5, 42, 5) && p.due(5000) && p.due(6200) && !p.due(9200) && p.state == p.timeout);
+    assert(p.input(4, 42, 5) && p.state == p.timeout);
     assert(p.input(5, 42, 5) && p.due(9201));
+    assert(p.due(10401));
+    assert(send("SSLEVELS|42|4|" + data + "3101075") && p.state == p.ready);
+    p.close();
+    p.sequence = 65535;
+    assert(p.input(5, 42, 23) && p.page == 0 && p.sequence == 1);
+    assert(!p.due(11600) && p.due(11601));
+    assert(p.input(5, 77, 0) && p.state == p.loading && p.owner == 77 && p.page == 0);
 }
 
 static char decode(int u, int v)
@@ -77,6 +89,7 @@ static void layout()
         }
     }
     assert(job_label(parts, decode));
+    const auto glyphs = parts;
     parts.pop_back();
     assert(!job_label(parts, decode));
     std::vector<Byte> raw(32 + 14 * 64), out(raw.size() + 64);
@@ -108,14 +121,43 @@ static void layout()
     for (std::size_t n = 0; n < raw.size(); ++n)
         assert(!insert({raw.data(), n}, out, match));
     assert(!insert(raw, out, [](const char*, int) { return true; }));
-    assert(insert(raw, out, match) == 13);
+    assert(insert(raw, out, match) == 14);
     assert(out[17] == 14 && word(block(out, 0) + 12) == 218 && word(block(out, 0) + 34) == 12);
-    assert(block(out, 3)[24] == 13 && block(out, 4)[23] == 13);
-    assert(block(out, 13)[23] == 3 && block(out, 13)[24] == 4 && word(block(out, 14) + 18) == 14);
-    assert(word(block(out, 13) + 4) == 54 && word(block(out, 4) + 4) == 70);
-    assert(!std::memcmp(block(out, 13) + 36, sheet, 16));
+    assert(block(out, 3)[24] == 14 && block(out, 4)[23] == 14);
+    assert(block(out, 14)[23] == 3 && block(out, 14)[24] == 4 && word(block(out, 14) + 18) == 14);
+    assert(word(block(out, 14) + 4) == 54 && word(block(out, 4) + 4) == 70);
+    assert(!std::memcmp(block(out, 14) + 36, sheet, 16));
     for (int i = 1; i <= 12; ++i)
         assert(word(block(out, i) + 18) == i && word(block(out, i) + 34) == 200 + i);
+    assert(!std::memcmp(block(raw, 13), block(out, 13), 64));
+    assert(insert(raw, out, [](const char*, int sprite) { return sprite == 212; }) == 14);
+    assert(block(out, 12)[24] == 14 && block(out, 14)[24] == 1 && block(out, 1)[23] == 14);
+
+    // Two synthetic DAT chunks, with Job Levels on sprite 203.
+    std::vector<Byte> dat;
+    auto add_chunk = [&](unsigned kind, const std::vector<Byte>& payload) {
+        const auto n = dat.size();
+        const auto size = (payload.size() + 31) / 16 * 16;
+        dat.resize(n + size);
+        const auto info = static_cast<std::uint32_t>(size / 16 * 128 + kind);
+        std::memcpy(dat.data() + n + 4, &info, 4);
+        std::memcpy(dat.data() + n + 16, payload.data(), payload.size());
+    };
+    add_chunk(menu_dat::kLayoutChunk, raw);
+    std::vector<Byte> sprites(19 + 204);
+    put(sprites.data() + 17, 204);
+    sprites.back() = static_cast<Byte>(glyphs.size() / 61);
+    sprites.insert(sprites.end(), glyphs.begin(), glyphs.end());
+    add_chunk(menu_dat::kSheetChunk, sprites);
+    assert(extend(raw, out, dat, decode) == 14);
+    w[50] = 'e';
+    w[51] = 'n';
+    assert(extend(raw, out, dat, decode) == 14);
+    block(raw, 3)[34]++;
+    assert(!extend(raw, out, dat, decode));
+    block(raw, 3)[34]--;
+    dat.pop_back();
+    assert(!extend(raw, out, dat, decode));
     raw[17] = 12;
     assert(insert(raw, out, match) == 13 && out[17] == 13);
     block(raw, 3)[24] = 255;

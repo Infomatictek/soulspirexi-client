@@ -231,6 +231,7 @@ bool wants_visible_cursor()
 
 void shutdown()
 {
+    levels::bind(nullptr, 0, nullptr);
     const UiInputTransition tr = input_ownership().release_all("shutdown", GetTickCount64());
     apply_input_transition(tr);
     echo_icons::release_device_resources();

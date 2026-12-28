@@ -3,11 +3,15 @@
 #include <windows.h>
 
 #include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <string>
 
 #include "../configmenu.hpp"
 #include "../game.hpp"
+#include "../gameui.hpp"
+#include "../hudwin.hpp"
+#include "../../gfx/vanacore_gfx.h"
 #include "../menu_draw.hpp"
 #include "../packets.hpp"
 #include "../scan.hpp"
@@ -41,7 +45,10 @@ T field(const void* p, std::size_t offset)
 
 bool ours(const void* window)
 {
-    return resource && window && field<const void*>(window, 4) == resource;
+    if (!resource || !window)
+        return false;
+    auto* layout = field<char*>(window, 4);
+    return layout == resource && configmenu::is_soul_levels_layout(layout);
 }
 
 std::uint32_t player(int& job)
@@ -58,14 +65,14 @@ void render(int x, int y)
 {
     char line[48];
     text(x + 14, y + 10, "Soul Levels", gold);
-    std::snprintf(line, sizeof line, "%d / %d", panel.page + 1, pages);
-    text(x + 221, y + 10, line, white);
     if (panel.state != Panel::ready) {
         const char* message = panel.state == Panel::loading ? "Loading Soul Levels..." :
                               panel.state == Panel::timeout ? "No reply. Confirm to retry." : "Soul progression unavailable.";
         text(x + 14, y + 37, message, white);
         return;
     }
+    std::snprintf(line, sizeof line, "%d / %d", panel.page + 1, pages);
+    text(x + 221, y + 10, line, white);
     const int first = panel.page * per_page;
     int top = y + 34;
     for (int j = first; j < std::min(first + per_page, jobs); ++j) {
@@ -85,7 +92,7 @@ void render(int x, int y)
         top += 5;
     }
     text(x + 14, y + 302, "* Equipped     -- Locked", gold);
-    text(x + 14, y + 320, "Left / Right or Confirm to page", white);
+    text(x + 14, y + 320, "Page with Left / Right", white);
 }
 
 } // namespace
@@ -134,7 +141,7 @@ void draw(const void* window)
     if (panel.state == Panel::closed || !ours(window))
         return;
     int job = 0;
-    if (field<int>(window, 0x10) == 0xE || field<short>(window, 0x4C) != row ||
+    if (gameui::veiled(window) || field<int>(window, 0x10) == 0xE || field<short>(window, 0x4C) != row ||
         field<const void*>(menus, 0x54) != window || player(job) != panel.owner) {
         panel.close();
         return;
@@ -144,11 +151,19 @@ void draw(const void* window)
     int l, t, r, b;
     if (!uispace::area(l, t, r, b) || r - l < box.width || b - t < box.height)
         return;
-    const int left = field<short>(window, 0x3A), right = field<short>(window, 0x3E);
+    int left = field<short>(window, 0x3A), right = field<short>(window, 0x3E), top = field<short>(window, 0x3C);
+    double scale, ox, oy;
+    if (hudwin::scaled(window, scale, ox, oy)) {
+        left = static_cast<int>(std::lround(ox + (left - ox) * scale));
+        right = static_cast<int>(std::lround(ox + (right - ox) * scale));
+        top = static_cast<int>(std::lround(oy + (top - oy) * scale));
+    }
     const int x = std::clamp(left - l >= box.width + 4 ? left - box.width - 4 : right + 4, l, r - box.width);
-    const int y = std::clamp<int>(field<short>(window, 0x3C), t, b - box.height);
+    const int y = std::clamp(top, t, b - box.height);
+    vanacore_gfx_window_drawing(1);
     frame(&box, x, y, 1.0f, 1.0f, white, 0, 0);
     render(x, y);
+    vanacore_gfx_window_drawing(0);
 }
 
 void on_frame()

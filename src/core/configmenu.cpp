@@ -934,22 +934,35 @@ bool items_changed()
 
 } // namespace
 
+alignas(16) static std::uint8_t status_layout[kPayloadMax];
+
+bool is_soul_levels_layout(char* layout)
+{
+    return layout && payload_of(layout) == status_layout;
+}
+
 // Use the same game-owned lists and label builder as Config. Both layouts and
 // both sheets must keep their storage for the lifetime of the menu resources.
 void ensure_soul_levels()
 {
     namespace status = soulspire::status;
     namespace levels = soulspire::levels;
-    alignas(16) static std::uint8_t extended[kPayloadMax], original[kPayloadMax], label[kSheetMost];
+    alignas(16) static std::uint8_t original[kPayloadMax], label[kSheetMost];
     static char* installed = nullptr;
     static char* owned_sheet = nullptr;
     static bool failed = false;
     if (failed || !found())
         return;
-    const auto lookup = [] { return look(status::name, extended); };
+    const auto lookup = [] { return look(status::name, status_layout); };
     const auto lists = lookup();
-    if (lists.ours)
+    if (lists.ours) {
+        if (lists.first != lists.ours)
+            levels::bind(nullptr, 0, nullptr);
+        else if (installed != lists.ours)
+            levels::bind(lists.ours, status_layout[kCountAt], g_manager);
+        installed = lists.first == lists.ours ? lists.ours : nullptr;
         return;
+    }
     if (installed) {
         levels::bind(nullptr, 0, nullptr);
         if (in_use(installed))
@@ -979,7 +992,7 @@ void ensure_soul_levels()
     for (const auto* path : {L"ROM\\119\\51.DAT", L"ROM\\118\\111.DAT"}) {
         std::vector<std::uint8_t> dat;
         if (!folder.empty() && dats::read_file(pivot::resolve(folder + path), dat))
-            id = status::extend({src, length - 16}, extended, dat, chatfont::label_char);
+            id = status::extend({src, length - 16}, status_layout, dat, chatfont::label_char);
         if (id)
             break;
     }
@@ -1002,11 +1015,14 @@ void ensure_soul_levels()
     g_sheet = g_config_sheet;
     call(g_sheet_add, g_sheets, label);
     owned_sheet = find_sheet(status::sheet);
-    if (!owned_sheet)
+    if (!owned_sheet) {
+        failed = true;
+        log::write(L"Soul Levels: game rejected the label sheet, keeping the original Status menu");
         return;
+    }
     call(g_layout_remove, g_manager, status::name);
     if (!lookup().first)
-        add_layout(extended);
+        add_layout(status_layout);
     const auto now = lookup();
     if (!now.ours) {
         if (!now.first)
@@ -1017,6 +1033,8 @@ void ensure_soul_levels()
         log::write(L"Soul Levels: game rejected the extended Status menu");
         return;
     }
+    if (now.first != now.ours)
+        return;
     installed = now.ours;
     levels::bind(installed, id, g_manager);
     log::write(L"Soul Levels: added native Status item %d", id);

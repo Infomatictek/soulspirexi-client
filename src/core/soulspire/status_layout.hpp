@@ -2,6 +2,7 @@
 
 #include "../menu_dat.hpp"
 
+#include <algorithm>
 #include <array>
 #include <cstdint>
 #include <cstring>
@@ -27,21 +28,25 @@ bool job_label(std::span<const Byte> parts, Decode decode)
 {
     if (parts.size() % 61)
         return false;
-    std::string label;
+    std::vector<std::pair<int, char>> letters;
     while (parts.size() >= 61) {
         const auto* p = parts.data();
         if (p[42] != 2 && !std::memcmp(p + 45, "font    font", 12)) {
             const char c = decode(word(p + 20), word(p + 22));
             if (c != ' ')
-                label += c;
+                letters.emplace_back(word(p), c);
         }
         parts = parts.subspan(61);
     }
+    std::stable_sort(letters.begin(), letters.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
+    std::string label;
+    for (const auto& letter : letters)
+        label += letter.second;
     return label == "JobLevels" || label == "JobLevel" || label == "JobLv." || label == "JobLvls.";
 }
 
 // See configmenu.cpp for the layout format. Preserve all handler-visible IDs. Append
-// our ID before the optional non-selectable title, insert it visually and in both
+// our ID after the optional non-selectable title, insert it visually and in both
 // navigation chains immediately after Job Levels. Return zero on an unfamiliar DAT.
 template<class Match>
 int insert(std::span<const Byte> src, std::span<Byte> out, Match matches)
@@ -64,7 +69,6 @@ int insert(std::span<const Byte> src, std::span<Byte> out, Match matches)
         pos[i] = end;
         end += size;
     }
-    pos[count + 1] = end;
     if (end + 64 > out.size())
         return 0;
     const auto* window = src.data() + pos[0];
@@ -99,10 +103,9 @@ int insert(std::span<const Byte> src, std::span<Byte> out, Match matches)
     if (next[21] != job || next[23] != job || (word(next + 4) != y + 16 && word(next + 4) >= y))
         return 0;
 
-    const auto id = static_cast<Byte>(rows + 1);
-    const auto offset = pos[id];
+    const auto id = static_cast<Byte>(count + 1);
     auto* p = out.data();
-    std::memcpy(p, src.data(), offset);
+    std::memcpy(p, src.data(), end);
     p[17]++;
     put(p + pos[0] + 12, word(window + 12) + 16);
     put(p + pos[0] + 34, rows); // next comwin frame, one more button well
@@ -113,7 +116,7 @@ int insert(std::span<const Byte> src, std::span<Byte> out, Match matches)
     }
     p[pos[job] + 22] = p[pos[job] + 24] = id;
     p[pos[below] + 21] = p[pos[below] + 23] = id;
-    auto* item = p + offset;
+    auto* item = p + end;
     std::memset(item, 0, 64);
     put(item, 64);
     put(item + 2, word(anchor + 2));
@@ -128,16 +131,20 @@ int insert(std::span<const Byte> src, std::span<Byte> out, Match matches)
     item[29] = item[30] = 2;
     std::memcpy(item + 36, sheet, 16);
     std::memcpy(item + 52, "-1\0-1", 6);
-    if (title) {
-        std::memcpy(item + 64, src.data() + offset, end - offset);
-        put(item + 64 + 18, id + 1);
-    }
     return id;
 }
 
 template<class Decode>
 int extend(std::span<const Byte> src, std::span<Byte> out, const std::vector<Byte>& dat, Decode decode)
 {
+    // The parser localizes the frame sheet suffix in the live resource.
+    // All other bytes must describe the exact layout whose labels we decode.
+    const auto layout = menu_dat::chunk(dat, menu_dat::kLayoutChunk, name);
+    constexpr std::size_t suffix = 32 + 36 + 14;
+    if (layout.size != src.size() || src.size() < suffix + 2 ||
+        std::memcmp(src.data(), layout.data, suffix) ||
+        std::memcmp(src.data() + suffix + 2, layout.data + suffix + 2, src.size() - suffix - 2))
+        return 0;
     return insert(src, out, [&](const char* texture, int sprite) {
         const auto parts = menu_dat::sprite_parts(menu_dat::chunk(dat, menu_dat::kSheetChunk, texture), sprite);
         return job_label(parts, decode);

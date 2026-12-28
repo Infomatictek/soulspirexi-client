@@ -336,7 +336,9 @@ exit /b 0</Command>
     <ClCompile Include="soulspire\echo_icons.cpp">
       <ObjectFileName>$(IntDir)soulspire_%(Filename).obj</ObjectFileName>
     </ClCompile>
-    <ClCompile Include="soulspire\levels.cpp" />
+    <ClCompile Include="soulspire\levels.cpp">
+      <ObjectFileName>$(IntDir)soulspire_%(Filename).obj</ObjectFileName>
+    </ClCompile>
     <ClCompile Include="soulspire\soulspire.cpp">
       <ObjectFileName>$(IntDir)soulspire_%(Filename).obj</ObjectFileName>
     </ClCompile>
