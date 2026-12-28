@@ -626,19 +626,10 @@ int __cdecl hook_spell_name_lookup(const char* name, int magic_type, int check_e
         sync_dynamic_spell_res_table(table + 100u, 1);
         if (!engine().enabled())
             return g_orig_spell_name_lookup(name, magic_type, check_eligibility);
-        if (const int spell_id = engine().resolve_dynamic_spell_name(name, magic_type); spell_id != 0) {
-            if (check_eligibility != 0)
-                engine().increment_hook_hit("missing_spell_bit");
-            return spell_id;
-        }
-        // Use the same validated classic row the menu presents. Leave
-        // unrelated jobs, magic types and existing retail aliases alone.
-        if (const int id = engine().resolve_classic_spell_name(name); id > 0 && table == g_spell_res_table_base) {
-            const auto* row = table + static_cast<std::size_t>(id) * MagicRow{}.size();
-            const auto type = row[2] | (row[3] << 8);
-            if ((row[0] | (row[1] << 8)) == id && (!magic_type || type == magic_type))
-                return id;
-        }
+        const auto* classic_table = table == g_spell_res_table_base ? table : nullptr;
+        const int id = resolve_menu_spell_name(engine(), name, magic_type, check_eligibility != 0, classic_table);
+        if (id != 0)
+            return id;
     }
 
     const int result = g_orig_spell_name_lookup(name, magic_type, check_eligibility);

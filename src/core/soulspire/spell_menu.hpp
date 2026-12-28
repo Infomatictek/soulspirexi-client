@@ -16,6 +16,27 @@ namespace vanacore::soulspire {
 using MagicRow = std::array<std::uint8_t, 100>;
 using MagicOriginals = std::unordered_map<std::uint16_t, MagicRow>;
 
+// Dynamic books own their aliases, including a negative eligibility result.
+// Classic aliases require the same synchronized carrier and magic type as
+// the visible menu. Zero delegates to the ordinary game name lookup.
+inline int resolve_menu_spell_name(EngineState& state, std::string_view name, int magic_type,
+                                    bool check_eligibility, const std::uint8_t* classic_table)
+{
+    if (const int id = state.resolve_dynamic_spell_name(name, magic_type); id != 0) {
+        if (check_eligibility)
+            state.increment_hook_hit("missing_spell_bit");
+        return id;
+    }
+    if (!classic_table)
+        return 0;
+    const int id = state.resolve_classic_spell_name(name);
+    if (id <= 0)
+        return 0;
+    const auto* row = classic_table + static_cast<std::size_t>(id) * MagicRow{}.size();
+    const auto type = row[2] | (row[3] << 8);
+    return (row[0] | (row[1] << 8)) == id && (!magic_type || type == magic_type) ? id : 0;
+}
+
 inline void prepare_whm_spell(MagicRow& row, const VisibilityRecord& rule, unsigned level, bool matins,
                               const auto& cost, const auto& timing)
 {

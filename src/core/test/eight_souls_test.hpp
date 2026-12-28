@@ -60,7 +60,17 @@ inline void check_eight_souls()
         check(entry[12] == sp.cast_quarters &&
               entry[13] == std::min(255u, 4 * eight_spells::recast_seconds(sp, level)),
               "Classic cast and recast use quarter-second fields");
-        check(st.resolve_classic_spell_name(sp.title) == sp.id, "Active name maps to the scoped spell ID");
+        check(resolve_menu_spell_name(st, sp.title, 2, true, table.data()) == sp.id &&
+              resolve_menu_spell_name(st, sp.title, 0, false, table.data()) == sp.id,
+              "Active aliases resolve with a matching or unspecified magic type");
+        check(resolve_menu_spell_name(st, sp.title, 1, true, table.data()) == 0 &&
+              resolve_menu_spell_name(st, sp.title, 2, true, nullptr) == 0,
+              "A mismatched type or missing synchronized table leaves lookup to the game");
+        auto& low_id = table[sp.id * MagicRow{}.size()];
+        low_id ^= 1;
+        check(resolve_menu_spell_name(st, sp.title, 2, true, table.data()) == 0,
+              "Stale carrier IDs cannot claim a classic alias");
+        low_id ^= 1;
         const auto applied = table;
         apply_soul_spells(table.data(), saved, unlocked, level);
         check(applied == table, "Reapplying a menu does not compound changes");

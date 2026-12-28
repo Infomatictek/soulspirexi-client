@@ -1721,24 +1721,6 @@ int EngineState::resolve_dynamic_spell_name(std::string_view name, int magic_typ
     return 0;
 }
 
-std::uint32_t EngineState::dynamic_spell_count() const
-{
-    std::lock_guard lock(mutex_);
-    return static_cast<std::uint32_t>(dynamic_spells_.size());
-}
-
-std::string EngineState::dynamic_spellbook_hash() const
-{
-    std::lock_guard lock(mutex_);
-    return dynamic_spellbook_hash_;
-}
-
-DynamicSpellbookRuntime EngineState::dynamic_runtime_snapshot() const
-{
-    std::lock_guard lock(mutex_);
-    return dynamic_runtime_;
-}
-
 std::vector<DynamicSpellEntry> EngineState::all_dynamic_spells() const
 {
     std::lock_guard lock(mutex_);

@@ -9,15 +9,15 @@ namespace vanacore::soulspire::eight_spells {
 // These rows belong to a specific job and Soul. A donor ID such as Cure or
 // Sandstorm can carry unrelated actions on a different Soul or a normal job.
 struct Spell {
-    std::uint8_t job;
-    std::uint8_t branch;
-    std::uint16_t id;
-    std::uint8_t level;
-    std::uint8_t mask;
-    std::uint16_t mp;
-    std::uint8_t cast_quarters;
-    std::uint16_t recast_seconds;
-    std::string_view title;
+    std::uint8_t job{};
+    std::uint8_t branch{};
+    std::uint16_t id{};
+    std::uint8_t level{};
+    std::uint8_t mask{};
+    std::uint16_t mp{};
+    std::uint8_t cast_quarters{};
+    std::uint16_t recast_seconds{};
+    std::string_view title{};
 };
 
 inline constexpr Spell catalog[] = {
