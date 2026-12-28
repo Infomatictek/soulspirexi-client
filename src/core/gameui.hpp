@@ -160,6 +160,7 @@ std::string item_name(const std::string& menu, int item);
 int item_id(const std::string& menu, const std::string& name);
 // The hook's question (game thread): whether (event, item) for `window` (one of the menu manager's) stays from its
 // handler. Queues 'gameui_trigger' to each addon whose trigger matches.
+bool enable_menu_input();
 bool dispatch(const void* window, int event, int item);
 
 } // namespace vanacore::gameui

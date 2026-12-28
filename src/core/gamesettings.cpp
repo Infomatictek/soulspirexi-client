@@ -1,4 +1,5 @@
 #include "gamesettings.hpp"
+#include "menu_dat.hpp"
 
 #include <windows.h>
 
@@ -83,7 +84,11 @@ constexpr std::uint8_t kFillStart[] = {0x8A, 0x44, 0x24, 0x08, 0x84, 0xC0, 0x75}
 // count of parts, the parts. A part: 61 bytes, 12 shorts (the corners: left, top, right, top, left, bottom, right, bottom;
 // the texels' size and place), a byte, the corners' colours, the blending, the image's name.
 constexpr wchar_t kMenuDat[] = L"ROM\\119\\51.DAT";
-constexpr unsigned kLayoutChunk = 0x30, kSheetChunk = 0x31;
+using menu_dat::kLayoutChunk;
+using menu_dat::kSheetChunk;
+using menu_dat::Span;
+using menu_dat::chunk;
+using menu_dat::sprite_parts;
 constexpr std::size_t kPartSize = 61, kPartImage = 45;
 enum Corner { kX0 = 0, kY0 = 1, kY0b = 3, kY1 = 5, kY1b = 7, kTexW = 8, kTexH = 9, kTexU = 10, kTexV = 11 };
 constexpr char kFont[17] = "font    font    ";
@@ -300,43 +305,6 @@ const wchar_t* read_page(const std::uint8_t* p, std::size_t room, Page& page)
 }
 
 // ---- the panel, from the menu DAT ----
-
-struct Span {
-    const std::uint8_t* data = nullptr;
-    std::size_t size = 0;
-};
-
-Span chunk(const std::vector<std::uint8_t>& dat, unsigned type, const char* name)
-{
-    for (std::size_t at = 0; at + 16 <= dat.size();) {
-        std::uint32_t info = 0;
-        std::memcpy(&info, dat.data() + at + 4, 4);
-        const std::size_t length = ((info >> 7) & 0x7FFFF) * 16;
-        if (length < 16 || at + length > dat.size())
-            break;
-        if ((info & 0x7F) == type && length - 16 >= 16 && std::memcmp(dat.data() + at + 16, name, 16) == 0)
-            return {dat.data() + at + 16, length - 16};
-        at += length;
-    }
-    return {};
-}
-
-// Sprite `number`'s parts in a sheet's payload (count x 61 bytes); empty if it hasn't one
-std::vector<std::uint8_t> sprite_parts(Span sheet, int number)
-{
-    std::size_t at = 16;
-    if (at >= sheet.size)
-        return {};
-    at += 1 + 16 * static_cast<std::size_t>(sheet.data[at]);
-    if (at + 2 > sheet.size || number >= (sheet.data[at] | sheet.data[at + 1] << 8))
-        return {};
-    at += 2;
-    for (int s = 0; s < number && at < sheet.size; ++s)
-        at += 1 + kPartSize * sheet.data[at];
-    if (at >= sheet.size || at + 1 + kPartSize * sheet.data[at] > sheet.size)
-        return {};
-    return std::vector<std::uint8_t>(sheet.data + at + 1, sheet.data + at + 1 + kPartSize * sheet.data[at]);
-}
 
 const wchar_t* read_panel(const Page& page, const std::uint8_t* game, std::vector<std::uint8_t>& parts)
 {

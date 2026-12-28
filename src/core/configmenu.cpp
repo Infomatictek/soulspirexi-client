@@ -1,4 +1,9 @@
 #include "configmenu.hpp"
+#include "chatfont.hpp"
+#include "dats.hpp"
+#include "pivot.hpp"
+#include "soulspire/levels.hpp"
+#include "soulspire/status_layout.hpp"
 
 #include <windows.h>
 
@@ -252,7 +257,8 @@ constexpr std::size_t kLabelMost = 1 + (2 + 2 * kLettersMost) * kPartSize;
 constexpr int kWellsMost = kItem + kExtraItemsMost;
 constexpr std::size_t kFrameMost = 1 + (1 + 2 * kWellsMost) * kPartSize;
 constexpr std::size_t kSheetMost = 16 + 1 + 3 * 16 + 2 + (1 + kExtraItemsMost) * kLabelMost + kFrameMost;
-alignas(16) std::uint8_t g_sheet[kSheetMost]; // VanaCore's label, up to kExtraItemsMost others' and the frame
+alignas(16) std::uint8_t g_config_sheet[kSheetMost]; // VanaCore's label, up to kExtraItemsMost others' and the frame
+std::uint8_t* g_sheet = g_config_sheet;
 std::size_t g_sheet_size = 0;
 void* g_ours[kSlots] = {}; // the handler's table, with our slots
 std::vector<gameui::MenuItem> g_wanted; // the addons' items gameui had when the list was put in
@@ -400,6 +406,7 @@ int frame_sprite()
 
 void make_sheet(int width, int height)
 {
+    g_sheet = g_config_sheet;
     g_sheet_size = 0;
     sheet_put(kSheet, 16);
     const std::uint8_t images = 3;
@@ -446,25 +453,25 @@ const std::uint8_t* payload_of(char* layout)
     return block != nullptr ? block - kHeader : nullptr;
 }
 
-// The Config list's layouts: the first of the name (the one the game opens, and the one taken off by name), and ours
+// A menu's layouts: the first of the name (the one the game opens, and the one taken off by name), and ours
 struct Look {
     char* first = nullptr;
     char* ours = nullptr;
     int named = 0; // how many there are of the name
 };
 
-Look look()
+Look look(const char* name = kConfigName, const std::uint8_t* ours = g_layout)
 {
     Look found;
     int count = 0;
     for (char* node = at<char*>(g_manager, kLayouts); node != nullptr && count < kMaxNodes; node = at<char*>(node, kNodeNext), ++count) {
         char* layout = at<std::uint8_t>(node, kNodeSkip) == 0 ? at<char*>(node, kNodeItem) : nullptr;
-        if (layout == nullptr || std::memcmp(layout + kLayoutName, kConfigName, 16) != 0)
+        if (layout == nullptr || std::memcmp(layout + kLayoutName, name, 16) != 0)
             continue;
         if (found.first == nullptr)
             found.first = layout;
         ++found.named;
-        if (payload_of(layout) == g_layout)
+        if (payload_of(layout) == ours)
             found.ours = layout;
     }
     return found;
@@ -501,7 +508,7 @@ void remove_layout()
 bool add_sheet()
 {
     if (find_sheet(kSheet) == nullptr)
-        call(g_sheet_add, g_sheets, g_sheet);
+        call(g_sheet_add, g_sheets, g_config_sheet);
     g_sheet_in = find_sheet(kSheet) != nullptr;
     return g_sheet_in;
 }
@@ -926,6 +933,94 @@ bool items_changed()
 }
 
 } // namespace
+
+// Use the same game-owned lists and label builder as Config. Both layouts and
+// both sheets must keep their storage for the lifetime of the menu resources.
+void ensure_soul_levels()
+{
+    namespace status = soulspire::status;
+    namespace levels = soulspire::levels;
+    alignas(16) static std::uint8_t extended[kPayloadMax], original[kPayloadMax], label[kSheetMost];
+    static char* installed = nullptr;
+    static char* owned_sheet = nullptr;
+    static bool failed = false;
+    if (failed || !found())
+        return;
+    const auto lookup = [] { return look(status::name, extended); };
+    const auto lists = lookup();
+    if (lists.ours)
+        return;
+    if (installed) {
+        levels::bind(nullptr, 0, nullptr);
+        if (in_use(installed))
+            return;
+        installed = nullptr;
+    }
+    if (owned_sheet && find_sheet(status::sheet) == owned_sheet)
+        call(g_sheet_remove, g_sheets, status::sheet);
+    owned_sheet = nullptr;
+    if (lists.named != 1 || in_use(lists.first) || find_sheet(status::sheet) || !chat::menu_draw_ready())
+        return;
+    const auto* src = payload_of(lists.first);
+    if (!src)
+        return;
+    std::uint32_t info;
+    std::memcpy(&info, src - 12, sizeof info);
+    const std::size_t length = ((info >> 7) & 0x7FFFF) * 16;
+    if ((info & 0x7F) != 0x30 || length < 16 + kHeader + kSprites + kSpriteSize || length - 16 > sizeof original) {
+        failed = true;
+        log::write(L"Soul Levels: unfamiliar Status resource, keeping the original menu");
+        return;
+    }
+    if (!find_sheet(reinterpret_cast<const char*>(src + kHeader + kSprites + kSpriteSheet)))
+        return;
+    int id = 0;
+    const auto folder = dats::ffxi_folder();
+    for (const auto* path : {L"ROM\\119\\51.DAT", L"ROM\\118\\111.DAT"}) {
+        std::vector<std::uint8_t> dat;
+        if (!folder.empty() && dats::read_file(pivot::resolve(folder + path), dat))
+            id = status::extend({src, length - 16}, extended, dat, chatfont::label_char);
+        if (id)
+            break;
+    }
+    const auto letters = letters_of("Soul Levels");
+    if (!id || letters.size() != 10 || !levels::prepare() || !gameui::enable_menu_input()) {
+        failed = true;
+        log::write(L"Soul Levels: unsupported Status layout or missing client hook, keeping the original menu");
+        return;
+    }
+    std::memcpy(original, src, length - 16);
+    g_sheet = label;
+    g_sheet_size = 0;
+    sheet_put(status::sheet, 16);
+    const std::uint8_t images = 2, sprites[2] = {1, 0};
+    sheet_put(&images, 1);
+    sheet_put(kButtonTexture, 16);
+    sheet_put(kFontTexture, 16);
+    sheet_put(sprites, 2);
+    sheet_label(letters.data(), letters.size());
+    g_sheet = g_config_sheet;
+    call(g_sheet_add, g_sheets, label);
+    owned_sheet = find_sheet(status::sheet);
+    if (!owned_sheet)
+        return;
+    call(g_layout_remove, g_manager, status::name);
+    if (!lookup().first)
+        add_layout(extended);
+    const auto now = lookup();
+    if (!now.ours) {
+        if (!now.first)
+            add_layout(original);
+        call(g_sheet_remove, g_sheets, status::sheet);
+        owned_sheet = nullptr;
+        failed = true;
+        log::write(L"Soul Levels: game rejected the extended Status menu");
+        return;
+    }
+    installed = now.ours;
+    levels::bind(installed, id, g_manager);
+    log::write(L"Soul Levels: added native Status item %d", id);
+}
 
 void reload(const wchar_t* ini)
 {

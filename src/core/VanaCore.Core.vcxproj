@@ -336,6 +336,7 @@ exit /b 0</Command>
     <ClCompile Include="soulspire\echo_icons.cpp">
       <ObjectFileName>$(IntDir)soulspire_%(Filename).obj</ObjectFileName>
     </ClCompile>
+    <ClCompile Include="soulspire\levels.cpp" />
     <ClCompile Include="soulspire\soulspire.cpp">
       <ObjectFileName>$(IntDir)soulspire_%(Filename).obj</ObjectFileName>
     </ClCompile>
@@ -687,6 +688,10 @@ exit /b 0</Command>
     <ClInclude Include="soulspire\input_ownership.hpp" />
     <ClInclude Include="soulspire\textures.hpp" />
     <ClInclude Include="soulspire\echo_icons.hpp" />
+    <ClInclude Include="menu_dat.hpp" />
+    <ClInclude Include="menu_draw.hpp" />
+    <ClInclude Include="soulspire\levels.hpp" />
+    <ClInclude Include="soulspire\status_layout.hpp" />
     <ClInclude Include="soulspire\soulspire.hpp" />
     <ClInclude Include="sparkles.hpp" />
     <ClInclude Include="groundmarks.hpp" />

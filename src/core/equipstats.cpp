@@ -1,4 +1,5 @@
 #include "equipstats.hpp"
+#include "menu_draw.hpp"
 
 #include <windows.h>
 
@@ -41,6 +42,11 @@
 
 namespace vanacore::equipstats {
 namespace {
+using menu_draw::DrawString;
+using menu_draw::Frame;
+using menu_draw::FrameDraw;
+using menu_draw::kDrawString;
+using menu_draw::kFrameDraw;
 
 // CTkEquip::OnDrawPrimitive in the PS2 client's names (TkEquip.cpp; FUN_10132aa0), __thiscall on the Equipment window's
 // handler (the global at 0x10576038), no arguments: each equipped item's icon in its square, then the ten numbers its
@@ -53,11 +59,6 @@ constexpr char kEquipDraw[] = "83 EC 10 55 56 8B F1 57 33 C0 BD 01 00 00 00 8B 7
                               "66 89 44 24 18 66 89 44 24 1A 66 39 6F 58";
 constexpr std::size_t kPrologue = 5; // sub esp,10h; push ebp; push esi
 constexpr std::ptrdiff_t kCtrlAt = 8;
-// YkDrawString (FUN_101c7ee0, __cdecl: x, y, text, colour; where the text ended): font 0 at full size, through the
-// scaled one: mov eax,[esp+10h]; mov ecx,[esp+0Ch]; mov edx,[esp+8]; push 0; push 1.0; push 1.0; push eax; ...; call;
-// add esp,1Ch; ret
-constexpr char kDrawString[] = "8B 44 24 10 8B 4C 24 0C 8B 54 24 08 6A 00 68 00 00 80 3F 68 00 00 80 3F 50 8B 44 24 14 "
-                               "51 52 50 E8 ?? ?? ?? ?? 83 C4 1C C3";
 // The fonts (FUN_101c7390, __cdecl: index; 0 past the 18): mov eax,[esp+4]; test eax,eax; jl; cmp eax,12h; jge;
 // mov eax,[eax*4+fonts]; ret
 constexpr char kFonts[] = "8B 44 24 04 85 C0 7C 0D 83 F8 12 7D 08 8B 04 85 ?? ?? ?? ?? C3 33 C0 C3";
@@ -71,16 +72,6 @@ constexpr std::ptrdiff_t kQuadCall = 0x6D;
 constexpr char kResize[] = "83 EC 08 56 8B F1 8D 4E 14 E8 ?? ?? ?? ?? 85 C0 89 44 24 08 C7 44 24 04 00 00 00 00 0F 84";
 constexpr char kWindows[] = "32 DB B9 ?? ?? ?? ?? E8 ?? ?? ?? ?? 85 C0 89 44 24 0C 74 3A 8D 44 24 0C B9 ?? ?? ?? ?? 50 E8";
 constexpr std::ptrdiff_t kWindowsAt = 3;
-// The game's window frame (FUN_10233040, __thiscall on a frame, ret 1Ch: x, y, scale across, scale down (about its middle),
-// colour, 0 (the window's flags: 8, 44h), 0 (non-zero: the background alone)): every window's background and border, nine
-// pieces of the menu resource, the corners 24 units. A frame is {width, height, kind}; the window draw (0x101173D0) calls this
-// for a layout's frame piece (its +4: the Equipment window's {182, its height, 1}). Seen live 2026-11-06.
-constexpr char kFrameDraw[] = "83 EC 08 53 55 56 8B F1 DB 44 24 18 8B 06 33 DB D1 E8 89 44 24 0C 89 5C 24 10 DF 6C 24 0C D9 44 24 "
-                              "20 D8 25 ?? ?? ?? ?? 57 DE C9 DE E9 E8";
-struct Frame {
-    int width, height, kind; // kind: the background's piece (non-zero: the 9th, the Equipment window's)
-};
-
 // A control: its layout at +4 (the resource's own rect at +10h: left, top, right, bottom shorts, never changed by a
 // resize), its window at +0Ch (whose own rect at +14h its text is drawn from), its rect at +3Ah (left, top, right,
 // bottom), what every resize sets, its pictures' list at +14h. A list node: the next at +0, its item at +10h.
@@ -151,12 +142,9 @@ enum Total { kAcc, kAtt, kRacc, kRatt, kEva, kTotals };
 constexpr const char* kTotalMods[kTotals] = {"ACC", "ATT", "RACC", "RATT", "EVA"};
 
 using EquipDraw = void(__thiscall*)(void* self);
-using DrawString = int(__cdecl*)(int x, int y, const char* text, std::uint32_t colour);
 using Fonts = char**(__cdecl*)(int index);
 using DrawQuad = void(__thiscall*)(void* quad, int x, int y, float sx, float sy, std::uint32_t colour, int blending);
 using Resize = void(__thiscall*)(void* ctrl, int x, int y, int width, int height, int keep, int, int);
-using FrameDraw = void(__thiscall*)(const Frame* frame, int x, int y, float sx, float sy, std::uint32_t colour, int flags, int bare);
-
 // [client] equip.stats*
 bool g_on = false; // (off unless set, 2026-11-06)
 bool g_ask = true; // .checkparam

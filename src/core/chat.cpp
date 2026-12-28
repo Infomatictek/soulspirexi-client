@@ -1,4 +1,5 @@
 #include "chat.hpp"
+#include "soulspire/levels.hpp"
 #include "addons.hpp"
 
 #include <windows.h>
@@ -1567,6 +1568,7 @@ void __fastcall ctrl_draw_hook(void* ctrl, void* edx)
     {
         const xiuiplus::HoldMask holds(ctrl); // XIUI+ asks whether a menu is open in this draw: the hold windows aren't one
         g_ctrl_draw(ctrl, edx);
+        soulspire::levels::draw(ctrl);
     }
     buffwin::leave_window(buff_outer);
     itemslot::leave_window(outer);
@@ -3291,5 +3293,7 @@ void menu_state(const void*& window, int& rows, int& setting, unsigned long long
     setting = g_menu_rows;
     since_ms = GetTickCount64() - g_menu_seen;
 }
+
+bool menu_draw_ready() { return g_ctrl_draw != nullptr; }
 
 } // namespace vanacore::chat
