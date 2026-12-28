@@ -732,12 +732,12 @@ void on_frame()
 
 // ---- the hooks' ----
 
-Drawing::Drawing(const void* ctrl) : ctrl_(ctrl)
+Drawing::Drawing(const void* ctrl, bool suppress) : ctrl_(ctrl)
 {
     if (ctrl == nullptr)
         return;
     const bool veiled = gameui::veiled(ctrl);
-    if (veiled) {
+    if (veiled || suppress) {
         vanacore_gfx_drop_draws(1);
         dropped_ = true;
     }

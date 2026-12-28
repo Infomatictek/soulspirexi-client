@@ -1546,11 +1546,12 @@ void __fastcall ctrl_draw_hook(void* ctrl, void* edx)
         return;
     {
         // vana.gameui.window: what the window draws kept for an addon that asked; one hidden by its layout's name drawn into nothing
-        const gamewin::Drawing drawn(ctrl);
+        const char* layout = layout_of(ctrl);
+        // Let the old Status page keep updating while Soul Levels takes its place.
+        const gamewin::Drawing drawn(ctrl, soulspire::levels::replaces_detail(ctrl, layout));
         menu_follow_list(ctrl); // [client] menu.rows: a selection menu's window made taller for a list that grew after it opened
         const void* outer = itemslot::enter_window(ctrl); // [client] items.slot=hide: which window a square is drawn in
         const void* buff_outer = buffwin::enter_window(ctrl); // [client] buffs.scale: the status icons' square and arrow
-        const char* layout = layout_of(ctrl);
         const chatfont::Area area(layout); // True Font: the text in it in its area's font (items.font, help.font, input.font)
         const macrotext::Window macro_bar(layout); // ... the macro bar's names and keys' labels VanaCore's own text, drawn whole
         const labeltext::Window whole_labels(ctrl, layout); // ... and the Config and main menu windows' labels

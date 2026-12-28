@@ -105,7 +105,7 @@ void on_frame();
 // and the draw made into nothing when an addon hides it by its layout's name
 class Drawing {
 public:
-    explicit Drawing(const void* ctrl);
+    explicit Drawing(const void* ctrl, bool suppress = false);
     ~Drawing();
     Drawing(const Drawing&) = delete;
     Drawing& operator=(const Drawing&) = delete;

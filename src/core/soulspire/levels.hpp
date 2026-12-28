@@ -42,6 +42,21 @@ struct Panel {
         rows = {};
     }
 
+    // Status previews its highlighted row even when no key was pressed this
+    // frame. Repeated draws must preserve the page, timeout and request nonce.
+    void highlight(std::uint32_t player, int job)
+    {
+        if (owner != player)
+            close();
+        if (!player || state != closed)
+            return;
+        owner = player;
+        page = job >= 1 && job <= jobs ? (job - 1) / per_page : 0;
+        sequence = static_cast<std::uint16_t>(sequence % 65535 + 1);
+        attempts = 0;
+        state = loading;
+    }
+
     // Only for our own row. Native Cancel has already closed Status at hand-over.
     bool input(int event, std::uint32_t player, int job)
     {
@@ -51,15 +66,10 @@ struct Panel {
         }
         if (owner != player)
             close();
-        if (event <= 2 || !player)
-            return true;
-        if (event == 5 && (state == closed || state == timeout)) {
-            close();
-            owner = player;
-            page = job >= 1 && job <= jobs ? (job - 1) / per_page : 0;
-            sequence = static_cast<std::uint16_t>(sequence % 65535 + 1);
-            attempts = 0;
-            state = loading;
+        if (event <= 2 || (event == 5 && (state == closed || state == timeout))) {
+            if (event == 5)
+                close();
+            highlight(player, job);
         } else if (state == ready) {
             page = (page + (event == 4 ? pages - 1 : 1)) % pages;
         }
@@ -127,10 +137,19 @@ struct Panel {
     }
 };
 
+// Status detail windows in the English menu DAT. Equipment and several other
+// menus share their origin, so screen coordinates alone cannot identify them.
+inline bool status_detail(std::string_view name)
+{
+    return name == "menu    joblevel" || name == "menu    masterle" || name == "menu    profile " ||
+           name == "menu    btlskill" || name == "menu    mgcskill" || name == "menu    trdskill";
+}
+
 bool prepare();
 void bind(const void* layout, int item, const void* manager);
 bool input(const void* window, int event, int item);
-void draw(const void* window);
+bool replaces_detail(const void* window, const char* layout);
+void draw(void* window);
 void on_frame();
 bool incoming(std::uint16_t id, const std::uint8_t* data, std::size_t length);
 
