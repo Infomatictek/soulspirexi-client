@@ -1447,12 +1447,8 @@ bool over_rect(const void* ctrl, short* rect, bool& chat)
     }
 }
 
-void raise_over_chat(const void* ctrl)
+void raise_over_chat(const short (&rect)[4], bool chat)
 {
-    short rect[4] = {};
-    bool chat = false;
-    if (!over_rect(ctrl, rect, chat))
-        return;
     // VanaCore's own windows are over every addon's and over the game's: one that meets /vana or the HUD Manager stays under
     // them, where the game drew it (laid over everything, it covered the panel, its Move widget and the box it outlines)
     for (int i = 0; i < g_own_count; ++i) {
@@ -1548,14 +1544,15 @@ void __fastcall ctrl_draw_hook(void* ctrl, void* edx)
         // vana.gameui.window: what the window draws kept for an addon that asked; one hidden by its layout's name drawn into nothing
         const char* layout = layout_of(ctrl);
         // Let the old Status page keep updating while Soul Levels takes its place.
-        const gamewin::Drawing drawn(ctrl, soulspire::levels::replaces_detail(ctrl, layout));
+        const bool suppressed = soulspire::levels::replaces_detail(ctrl, layout);
+        const gamewin::Drawing drawn(ctrl, suppressed);
         menu_follow_list(ctrl); // [client] menu.rows: a selection menu's window made taller for a list that grew after it opened
         const void* outer = itemslot::enter_window(ctrl); // [client] items.slot=hide: which window a square is drawn in
         const void* buff_outer = buffwin::enter_window(ctrl); // [client] buffs.scale: the status icons' square and arrow
         const chatfont::Area area(layout); // True Font: the text in it in its area's font (items.font, help.font, input.font)
         const macrotext::Window macro_bar(layout); // ... the macro bar's names and keys' labels VanaCore's own text, drawn whole
         const labeltext::Window whole_labels(ctrl, layout); // ... and the Config and main menu windows' labels
-        const listtext::Window whole_names(ctrl, layout);   // ... and the item lists' names (windows noted as they're drawn)
+        const listtext::Window whole_names(ctrl, layout, suppressed);   // ... and the item lists' names (windows noted as they're drawn)
         const itemrarity::Details details(chatfont::details_window(layout) ? ctrl : nullptr); // tips.rarity: its item's colour
         // [client] window.corners: what the window draws inside its background (text, rows, item squares) kept inside its cut or
         // round corners (reported in game 2026-11-06: letters and item squares stood out past them)
@@ -1574,8 +1571,12 @@ void __fastcall ctrl_draw_hook(void* ctrl, void* edx)
         buffwin::leave_window(buff_outer);
         itemslot::leave_window(outer);
         phraselist::on_draw(ctrl); // the auto-translate list: where it was drawn, to lay it over addons' drawing
-        if (g_over_count > 0)
-            raise_over_chat(ctrl); // a game window over fancychat's chat: the same (menus.ontop)
+        if (g_over_count > 0 && !suppressed) {
+            short rect[4] = {};
+            bool chat = false;
+            if (over_rect(ctrl, rect, chat))
+                raise_over_chat(rect, chat);
+        }
     }
     soulspire::levels::draw(ctrl);
 }
@@ -3295,6 +3296,12 @@ void menu_state(const void*& window, int& rows, int& setting, unsigned long long
     rows = g_menu_want;
     setting = g_menu_rows;
     since_ms = GetTickCount64() - g_menu_seen;
+}
+
+void raise_panel(const short (&rect)[4])
+{
+    if (g_over_count > 0)
+        raise_over_chat(rect, false);
 }
 
 bool menu_draw_ready() { return g_ctrl_draw != nullptr; }

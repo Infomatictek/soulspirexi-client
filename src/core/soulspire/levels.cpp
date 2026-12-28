@@ -6,7 +6,10 @@
 #include <cstdio>
 #include <string>
 
+#include "../chat.hpp"
 #include "../configmenu.hpp"
+#include "../hudwin.hpp"
+#include "../listtext.hpp"
 #include "../game.hpp"
 #include "../gameui.hpp"
 #include "../log.hpp"
@@ -33,6 +36,8 @@ std::string labels[jobs][3];
 bool seen = false;
 int detail_x = 0, detail_y = 0;
 bool have_detail = false;
+const void* suppressed_detail = nullptr; // identity only, never dereferenced
+bool detail_seen = false;
 
 // Layout, controller and focus fields shared with gamewin.cpp. Only handle the
 // layout we registered, never the same item number in a stock Status menu.
@@ -125,7 +130,8 @@ bool prepare()
 void bind(const void* layout, int item, const void* manager)
 {
     panel.close();
-    seen = have_detail = false;
+    seen = have_detail = detail_seen = false;
+    suppressed_detail = nullptr;
     resource = layout;
     menus = manager;
     row = item;
@@ -148,14 +154,28 @@ bool replaces_detail(const void* window, const char* layout)
 {
     if (!resource || !window || !layout || !status_detail({layout + 0x46, 16}))
         return false;
-    const auto* current = field<const void*>(menus, 0x54);
-    if (!ours(current) || !highlighted(current))
-        return false;
-    if (field<int>(window, 0x10) != 0xE) {
-        detail_x = field<short>(window, 0x3A);
-        detail_y = field<short>(window, 0x3C);
-        have_detail = true;
+    const bool closing = field<int>(window, 0x10) == 0xE;
+    // The manager gives focus back before the old detail has finished shrinking.
+    if (closing && suppressed_detail == window) {
+        detail_seen = true;
+        return true;
     }
+    const auto* current = field<const void*>(menus, 0x54);
+    if (!ours(current) || hudwin::status_menu_hidden(static_cast<const char*>(resource)))
+        return false;
+    const int left = field<short>(window, 0x3A), top = field<short>(window, 0x3C);
+    if (!closing && field<short>(window, 0x3E) > left && field<short>(window, 0x40) > top) {
+        detail_x = left;
+        detail_y = top;
+        have_detail = detail_seen = true;
+    }
+    if (!highlighted(current)) {
+        if (window == suppressed_detail)
+            suppressed_detail = nullptr;
+        return false;
+    }
+    suppressed_detail = window;
+    detail_seen = true;
     return true;
 }
 
@@ -167,7 +187,6 @@ void draw(void* window)
         configmenu::soul_levels_help(window, row);
     if (!highlighted(window)) {
         panel.close();
-        have_detail = false;
         return;
     }
     seen = true;
@@ -175,18 +194,21 @@ void draw(void* window)
     const auto id = player(job);
     panel.highlight(id, job);
 
-    // Match Job Levels' 252-unit width and native top-left anchor. If its
-    // window draws before ours, follow the actual Menu Content position.
+    // Keep the native detail position across row changes in either draw order.
     constexpr menu_draw::Frame box{252, 298, 1};
     int l, t, r, b;
     if (!uispace::area(l, t, r, b) || r - l < box.width || b - t < box.height)
         return;
     const int x = std::clamp(have_detail ? detail_x : l + 130, l, r - box.width);
     const int y = std::clamp(have_detail ? detail_y : t + 48, t, b - box.height);
+    const short bounds[] = {static_cast<short>(x), static_cast<short>(y),
+                            static_cast<short>(x + box.width), static_cast<short>(y + box.height)};
+    const listtext::Window text_window(bounds);
     vanacore_gfx_window_drawing(1);
     frame(&box, x, y, 1.0f, 1.0f, white, 0, 0);
     render(x, y);
     vanacore_gfx_window_drawing(0);
+    chat::raise_panel(bounds);
 }
 
 void on_frame()
@@ -197,12 +219,14 @@ void on_frame()
         configmenu::ensure_soul_levels();
         next_check = now + 500;
     }
-    if (!seen) {
-        have_detail = false;
-        if (panel.state != Panel::closed)
-            panel.close();
+    if (!seen && panel.state != Panel::closed)
+        panel.close();
+    if (!detail_seen) {
+        suppressed_detail = nullptr;
+        if (!seen)
+            have_detail = false;
     }
-    seen = false;
+    seen = detail_seen = false;
     if (panel.due(now)) {
         if (panel.attempts == 1) {
             resolve_labels();
@@ -217,7 +241,8 @@ bool incoming(std::uint16_t id, const std::uint8_t* data, std::size_t length)
 {
     if (id == 0x00A || id == 0x00B) {
         panel.close();
-        seen = have_detail = false;
+        seen = have_detail = detail_seen = false;
+        suppressed_detail = nullptr;
     }
     return id == 0x1FD && panel.receive(data, length);
 }

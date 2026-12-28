@@ -53,7 +53,9 @@ bool equip_wanted();
 // inventor", "mnstorag", "itmstora", "bank") has the names printed in it taken, and the Equipment window ("menu    equip   ")
 // has its squares and icons noted
 struct Window {
-    Window(const void* window, const char* layout);
+    Window(const void* window, const char* layout, bool suppress = false);
+    // An independent game-drawn panel with no window controller.
+    explicit Window(const short (&bounds)[4]);
     ~Window();
     Window(const Window&) = delete;
     Window& operator=(const Window&) = delete;

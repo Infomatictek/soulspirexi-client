@@ -949,7 +949,8 @@ bool is_soul_levels_layout(char* layout)
 void soul_levels_help(void* window, int item)
 {
     // The game keeps this pointer for the lifetime of the button.
-    set_item_help(static_cast<char*>(window), item, "View the level of each Soul. Use Left or Right to change pages.");
+    if (window && g_window_part && g_window_help)
+        set_item_help(static_cast<char*>(window), item, "View the level of each Soul. Use Left or Right to change pages.");
 }
 
 // Use the same game-owned lists and label builder as Config. Both layouts and

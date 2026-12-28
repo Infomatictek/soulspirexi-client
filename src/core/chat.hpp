@@ -142,6 +142,7 @@ bool raising();
 // The bottom of the game's interface area (where its windows are laid), in its units; 0 while it isn't known.
 int ui_bottom();
 
+void raise_panel(const short (&rect)[4]);
 bool menu_draw_ready();
 
 } // namespace vanacore::chat

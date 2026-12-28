@@ -683,7 +683,7 @@ bool runs_wanted(int area)
     return chatfont::area_on(area);
 }
 
-Window::Window(const void* window, const char* layout)
+Window::Window(const void* window, const char* layout, bool suppress)
     : was_(g_now), was_equip_(g_equip_now), was_cur_(g_cur), was_party_(g_party), was_veiled_(g_veiled), index_(-1), window_(window)
 {
     g_now = g_equip_now = g_cur = g_party = -1;
@@ -692,7 +692,7 @@ Window::Window(const void* window, const char* layout)
     const bool runs = runs_wanted(VANA_FONT_CHAT) || runs_wanted(VANA_FONT_MENUS) || runs_wanted(VANA_FONT_LISTS) ||
                       runs_wanted(VANA_FONT_INPUT);
     const bool any = items || slots || stats || lists || runs || chatfont::labels_on(); // (labeltext.cpp's are cut by them too)
-    g_veiled = window != nullptr && any && gameui::veiled(window);
+    g_veiled = suppress || (window != nullptr && any && gameui::veiled(window));
     if (window == nullptr || !any || g_veiled || !read_rect(window, rect))
         return;
     if (g_window_count == kWindowsMost) // (the interface hidden: nothing draws, so nothing takes them)
@@ -718,6 +718,18 @@ Window::Window(const void* window, const char* layout)
         forget_spots(window);
         g_when = GetTickCount();
     }
+}
+
+Window::Window(const short (&bounds)[4]) : Window(nullptr, nullptr)
+{
+    // No controller to re-read in ~Window or to scale in keep_run. The
+    // panel still clips earlier text, and later windows clip its own text.
+    if (g_window_count == kWindowsMost)
+        return;
+    Placed& placed = g_windows[g_window_count];
+    placed.window = nullptr;
+    std::memcpy(placed.rect, bounds, sizeof bounds);
+    g_cur = g_window_count++;
 }
 
 bool in_equip()
@@ -862,7 +874,8 @@ bool keep_run(const Run& run, const std::wstring& text)
     k.run.s = run.s > 0.0f ? run.s : 1.0f;
     k.own = g_windows[run.index].window == &g_run_mark;
     double ws = 1.0, ox = 0.0, oy = 0.0;
-    const bool scaled = !k.own && hudwin::scaled(g_windows[run.index].window, ws, ox, oy);
+    const void* window = g_windows[run.index].window;
+    const bool scaled = window && !k.own && hudwin::scaled(window, ws, ox, oy);
     k.ws = scaled ? static_cast<float>(ws) : 1.0f, k.ox = static_cast<float>(ox), k.oy = static_cast<float>(oy);
     k.n = std::min(text.size(), kRunLetters);
     std::copy_n(text.data(), k.n, k.text);
@@ -881,7 +894,7 @@ static void window_boxes(Frame& frame, int windows, unsigned width, unsigned hei
     for (int w = 0; w < windows; ++w) {
         const short* r = g_windows[w].rect;
         frame.known[w] = to_box(g_windows[w].rect, width, height, frame.boxes[w]);
-        frame.covers[w] = r[2] - r[0] >= kMinCover && r[3] - r[1] >= kMinCover;
+        frame.covers[w] = g_windows[w].window != &g_run_mark && r[2] - r[0] >= kMinCover && r[3] - r[1] >= kMinCover;
     }
 }
 

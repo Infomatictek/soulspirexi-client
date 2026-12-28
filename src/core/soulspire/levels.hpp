@@ -61,7 +61,8 @@ struct Panel {
     bool input(int event, std::uint32_t player, int job)
     {
         if (event < 1 || event > 5) {
-            close();
+            if (event == 6 || event == 7 || event == 0x1C)
+                close();
             return false;
         }
         if (owner != player)

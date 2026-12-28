@@ -20,7 +20,8 @@ static void protocol()
                         "menu    mgcskill", "menu    trdskill"})
         assert(levels::status_detail(detail));
     for (auto other : {"menu    statcom2", "menu    persona ", "menu    level   ", "menu    equip   ",
-                       "menu    automato", "menu    bluequip", "menu    mp_cstm "})
+                       "menu    automato", "menu    bluequip", "menu    mp_cstm ", "menu    merit1  ",
+                       "menu    evitem  ", "menu    ut_menu ", "menu    money   ", "menu    profile", "menu    joblevel ", ""})
         assert(!levels::status_detail(other));
 
     levels::Panel p;
@@ -56,6 +57,8 @@ static void protocol()
     assert(p.input(3, 42, 22) && p.page == 0);
     p.highlight(42, 22);
     assert(p.state == p.ready && p.page == 0 && p.sequence == 1);
+    assert(p.input(1, 42, 22) && p.input(2, 42, 22) && !p.input(8, 42, 22));
+    assert(p.state == p.ready && p.page == 0 && p.sequence == 1);
     assert(p.input(4, 42, 22) && p.page == 4);
     assert(p.input(5, 42, 22) && p.page == 0);
     assert(!p.input(6, 42, 22) && p.state == p.closed && !p.rows[0].equipped);
@@ -63,15 +66,18 @@ static void protocol()
     assert(p.input(2, 43, 1) && !p.due(500) && p.due(1200));
     assert(send(prefix + data + "3101075") && p.state == p.loading);
     assert(send("SSLEVELS|43|2|unavailable") && !p.due(4000) && p.state == p.unavailable);
+    p.highlight(43, 1);
     assert(p.input(3, 43, 1) && p.page == 0 && p.state == p.unavailable);
     p.close();
     p.highlight(42, 5); // mouse hover or returning with this row already selected
     assert(p.state == p.loading && p.due(5000) && p.due(6200) && !p.due(9200) && p.state == p.timeout);
     p.highlight(42, 5);
-    assert(p.input(4, 42, 5) && p.state == p.timeout);
+    assert(p.input(1, 42, 5) && p.input(4, 42, 5) && p.state == p.timeout);
     assert(p.input(5, 42, 5) && p.due(9201));
     assert(p.due(10401));
     assert(send("SSLEVELS|42|4|" + data + "3101075") && p.state == p.ready);
+    p.highlight(77, 11);
+    assert(p.owner == 77 && p.state == p.loading && p.page == 2 && !p.rows[0].equipped);
     p.close();
     p.sequence = 65535;
     assert(p.input(5, 42, 23) && p.page == 0 && p.sequence == 1);
