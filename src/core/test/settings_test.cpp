@@ -144,11 +144,13 @@ DWORD WINAPI plain_echo_server(void* p)
 } // namespace
 
 #include "ranged_equipment_test.hpp"
+#include "eight_souls_test.hpp"
 
 int main()
 {
     check_xinput();
     check_ranged_equipment();
+    check_eight_souls();
     {
         using namespace vanacore::soulspire;
         EngineState st;

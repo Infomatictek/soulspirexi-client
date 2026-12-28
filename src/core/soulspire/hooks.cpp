@@ -631,6 +631,14 @@ int __cdecl hook_spell_name_lookup(const char* name, int magic_type, int check_e
                 engine().increment_hook_hit("missing_spell_bit");
             return spell_id;
         }
+        // Use the same validated classic row the menu presents. Leave
+        // unrelated jobs, magic types and existing retail aliases alone.
+        if (const int id = engine().resolve_classic_spell_name(name); id > 0 && table == g_spell_res_table_base) {
+            const auto* row = table + static_cast<std::size_t>(id) * MagicRow{}.size();
+            const auto type = row[2] | (row[3] << 8);
+            if ((row[0] | (row[1] << 8)) == id && (!magic_type || type == magic_type))
+                return id;
+        }
     }
 
     const int result = g_orig_spell_name_lookup(name, magic_type, check_eligibility);
@@ -1543,7 +1551,7 @@ std::uint8_t __stdcall soul_allows_2h_main_with_sub(const std::uint8_t* main_res
     const std::uint16_t sub_item_id = read_u16_le(sub_res);
     const ActiveSoul soul = engine().active_soul();
     if (soul.known && ranged_slots::allows_main_with_sub_equip(
-            soul.job, soul.branch, soul.effective_level, main_item_id, sub_item_id)) {
+            soul.job, soul.branch, soul.effective_level, main_item_id, sub_item_id, read_u16_le(main_res + 0x10))) {
         engine().increment_hook_hit("sub_2h_main_equip");
         return 1;
     }
