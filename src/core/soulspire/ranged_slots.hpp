@@ -10,6 +10,8 @@ namespace vanacore::soulspire::ranged_slots {
 
 inline constexpr std::uint8_t kJobWhm = 3;
 inline constexpr std::uint8_t kBranchIntercessor = 3;
+inline constexpr std::uint8_t kJobThf = 6;
+inline constexpr std::uint8_t kBranchPhantom = 3;
 inline constexpr std::uint8_t kJobRng = 11;
 inline constexpr std::uint8_t kJobCor = 17;
 inline constexpr std::uint8_t kJobDnc = 19;
@@ -19,6 +21,22 @@ inline constexpr std::uint8_t kBranchBladewheel    = 2;
 inline constexpr std::uint8_t kBranchSpellfletcher = 3;
 
 inline constexpr std::uint8_t kMinSoulLevel = 10;
+
+// These seven equipment IDs mirror eight::phantomGear on the server.
+inline constexpr bool is_phantom(std::uint8_t job, std::uint8_t branch, std::uint8_t level) noexcept
+{
+    return job == kJobThf && branch == kBranchPhantom && level >= kMinSoulLevel;
+}
+
+inline constexpr bool is_phantom_bolt(std::uint16_t item) noexcept
+{
+    return item >= 18148 && item <= 18153;
+}
+
+inline constexpr bool is_phantom_gear(std::uint16_t item, std::uint32_t slot) noexcept
+{
+    return (slot == 1 && is_phantom_bolt(item)) || (slot == 2 && item == 17216);
+}
 
 inline constexpr std::uint32_t kJobMaskDnc = 1u << kJobDnc;
 
@@ -244,6 +262,10 @@ inline SlotDecision slot_decision(std::uint8_t job, std::uint8_t branch, std::ui
 {
     if (item == 0u || slot > 3u)
         return SlotDecision::Unmanaged;
+    if (is_phantom(job, branch, effective_level)) {
+        if (is_phantom_gear(item, slot)) return SlotDecision::Allow;
+        if (is_phantom_bolt(item)) return SlotDecision::Deny;
+    }
     if (is_spellfletcher(job, branch, effective_level)) {
         switch (slot) {
         case 0u: return is_rng_bow(item) ? SlotDecision::Allow : SlotDecision::Deny;
@@ -268,6 +290,8 @@ inline SlotDecision slot_decision(std::uint8_t job, std::uint8_t branch, std::ui
 inline int remapped_source_slot(std::uint8_t job, std::uint8_t branch, std::uint8_t effective_level,
                                 std::uint16_t item, std::uint32_t destination) noexcept
 {
+    if (is_phantom(job, branch, effective_level) && destination == 1 && is_phantom_bolt(item))
+        return 3;
     if (is_flintlock(job, branch, effective_level))
         return flintlock::source_slot(item, destination);
     if (is_spellfletcher(job, branch, effective_level)) {
@@ -296,6 +320,8 @@ inline std::uint16_t override_expected_native_slot_mask(std::uint8_t job, std::u
                                                         std::uint8_t effective_level, std::uint16_t item,
                                                         std::uint32_t destination) noexcept
 {
+    if (is_phantom(job, branch, effective_level) && is_phantom_gear(item, destination))
+        return is_phantom_bolt(item) ? 1u << 3 : 1u << 2;
     if (destination == 0u && intercessor_spear_level(job, branch, effective_level, item))
         return 1u; // Native Main only
     if (is_spellfletcher(job, branch, effective_level) && destination == 1u && is_spellfletcher_focus(item))
@@ -309,6 +335,8 @@ inline std::uint16_t override_expected_native_slot_mask(std::uint8_t job, std::u
 inline EquipOverride equipment_level_job_override(std::uint8_t job, std::uint8_t branch, std::uint8_t effective_level,
                                                   std::uint16_t item, std::uint32_t destination) noexcept
 {
+    if (is_phantom(job, branch, effective_level) && is_phantom_gear(item, destination))
+        return EquipOverride::Allow;
     if (const auto req = intercessor_spear_level(job, branch, effective_level, item))
         return destination == 0u && effective_level >= req ? EquipOverride::Allow : EquipOverride::Deny;
     if (is_spellfletcher(job, branch, effective_level) && destination == 1u && is_spellfletcher_focus(item))
@@ -326,6 +354,8 @@ inline EquipOverride equipment_level_job_override(std::uint8_t job, std::uint8_t
 inline EquipOverride compare_eligibility_override(std::uint8_t job, std::uint8_t branch, std::uint8_t effective_level,
                                                   std::uint16_t item) noexcept
 {
+    if (is_phantom(job, branch, effective_level) && (is_phantom_bolt(item) || item == 17216))
+        return EquipOverride::Allow;
     if (const auto req = intercessor_spear_level(job, branch, effective_level, item))
         return effective_level >= req ? EquipOverride::Allow : EquipOverride::Deny;
     if (is_spellfletcher(job, branch, effective_level)) {
@@ -344,6 +374,11 @@ inline EquipOverride compare_eligibility_override(std::uint8_t job, std::uint8_t
 inline bool adjust_tooltip_display(std::uint8_t job, std::uint8_t branch, std::uint8_t effective_level,
                                    std::uint16_t item, unsigned& level, std::uint32_t& jobs) noexcept
 {
+    if (is_phantom(job, branch, effective_level) && (is_phantom_bolt(item) || item == 17216)) {
+        level = std::min(level, unsigned{kMinSoulLevel});
+        jobs |= 1u << kJobThf;
+        return true;
+    }
     if (const auto req = intercessor_spear_level(job, branch, effective_level, item)) {
         level = req;
         jobs |= 1u << kJobWhm;
@@ -369,6 +404,8 @@ inline bool adjust_tooltip_display(std::uint8_t job, std::uint8_t branch, std::u
 inline bool allows_sub_weapon_equip(std::uint8_t job, std::uint8_t branch, std::uint8_t effective_level,
                                     std::uint16_t sub_item) noexcept
 {
+    if (is_phantom(job, branch, effective_level))
+        return is_phantom_bolt(sub_item);
     if (is_flintlock(job, branch, effective_level))
         return flintlock::source_slot(sub_item, 1u) == 2;
     if (is_spellfletcher(job, branch, effective_level))
@@ -382,8 +419,10 @@ inline bool allows_sub_weapon_equip(std::uint8_t job, std::uint8_t branch, std::
 
 // Allows swapping Main past stock 0x99 main/sub conflict rejection while Sub is equipped.
 inline bool allows_main_with_sub_equip(std::uint8_t job, std::uint8_t branch, std::uint8_t effective_level,
-                                       std::uint16_t main_item, std::uint16_t sub_item) noexcept
+                                       std::uint16_t main_item, std::uint16_t sub_item, std::uint16_t main_skill = 0) noexcept
 {
+    if (is_phantom(job, branch, effective_level))
+        return main_item && main_skill == 2 && is_phantom_bolt(sub_item); // Dagger
     if (is_flintlock(job, branch, effective_level))
         return flintlock::source_slot(main_item, 0u) == 2 && flintlock::source_slot(sub_item, 1u) == 2;
     if (is_spellfletcher(job, branch, effective_level))

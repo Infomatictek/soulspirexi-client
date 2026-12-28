@@ -626,11 +626,10 @@ int __cdecl hook_spell_name_lookup(const char* name, int magic_type, int check_e
         sync_dynamic_spell_res_table(table + 100u, 1);
         if (!engine().enabled())
             return g_orig_spell_name_lookup(name, magic_type, check_eligibility);
-        if (const int spell_id = engine().resolve_dynamic_spell_name(name, magic_type); spell_id != 0) {
-            if (check_eligibility != 0)
-                engine().increment_hook_hit("missing_spell_bit");
-            return spell_id;
-        }
+        const auto* classic_table = table == g_spell_res_table_base ? table : nullptr;
+        const int id = resolve_menu_spell_name(engine(), name, magic_type, check_eligibility != 0, classic_table);
+        if (id != 0)
+            return id;
     }
 
     const int result = g_orig_spell_name_lookup(name, magic_type, check_eligibility);
@@ -1543,7 +1542,7 @@ std::uint8_t __stdcall soul_allows_2h_main_with_sub(const std::uint8_t* main_res
     const std::uint16_t sub_item_id = read_u16_le(sub_res);
     const ActiveSoul soul = engine().active_soul();
     if (soul.known && ranged_slots::allows_main_with_sub_equip(
-            soul.job, soul.branch, soul.effective_level, main_item_id, sub_item_id)) {
+            soul.job, soul.branch, soul.effective_level, main_item_id, sub_item_id, read_u16_le(main_res + 0x10))) {
         engine().increment_hook_hit("sub_2h_main_equip");
         return 1;
     }

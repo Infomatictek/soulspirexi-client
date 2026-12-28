@@ -1,6 +1,7 @@
 #pragma once
 
 #include "state.hpp"
+#include "eight_spells.hpp"
 
 #include <algorithm>
 #include <array>
@@ -14,6 +15,27 @@ namespace vanacore::soulspire {
 // resource, independently of the spell-list visibility callback.
 using MagicRow = std::array<std::uint8_t, 100>;
 using MagicOriginals = std::unordered_map<std::uint16_t, MagicRow>;
+
+// Dynamic books own their aliases, including a negative eligibility result.
+// Classic aliases require the same synchronized carrier and magic type as
+// the visible menu. Zero delegates to the ordinary game name lookup.
+inline int resolve_menu_spell_name(EngineState& state, std::string_view name, int magic_type,
+                                    bool check_eligibility, const std::uint8_t* classic_table)
+{
+    if (const int id = state.resolve_dynamic_spell_name(name, magic_type); id != 0) {
+        if (check_eligibility)
+            state.increment_hook_hit("missing_spell_bit");
+        return id;
+    }
+    if (!classic_table)
+        return 0;
+    const int id = state.resolve_classic_spell_name(name);
+    if (id <= 0)
+        return 0;
+    const auto* row = classic_table + static_cast<std::size_t>(id) * MagicRow{}.size();
+    const auto type = row[2] | (row[3] << 8);
+    return (row[0] | (row[1] << 8)) == id && (!magic_type || type == magic_type) ? id : 0;
+}
 
 inline void prepare_whm_spell(MagicRow& row, const VisibilityRecord& rule, unsigned level, bool matins,
                               const auto& cost, const auto& timing)
@@ -99,21 +121,29 @@ inline void prepare_soul_spell(MagicRow& row, const VisibilityRecord& rule, unsi
     const unsigned retail_level = row[offset] | (row[offset + 1] << 8);
     const std::uint16_t unlock = rule.min_effective_level;
     std::memcpy(row.data() + offset, &unlock, sizeof(unlock));
+    // Only the registered, unlocked job and branch may repurpose these
+    // classic carriers. Other rows retain their existing targeting policy.
+    const auto* spell = eight_spells::find(rule.job, rule.branch, id);
+    if (spell && level >= spell->level && rule.min_effective_level == spell->level) {
+        cost(eight_spells::mp_cost(*spell, level));
+        row[12] = spell->cast_quarters;
+        // One byte holds 63.75 seconds. The server sends the actual cooldown
+        // in the cast result. Saturate the menu hint instead of wrapping it.
+        row[13] = static_cast<std::uint8_t>(std::min(255u, 4 * eight_spells::recast_seconds(*spell, level)));
+        row[6] = spell->mask;
+        row[7] = 0;
+        row[68] = 0;
+        row[69] = spell->mask == 1 ? 0 : 12;
+        row[70] = row[71] = 0;
+        row[72] = spell->mask == 1 ? 1 : spell->mask == 0x20 ? 0x0D : 0;
+        return;
+    }
     // Only explicit Soul spells replace donor Arts/Addendum prerequisites.
-    // Keep the type, cursor, targets, range, BLU set check and other jobs.
     if (rule.job == 3 || rule.job == 5 || rule.job == 8 || rule.job == 20)
         row[68] = 0;
     switch (rule.job) {
     case 3: // WHM. Percentage costs are validated and charged by the server.
         prepare_whm_spell(row, rule, level, matins, cost, timing);
-        break;
-    case 5: // Scarlet Weaver
-        if (rule.branch == 3) {
-            if (id == 145) timing(8, 6);
-            else if (id == 165) timing(10, 7);
-            else if (id == 156) timing(12, 12);
-            else if (id >= 144 && id <= 169 && (id - 144) % 5 == 0) timing(6, 3);
-        }
         break;
     case 8: // DRK
         if (rule.branch == 1) { cost(12); timing(6, 12); }

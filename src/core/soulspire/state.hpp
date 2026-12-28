@@ -326,9 +326,19 @@ public:
     bool dynamic_spellbook_active() const;
     bool is_dynamic_non_blu_spell_allowed(std::uint16_t spell_id) const;
     int resolve_dynamic_spell_name(std::string_view name, int magic_type) const;
-    std::uint32_t dynamic_spell_count() const;
-    std::string dynamic_spellbook_hash() const;
-    DynamicSpellbookRuntime dynamic_runtime_snapshot() const;
+    int resolve_classic_spell_name(std::string_view name) const;
+    std::uint32_t dynamic_spell_count() const {
+        std::lock_guard lock(mutex_);
+        return static_cast<std::uint32_t>(dynamic_spells_.size());
+    }
+    std::string dynamic_spellbook_hash() const {
+        std::lock_guard lock(mutex_);
+        return dynamic_spellbook_hash_;
+    }
+    DynamicSpellbookRuntime dynamic_runtime_snapshot() const {
+        std::lock_guard lock(mutex_);
+        return dynamic_runtime_;
+    }
     std::vector<DynamicSpellEntry> all_dynamic_spells() const;
     std::uint32_t dynamic_spellbook_generation() const noexcept {
         return dynamic_spellbook_gen_.load(std::memory_order_acquire);

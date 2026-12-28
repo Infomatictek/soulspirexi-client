@@ -1,4 +1,5 @@
 #include "state.hpp"
+#include "eight_spells.hpp"
 #include "spellbook_sync.hpp"
 
 #include <algorithm>
@@ -1676,6 +1677,29 @@ bool EngineState::is_dynamic_non_blu_spell_allowed(std::uint16_t spell_id) const
     return false;
 }
 
+int EngineState::resolve_classic_spell_name(std::string_view name) const
+{
+    std::lock_guard lock(mutex_);
+    if (!enabled() || !active_.known || active_.effective_level < 10 ||
+        (active_.job != 5 && active_.job != 7) || (dynamic_runtime_.active && dynamic_runtime_.replace_base))
+        return 0;
+    const auto query = to_lower_ascii(name);
+    for (const auto& spell : eight_spells::catalog) {
+        if (active_.job != spell.job || active_.branch != spell.branch ||
+            active_.effective_level < spell.level || query != to_lower_ascii(spell.title))
+            continue;
+        const auto key = make_action_key(spell.job, spell.branch, ActionKind::Spell, spell.id);
+        const auto action = actions_.find(key);
+        const auto rule = visibility_.find(key);
+        if (action == actions_.end() || action->second.name != spell.title || rule == visibility_.end() ||
+            rule->second.action != VisibilityRuleAction::Show || rule->second.min_effective_level != spell.level ||
+            dynamic_spells_.count(spell.id))
+            return 0;
+        return spell.id;
+    }
+    return 0;
+}
+
 int EngineState::resolve_dynamic_spell_name(std::string_view name, int magic_type) const
 {
     std::lock_guard lock(mutex_);
@@ -1695,24 +1719,6 @@ int EngineState::resolve_dynamic_spell_name(std::string_view name, int magic_typ
         return std::find(allowed.begin(), allowed.end(), spell_id) != allowed.end() ? spell_id : -2;
     }
     return 0;
-}
-
-std::uint32_t EngineState::dynamic_spell_count() const
-{
-    std::lock_guard lock(mutex_);
-    return static_cast<std::uint32_t>(dynamic_spells_.size());
-}
-
-std::string EngineState::dynamic_spellbook_hash() const
-{
-    std::lock_guard lock(mutex_);
-    return dynamic_spellbook_hash_;
-}
-
-DynamicSpellbookRuntime EngineState::dynamic_runtime_snapshot() const
-{
-    std::lock_guard lock(mutex_);
-    return dynamic_runtime_;
 }
 
 std::vector<DynamicSpellEntry> EngineState::all_dynamic_spells() const
