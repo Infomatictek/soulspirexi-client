@@ -1,4 +1,5 @@
 #include "chat.hpp"
+#include "soulspire/levels.hpp"
 #include "addons.hpp"
 
 #include <windows.h>
@@ -1543,36 +1544,39 @@ void __fastcall ctrl_draw_hook(void* ctrl, void* edx)
     // a window an addon hides (vana.gameui.hide); the party list showing the fishing gauge is drawn all the same
     if (!target_hidden && !alliancelist::gauge(ctrl) && gameui::skip(ctrl))
         return;
-    // vana.gameui.window: what the window draws kept for an addon that asked; one hidden by its layout's name drawn into nothing
-    const gamewin::Drawing drawn(ctrl);
-    menu_follow_list(ctrl); // [client] menu.rows: a selection menu's window made taller for a list that grew after it opened
-    const void* outer = itemslot::enter_window(ctrl); // [client] items.slot=hide: which window a square is drawn in
-    const void* buff_outer = buffwin::enter_window(ctrl); // [client] buffs.scale: the status icons' square and arrow
-    const char* layout = layout_of(ctrl);
-    const chatfont::Area area(layout); // True Font: the text in it in its area's font (items.font, help.font, input.font)
-    const macrotext::Window macro_bar(layout); // ... the macro bar's names and keys' labels VanaCore's own text, drawn whole
-    const labeltext::Window whole_labels(ctrl, layout); // ... and the Config and main menu windows' labels
-    const listtext::Window whole_names(ctrl, layout);   // ... and the item lists' names (windows noted as they're drawn)
-    const itemrarity::Details details(chatfont::details_window(layout) ? ctrl : nullptr); // tips.rarity: its item's colour
-    // [client] window.corners: what the window draws inside its background (text, rows, item squares) kept inside its cut or
-    // round corners (reported in game 2026-11-06: letters and item squares stood out past them)
-    struct CornerScope {
-        CornerScope() { vanacore_gfx_window_drawing(1); }
-        ~CornerScope() { vanacore_gfx_window_drawing(0); }
-        CornerScope(const CornerScope&) = delete;
-        CornerScope& operator=(const CornerScope&) = delete;
-    } const corners;
-    const hudwin::Scaled scaled(ctrl); // [client] <id>.scale: drawn bigger or smaller about its anchor point
-    left_out.drawn = true; // (the game's draw runs its calc itself)
     {
-        const xiuiplus::HoldMask holds(ctrl); // XIUI+ asks whether a menu is open in this draw: the hold windows aren't one
-        g_ctrl_draw(ctrl, edx);
+        // vana.gameui.window: what the window draws kept for an addon that asked; one hidden by its layout's name drawn into nothing
+        const gamewin::Drawing drawn(ctrl);
+        menu_follow_list(ctrl); // [client] menu.rows: a selection menu's window made taller for a list that grew after it opened
+        const void* outer = itemslot::enter_window(ctrl); // [client] items.slot=hide: which window a square is drawn in
+        const void* buff_outer = buffwin::enter_window(ctrl); // [client] buffs.scale: the status icons' square and arrow
+        const char* layout = layout_of(ctrl);
+        const chatfont::Area area(layout); // True Font: the text in it in its area's font (items.font, help.font, input.font)
+        const macrotext::Window macro_bar(layout); // ... the macro bar's names and keys' labels VanaCore's own text, drawn whole
+        const labeltext::Window whole_labels(ctrl, layout); // ... and the Config and main menu windows' labels
+        const listtext::Window whole_names(ctrl, layout);   // ... and the item lists' names (windows noted as they're drawn)
+        const itemrarity::Details details(chatfont::details_window(layout) ? ctrl : nullptr); // tips.rarity: its item's colour
+        // [client] window.corners: what the window draws inside its background (text, rows, item squares) kept inside its cut or
+        // round corners (reported in game 2026-11-06: letters and item squares stood out past them)
+        struct CornerScope {
+            CornerScope() { vanacore_gfx_window_drawing(1); }
+            ~CornerScope() { vanacore_gfx_window_drawing(0); }
+            CornerScope(const CornerScope&) = delete;
+            CornerScope& operator=(const CornerScope&) = delete;
+        } const corners;
+        const hudwin::Scaled scaled(ctrl); // [client] <id>.scale: drawn bigger or smaller about its anchor point
+        left_out.drawn = true; // (the game's draw runs its calc itself)
+        {
+            const xiuiplus::HoldMask holds(ctrl); // XIUI+ asks whether a menu is open in this draw: the hold windows aren't one
+            g_ctrl_draw(ctrl, edx);
+        }
+        buffwin::leave_window(buff_outer);
+        itemslot::leave_window(outer);
+        phraselist::on_draw(ctrl); // the auto-translate list: where it was drawn, to lay it over addons' drawing
+        if (g_over_count > 0)
+            raise_over_chat(ctrl); // a game window over fancychat's chat: the same (menus.ontop)
     }
-    buffwin::leave_window(buff_outer);
-    itemslot::leave_window(outer);
-    phraselist::on_draw(ctrl); // the auto-translate list: where it was drawn, to lay it over addons' drawing
-    if (g_over_count > 0)
-        raise_over_chat(ctrl); // a game window over fancychat's chat: the same (menus.ontop)
+    soulspire::levels::draw(ctrl);
 }
 
 // Windows the game stands over the chat (an NPC's selection menu and the like): the layout's 0x1015e4c0 puts such a window's
@@ -3291,5 +3295,7 @@ void menu_state(const void*& window, int& rows, int& setting, unsigned long long
     setting = g_menu_rows;
     since_ms = GetTickCount64() - g_menu_seen;
 }
+
+bool menu_draw_ready() { return g_ctrl_draw != nullptr; }
 
 } // namespace vanacore::chat

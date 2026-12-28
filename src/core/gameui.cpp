@@ -1,4 +1,5 @@
 #include "gameui.hpp"
+#include "soulspire/levels.hpp"
 
 #include <windows.h>
 
@@ -743,8 +744,16 @@ int item_id(const std::string& menu, const std::string& name)
     return 0;
 }
 
+bool enable_menu_input()
+{
+    install_hook();
+    return g_hooked;
+}
+
 bool dispatch(const void* window, int event, int item)
 {
+    if (soulspire::levels::input(window, event, item))
+        return true;
     if (!g_any_triggers || window == nullptr)
         return false;
     char name[16];

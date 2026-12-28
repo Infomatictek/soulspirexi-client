@@ -1,4 +1,5 @@
 #include "packets.hpp"
+#include "soulspire/levels.hpp"
 
 #include <windows.h>
 
@@ -398,7 +399,8 @@ size_t process(bool incoming, const std::uint8_t* buffer, size_t size, std::uint
         if (incoming)
             sequence = word(packet + 2);
         // the /checkparam lines the Equipment window's stats asked for (equipstats.cpp): kept from the game and the addons
-        if (incoming && equipstats::swallow(packet, length)) {
+        if (incoming && (soulspire::levels::incoming(static_cast<std::uint16_t>(head & 0x1FF), packet, length) ||
+                         equipstats::swallow(packet, length))) {
             at += length;
             continue;
         }

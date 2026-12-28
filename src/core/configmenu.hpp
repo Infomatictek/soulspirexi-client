@@ -18,6 +18,8 @@ void reload(const wchar_t* ini);
 // are loaded (and again after it loads them again), or taken out when the setting is off. Either waits while the list is
 // open.
 void on_frame();
+void ensure_soul_levels();
+bool is_soul_levels_layout(char* layout);
 
 // The game's menu manager and sprite sheets and its calls that put a layout or a sheet on their lists and take one off, as
 // found for the Config list: for gamesettings.cpp, which changes another of the game's menus the same way. nullptr before

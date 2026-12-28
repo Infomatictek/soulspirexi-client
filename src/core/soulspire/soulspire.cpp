@@ -16,6 +16,7 @@
 #include "echo_icons.hpp"
 #include "echoes_rebrand.hpp"
 #include "hooks.hpp"
+#include "levels.hpp"
 #include "input_ownership.hpp"
 #include "lua_bridge.hpp"
 #include "packets.hpp"
@@ -185,6 +186,8 @@ void on_frame()
         return;
     }
 
+    levels::on_frame();
+
     // Apply authoritative UI input & cursor ownership (handles focus loss & lease expiry).
     const ULONGLONG now = GetTickCount64();
     const UiInputTransition tr = input_ownership().tick(now, window::in_background());
@@ -228,6 +231,7 @@ bool wants_visible_cursor()
 
 void shutdown()
 {
+    levels::bind(nullptr, 0, nullptr);
     const UiInputTransition tr = input_ownership().release_all("shutdown", GetTickCount64());
     apply_input_transition(tr);
     echo_icons::release_device_resources();
