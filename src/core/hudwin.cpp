@@ -1303,6 +1303,12 @@ void install(const wchar_t* ini)
     reload(ini);
 }
 
+bool status_menu_hidden(const char* layout)
+{
+    const Window* status = window_named("statusmenu");
+    return (status && status->hide) || hidden_named(layout);
+}
+
 bool skip(const void* ctrl)
 {
     g_frameless = nullptr;

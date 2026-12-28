@@ -776,6 +776,17 @@ bool ours_open(char* window)
     return layout != nullptr && payload_of(layout) == g_layout;
 }
 
+void set_item_help(char* window, int item, const char* text)
+{
+    char* part = g_window_part(window, item);
+    if (part == nullptr || (at<std::uint8_t>(part, kPartHasHelp) == 1 && at<const char*>(part, kPartHelp) == text))
+        return;
+    at<std::uint8_t>(part, kPartHasHelp) = 1;
+    at<const char*>(part, kPartHelp) = text;
+    if (at<short>(window, kWindowCursor) == item)
+        g_window_help(window);
+}
+
 void __fastcall config_draw(char* handler, void*)
 {
     g_draw(handler);
@@ -785,13 +796,7 @@ void __fastcall config_draw(char* handler, void*)
     // VanaCore's item's line, and each addon's item's (which addon it's from: the player sees whose button it is)
     for (int i = 0; i <= static_cast<int>(g_items.size()); ++i) {
         const char* text = i == 0 ? kHelpText : g_items_help[i - 1].c_str();
-        char* part = g_window_part(window, kItem + i);
-        if (part == nullptr || (at<std::uint8_t>(part, kPartHasHelp) == 1 && at<const char*>(part, kPartHelp) == text))
-            continue;
-        at<std::uint8_t>(part, kPartHasHelp) = 1;
-        at<const char*>(part, kPartHelp) = text;
-        if (at<short>(window, kWindowCursor) == kItem + i)
-            g_window_help(window);
+        set_item_help(window, kItem + i, text);
     }
 }
 
@@ -939,6 +944,13 @@ alignas(16) static std::uint8_t status_layout[kPayloadMax];
 bool is_soul_levels_layout(char* layout)
 {
     return layout && payload_of(layout) == status_layout;
+}
+
+void soul_levels_help(void* window, int item)
+{
+    // The game keeps this pointer for the lifetime of the button.
+    if (window && g_window_part && g_window_help)
+        set_item_help(static_cast<char*>(window), item, "View the level of each Soul. Use Left or Right to change pages.");
 }
 
 // Use the same game-owned lists and label builder as Config. Both layouts and

@@ -137,6 +137,8 @@ void reload(const wchar_t* ini);
 // From chat.cpp's hook of the game's window draw, before the window is drawn: one of the table's windows is put where its
 // <id>.move says; true if it's to be left out (its <id>.hide).
 bool skip(const void* ctrl);
+// Read the visibility switches without moving the Status menu from a different window's draw.
+bool status_menu_hidden(const char* layout);
 
 // From the same hook, for a window it left out of the draw (skip's, the other files' hides, an empty item details box): one
 // that's closed (state 0xE) gets what the game's draw does before drawing, its calc (its close timers, and its delete once
