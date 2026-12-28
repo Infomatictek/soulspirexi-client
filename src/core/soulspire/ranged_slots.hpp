@@ -63,7 +63,9 @@ struct LevelRule {
 
 struct ScrollSpec {
     std::uint16_t item_id;
+    const char* name;
     const char* element;
+    bool support;
 };
 
 // Match valkyrie::canEquipPolearm on the server. Other jobs retain their
@@ -159,26 +161,42 @@ inline bool is_spellfletcher_focus(std::uint16_t item) noexcept
     return spellfletcher_focus_kind(item)[0] != '\0';
 }
 
-inline const char* spellfletcher_scroll_element(std::uint16_t item) noexcept
+// Support pages can share an attunement. Only the exact inventory item
+// identifies the effect, and no other tiers of these spells are equippable.
+inline const ScrollSpec* spellfletcher_scroll(std::uint16_t item) noexcept
 {
     static constexpr ScrollSpec scrolls[] = {
-        {4752, "Fire"},
-        {4757, "Ice"},
-        {4762, "Wind"},
-        {4767, "Earth"},
-        {4772, "Lightning"},
-        {4777, "Water"},
+        {4752, "Fire",      "Fire",      false},
+        {4757, "Blizzard",  "Ice",       false},
+        {4762, "Aero",      "Wind",      false},
+        {4767, "Stone",     "Earth",     false},
+        {4772, "Thunder",   "Lightning", false},
+        {4777, "Water",     "Water",     false},
+        {4716, "Regen",     "Fire",      true},
+        {4717, "Refresh",   "Ice",       true},
+        {4665, "Haste",     "Wind",      true},
+        {4651, "Protect",   "Earth",     true},
+        {4656, "Shell",     "Lightning", true},
+        {4609, "Cure",      "Water",     true},
+        {4751, "Erase",     "Wind",      true},
+        {4662, "Stoneskin", "Earth",     true},
     };
     for (const auto& s : scrolls) {
         if (s.item_id == item)
-            return s.element;
+            return &s;
     }
-    return "";
+    return nullptr;
+}
+
+inline const char* spellfletcher_scroll_element(std::uint16_t item) noexcept
+{
+    const auto* scroll = spellfletcher_scroll(item);
+    return scroll ? scroll->element : "";
 }
 
 inline bool is_spellfletcher_scroll(std::uint16_t item) noexcept
 {
-    return spellfletcher_scroll_element(item)[0] != '\0';
+    return spellfletcher_scroll(item) != nullptr;
 }
 
 // Bladewheel chakram catalog and required levels from modules/custom/sql/dnc_chakram_spec.sql.
