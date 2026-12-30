@@ -630,7 +630,7 @@ int main()
         check(compact_action_row_name("Torrent Current", 16) == "Torrent Current",
               "Channeler parent ability keeps its name");
 
-        // 4. Level-gated visibility at Lv.10/30/50/75 for Spells AND Abilities (preserving unmanaged vanilla fail-open)
+        // 4. Exercise legacy spell levels 12 and 37 through the milestone visibility rules.
         VisibilityRecord vis_ss_ichi{13, 1, ActionKind::Spell, 338, 12, VisibilityRuleAction::Show};
         VisibilityRecord vis_ss_ni{13, 1, ActionKind::Spell, 339, 37, VisibilityRuleAction::Show};
         VisibilityRecord vis_ss_san{13, 1, ActionKind::Spell, 340, 75, VisibilityRuleAction::Show};
@@ -640,21 +640,21 @@ int main()
         check(st.replace_visibility({vis_ss_ichi, vis_ss_ni, vis_ss_san, vis_ja_lvl30, vis_ja_lvl50, vis_ja_hide}) == 6,
               "replace_visibility stores Lv.10/30/50/75 spell & ability rules");
 
-        // Lv.10: all three Shadow Squadron tiers and Lv.30/50 JAs hidden; unmanaged vanilla spells stay Unmanaged (fail-open)
-        check(st.decide_visibility(ActionKind::Spell, 338, 10) == VisibilityDecision::Hide, "Shadow Squadron: Ichi hidden at Lv.10");
+        check(st.decide_visibility(ActionKind::Spell, 338, 9) == VisibilityDecision::Hide, "Shadow Squadron: Ichi hidden at Lv.9");
+        check(st.decide_visibility(ActionKind::Spell, 338, 10) == VisibilityDecision::Show, "Shadow Squadron: Ichi shown at Lv.10");
         check(st.decide_visibility(ActionKind::Spell, 339, 10) == VisibilityDecision::Hide, "Shadow Squadron: Ni hidden at Lv.10");
         check(st.decide_visibility(ActionKind::Ability, 610, 10) == VisibilityDecision::Hide, "Lv.30 ability hidden at Lv.10");
         check(st.decide_visibility(ActionKind::Spell, 320, 10) == VisibilityDecision::Unmanaged, "unmanaged vanilla spell remains fail-open at Lv.10");
-        // Lv.30: Ichi & Lv.30 JA unlocked; Ni/San/Lv.50 JA still hidden
+        check(st.decide_visibility(ActionKind::Spell, 339, 29) == VisibilityDecision::Hide, "Shadow Squadron: Ni hidden at Lv.29");
         check(st.decide_visibility(ActionKind::Spell, 338, 30) == VisibilityDecision::Show, "Shadow Squadron: Ichi shown at Lv.30");
-        check(st.decide_visibility(ActionKind::Spell, 339, 30) == VisibilityDecision::Hide, "Shadow Squadron: Ni hidden at Lv.30");
+        check(st.decide_visibility(ActionKind::Spell, 339, 30) == VisibilityDecision::Show, "Shadow Squadron: Ni shown at Lv.30");
         check(st.decide_visibility(ActionKind::Ability, 610, 30) == VisibilityDecision::Show, "Lv.30 ability shown at Lv.30");
         check(st.decide_visibility(ActionKind::Ability, 611, 30) == VisibilityDecision::Hide, "Lv.50 ability hidden at Lv.30");
         // Lv.50: Ichi, Ni & Lv.50 JA unlocked; San still hidden
         check(st.decide_visibility(ActionKind::Spell, 339, 50) == VisibilityDecision::Show, "Shadow Squadron: Ni shown at Lv.50");
         check(st.decide_visibility(ActionKind::Spell, 340, 50) == VisibilityDecision::Hide, "Shadow Squadron: San hidden at Lv.50");
         check(st.decide_visibility(ActionKind::Ability, 611, 50) == VisibilityDecision::Show, "Lv.50 ability shown at Lv.50");
-        // Lv.75: all unlocked except explicit Hide rule; unmanaged vanilla remains Unmanaged
+        check(st.decide_visibility(ActionKind::Spell, 340, 74) == VisibilityDecision::Hide, "Shadow Squadron: San hidden at Lv.74");
         check(st.decide_visibility(ActionKind::Spell, 340, 75) == VisibilityDecision::Show, "Shadow Squadron: San shown at Lv.75");
         check(st.decide_visibility(ActionKind::Ability, 612, 75) == VisibilityDecision::Hide, "explicitly hidden ability suppressed at Lv.75");
         check(st.decide_visibility(ActionKind::Ability, 999, 75) == VisibilityDecision::Unmanaged, "unmanaged vanilla ability remains fail-open");
