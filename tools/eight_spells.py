@@ -87,7 +87,11 @@ def verify_launcher(path, registry):
             expected.add(key)
             if names.get(key, [])[:2] != [action["title"], action["help"]]:
                 errors.append(f"{key} needs current name and help for {action['title']!r}")
-            if rules.get(key, [])[:2] != [str(action["level"]), "unlock"]:
+            rule = rules.get(key, [])
+            level = int(rule[0]) if rule and rule[0].isdigit() else 0
+            if 10 <= level < 75:
+                level = level // 10 * 10  # VanaCore normalizes legacy Testing tables on load.
+            if level != action["level"] or rule[1:2] != ["unlock"]:
                 errors.append(f"{key} needs unlock at {action['level']}")
     for key in sorted((names.keys() | rules.keys()) - expected):
         errors.append(f"Stale native action {key}")

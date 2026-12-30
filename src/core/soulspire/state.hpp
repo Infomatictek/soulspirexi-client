@@ -170,6 +170,13 @@ struct ActionRecord {
     std::string description;
 };
 
+// Older Testing data can still carry the original mid-band requirements.
+// Only apply this to positive action grants, never equipment or hide rules.
+inline constexpr unsigned kit_unlock(unsigned required) noexcept
+{
+    return required >= 10 && required < 75 ? required - required % 10 : required;
+}
+
 struct VisibilityRecord {
     std::uint8_t job = 0;
     std::uint8_t branch = 0;

@@ -9,6 +9,8 @@ using namespace vanacore::soulspire;
 
 int main()
 {
+    static_assert(kit_unlock(9) == 9 && kit_unlock(10) == 10 && kit_unlock(19) == 10);
+    static_assert(kit_unlock(20) == 20 && kit_unlock(74) == 70 && kit_unlock(75) == 75);
     EngineState state;
     state.set_enabled(true);
     auto grant = [](std::uint8_t job, std::uint8_t branch, std::uint16_t id, std::uint8_t level) {
@@ -49,6 +51,29 @@ int main()
         assert(before != state.spell_menu_key());
         refresh();
     };
+    {
+        auto inherited = table;
+        auto* cure = inherited.data() + 200;
+        cure[20] = 11;
+        cure[21] = 0;
+        cure[24] = 14;
+        const auto original = inherited;
+        ActiveSoul soul{};
+        soul.job = 3;
+        soul.branch = 1;
+        soul.effective_level = 10;
+        soul.known = true;
+        MagicOriginals changes;
+        apply_inherited_milestones(inherited.data(), changes, soul);
+        assert(cure[20] == 10 && cure[24] == 14 && changes.count(2) == 1);
+        for (const auto& [id, row] : changes)
+            std::memcpy(inherited.data() + id * 100, row.data(), row.size());
+        assert(inherited == original);
+        soul.branch = 0;
+        changes.clear();
+        apply_inherited_milestones(inherited.data(), changes, soul);
+        assert(changes.empty());
+    }
     activate(3,1,9);
     assert(table == stock);
     activate(3,1,12);
@@ -202,6 +227,10 @@ int main()
     for (auto bad : {"700-71", "700-714,", "714-700", "700-710,709", "865-896", "700|allowed=715"})
         assert(!state.observe_ssdsb_frame(prefix + bad));
     assert(state.resolve_dynamic_spell_name("Wicked Thorn", 2) == 700);
+    state.update_live_job_level(5, 70);
+    assert(state.is_dynamic_non_blu_spell_allowed(870));
+    assert(!state.is_dynamic_non_blu_spell_allowed(755));
+    assert(state.resolve_dynamic_spell_name("Final Withering", 2) == 870);
     state.update_live_job_level(5, 10);
     assert(state.decide_visibility(ActionKind::Spell, 755) == VisibilityDecision::Hide);
     assert(!state.is_dynamic_non_blu_spell_allowed(755));

@@ -89,7 +89,7 @@ try {
     for (const auto& row : actions) {
         const Key key{row.job, row.branch, row.kind, row.action_id};
         require(levels.contains(key), "Missing unlock for " + row.name);
-        const unsigned level = levels.at(key);
+        const unsigned level = kit_unlock(levels.at(key));
         require(level >= 10 && level <= 75, "Bad unlock for " + row.name);
         const auto check = [&](bool flag) { require(flag, "Menu mismatch for " + row.name); };
         state.set_active_soul(1, row.job, row.branch, static_cast<std::uint8_t>(level - 1), true, "matrix", 1);
