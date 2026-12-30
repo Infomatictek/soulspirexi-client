@@ -1003,9 +1003,11 @@ std::uint32_t EngineState::replace_visibility(const std::vector<VisibilityRecord
 {
     std::unordered_map<std::uint64_t, VisibilityRecord> next;
     next.reserve(records.size());
-    for (const auto& rec : records) {
+    for (auto rec : records) {
         if (rec.job < 1 || rec.job > 22 || rec.branch < 1 || rec.branch > 3)
             continue;
+        if (rec.action == VisibilityRuleAction::Show)
+            rec.min_effective_level = static_cast<std::uint8_t>(kit_unlock(rec.min_effective_level));
         next[make_action_key(rec.job, rec.branch, rec.kind, rec.action_id)] = rec;
     }
     std::lock_guard lock(mutex_);
@@ -1526,7 +1528,7 @@ bool EngineState::load_dynamic_spellbooks_json(std::string_view json_text)
                                 } else if (fkey == "unlockLevel") {
                                     std::int64_t v = 1;
                                     if (!s.parse_int(v)) return false;
-                                    rec.unlock_level = static_cast<std::uint8_t>(v);
+                                    rec.unlock_level = static_cast<std::uint8_t>(kit_unlock(static_cast<unsigned>(v)));
                                 } else {
                                     if (!s.skip_value()) return false;
                                 }

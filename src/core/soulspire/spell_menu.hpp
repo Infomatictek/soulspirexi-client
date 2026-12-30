@@ -191,6 +191,30 @@ inline void prepare_soul_spell(MagicRow& row, const VisibilityRecord& rule, unsi
     }
 }
 
+// Inherited spells still require the learned bit and any Arts, Blue Magic
+// set or other prerequisites. Only lower the active main job's level field.
+// The hook restores these rows on every Soul, job or level change.
+inline void apply_inherited_milestones(std::uint8_t* table, MagicOriginals& originals,
+                                       const ActiveSoul& soul)
+{
+    if (!table || !soul.known || soul.job < 1 || soul.job > 22 || soul.branch < 1 ||
+        soul.branch > 3 || soul.effective_level < 10 || soul.effective_level >= 75)
+        return;
+    const auto offset = 14 + 2 * soul.job;
+    for (std::uint16_t id = 1; id < kTrustSpellBaseId; ++id) {
+        auto* entry = table + id * MagicRow{}.size();
+        if ((entry[0] | (entry[1] << 8)) != id || originals.count(id))
+            continue;
+        const unsigned required = entry[offset] | (entry[offset + 1] << 8);
+        if (required > soul.effective_level && kit_unlock(required) <= soul.effective_level) {
+            MagicRow saved{};
+            std::memcpy(saved.data(), entry, saved.size());
+            originals.emplace(id, saved);
+            entry[offset] = static_cast<std::uint8_t>(kit_unlock(required));
+        }
+    }
+}
+
 inline void apply_soul_spells(std::uint8_t* table, MagicOriginals& originals,
                               const std::vector<VisibilityRecord>& rules, unsigned level, bool matins = false)
 {
