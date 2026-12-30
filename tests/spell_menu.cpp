@@ -73,6 +73,30 @@ int main()
         changes.clear();
         apply_inherited_milestones(inherited.data(), changes, soul);
         assert(changes.empty());
+
+        soul.branch = 1;
+        soul.effective_level = 70;
+        cure[20] = 74;
+        auto* capstone = inherited.data() + 300;
+        capstone[20] = 75;
+        capstone[21] = 0;
+        const auto before = inherited;
+        apply_inherited_milestones(inherited.data(), changes, soul);
+        assert(changes.size() == 1 && cure[20] == 70 && capstone[20] == 75);
+        assert(inherited[420] == 0xff && inherited[421] == 0xff);
+        for (const auto& [id, row] : changes)
+            std::memcpy(inherited.data() + id * 100, row.data(), row.size());
+        assert(inherited == before);
+        changes.clear();
+        for (auto level : {9, 75}) {
+            soul.effective_level = static_cast<std::uint8_t>(level);
+            apply_inherited_milestones(inherited.data(), changes, soul);
+            assert(changes.empty() && inherited == before);
+        }
+        soul.effective_level = 70;
+        changes.emplace(2, MagicRow{}); // Already owned by the custom spellbook.
+        apply_inherited_milestones(inherited.data(), changes, soul);
+        assert(inherited == before);
     }
     activate(3,1,9);
     assert(table == stock);
