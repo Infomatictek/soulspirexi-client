@@ -1,5 +1,6 @@
 #include "packets.hpp"
 #include "soulspire/levels.hpp"
+#include "soulspire/experience.hpp"
 
 #include <windows.h>
 
@@ -316,6 +317,9 @@ void remember(bool incoming, const std::uint8_t* packet, size_t length)
     }
     if (incoming && (word(packet) & 0x1FF) == 0x0C9)
         equipstats::inspected(packet, length); // (a /check's gear, for the stats under the Check window)
+    // Only observe the final bytes accepted for delivery after plugin and addon filters.
+    if (incoming)
+        soulspire::experience::balance.observe(word(packet) & 0x1FF, packet, length);
     mcp::on_packet(incoming, packet, length); // the MCP server's packets tool
     game::on_packet(incoming, packet, length); // linkshells and merits, which the game keeps no readable copy of
     maxhp::on_packet(incoming, packet, length); // the server's answers to an addon's or plugin's max HP request
