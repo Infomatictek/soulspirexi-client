@@ -85,6 +85,7 @@
 #include "registry.hpp"
 #include "settings.hpp"
 #include "soulspire/soulspire.hpp"
+#include "soulspire/experience.hpp"
 #include "targetwin.hpp"
 #include "scan.hpp"
 #include "text.hpp"
@@ -2186,8 +2187,10 @@ int game_player(lua_State* L)
     set_number(L, "main_job_level", player.main_job_level);
     set_number(L, "sub_job", player.sub_job);
     set_number(L, "sub_job_level", player.sub_job_level);
-    set_number(L, "exp", player.exp);
-    set_number(L, "exp_needed", player.exp_needed);
+    const auto& xp = soulspire::experience::balance;
+    const bool scaled = xp.matches(player.main_job, player.main_job_level, player.exp, player.exp_needed);
+    set_number(L, "exp", scaled ? xp.current : player.exp);
+    set_number(L, "exp_needed", scaled ? xp.required : player.exp_needed);
     set_number(L, "attack", player.attack);
     set_number(L, "defense", player.defense);
     set_number(L, "title", player.title);

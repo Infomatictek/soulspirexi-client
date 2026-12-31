@@ -1,4 +1,5 @@
 #include "../src/core/soulspire/levels.hpp"
+#include "../src/core/soulspire/experience.hpp"
 #include "../src/core/soulspire/status_layout.hpp"
 #include "../src/core/menufont.hpp"
 
@@ -13,6 +14,47 @@
 using namespace vanacore;
 using namespace vanacore::soulspire;
 using namespace vanacore::soulspire::status;
+
+static void experience_display()
+{
+    experience::Balance xp;
+    std::array<std::uint8_t, 0x70> packet{};
+    auto update = [&](unsigned level, unsigned current, unsigned required, unsigned marker) {
+        packet[12] = 3;
+        packet[13] = static_cast<Byte>(level);
+        packet[16] = static_cast<Byte>(current);
+        packet[17] = static_cast<Byte>(current >> 8);
+        packet[18] = static_cast<Byte>(required);
+        packet[19] = static_cast<Byte>(required >> 8);
+        packet[0x67] = static_cast<Byte>(marker);
+        xp.observe(0x061, packet.data(), packet.size());
+    };
+    update(10, 27, 2600, 0); // older server
+    assert(!xp.required);
+    update(10, 27, 2600, 50);
+    assert(xp.current == 1350 && xp.required == 130000 && xp.matches(3, 10, 27, 2600));
+    assert(!xp.matches(1, 10, 27, 2600) && !xp.matches(3, 10, 26, 2600));
+    assert(!xp.matches(3, 9, 27, 2600) && !xp.matches(3, 10, 27, 2800));
+    update(8, 41999, 42000, 50); // synced Soul
+    assert(xp.level == 8 && xp.current == 2099950 && xp.required == 2100000);
+    xp.observe(0x02D, nullptr, 0);
+    assert(xp.current == 2099950);
+    xp.observe(0x00B, nullptr, 0);
+    assert(!xp.required);
+    update(10, 0, 2600, 50);
+    assert(xp.required == 130000);
+    xp.observe(0x061, packet.data(), 20);
+    assert(!xp.required);
+    update(10, 0, 2600, 50);
+    xp.observe(0x00A, nullptr, 0);
+    assert(!xp.required);
+    update(75, 0, 44000, 1);
+    assert(!xp.required);
+    update(74, 42000, 42000, 50);
+    assert(!xp.required);
+    update(9, 1, 2400, 0);
+    assert(!xp.required);
+}
 
 static void protocol()
 {
@@ -227,6 +269,7 @@ static void layout()
 
 int main(int argc, char** argv)
 {
+    experience_display();
     protocol();
     layout();
     std::cout << "Soul Levels protocol, navigation and layout tests passed\n";
