@@ -71,7 +71,7 @@ struct PanelScale {
 struct Window {
     Window(const void* window, const char* layout, bool suppress = false);
     // Independent panel. Bounds are already in scaled menu coordinates.
-    explicit Window(const short (&bounds)[4], PanelScale scale = {});
+    explicit Window(const short (&bounds)[4], const PanelScale& scale = {});
     ~Window();
     Window(const Window&) = delete;
     Window& operator=(const Window&) = delete;

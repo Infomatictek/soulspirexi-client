@@ -196,7 +196,8 @@ def check_cppcheck(args, files, generated) -> Result:
         "--inline-suppr", "--std=c++20", "--platform=win32A", "--library=windows",
         "--template={file}|{line}|{severity}|{id}|{message}",
     ]
-    cmd += [f"-D{d}" for d in CPPCHECK_DEFINES]
+    # Keep generated item data out of value flow while checking its consumers.
+    cmd += [f"-D{d}" for d in CPPCHECK_DEFINES] + ["-DVANACORE_CPPCHECK"]
     cmd += [f"-I{d}" for d in CPPCHECK_INCLUDES if (ROOT / d).is_dir()]
     cmd += [f"--suppress={s}" for s in CPPCHECK_SUPPRESS]
     cmd += [f"--suppress=*:*{g}" for g in generated]

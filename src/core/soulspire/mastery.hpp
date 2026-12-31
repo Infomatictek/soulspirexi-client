@@ -350,10 +350,10 @@ inline bool parse_packet(const std::uint8_t* data, std::size_t length, std::uint
 }
 
 struct RegistryMatch {
-    std::string_view expected_key;
-    bool found;
-    std::uint8_t job;
-    std::uint8_t branch;
+    std::string_view expected_key{};
+    bool found = false;
+    std::uint8_t job = 0;
+    std::uint8_t branch = 0;
 };
 
 inline Validation validate(

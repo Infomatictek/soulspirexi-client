@@ -65,8 +65,8 @@ constexpr std::size_t kRunLetters = 160;
 constexpr float kFitLeast = 0.8f;
 
 struct Placed {
-    const void* window;
-    short rect[4];
+    const void* window = nullptr;
+    short rect[4]{};
     PanelScale panel; // only for independent panels (window == nullptr)
 };
 struct Text {
@@ -721,7 +721,7 @@ Window::Window(const void* window, const char* layout, bool suppress)
     }
 }
 
-Window::Window(const short (&bounds)[4], PanelScale scale) : Window(nullptr, nullptr)
+Window::Window(const short (&bounds)[4], const PanelScale& scale) : Window(nullptr, nullptr)
 {
     // The explicit panel bounds survive ~Window. No native rectangle is re-read.
     if (g_window_count == kWindowsMost)

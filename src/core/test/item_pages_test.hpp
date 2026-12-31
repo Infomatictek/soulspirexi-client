@@ -4,6 +4,8 @@
 #include "../soulspire/item_pages.hpp"
 #include "../soulspire/ranged_slots.hpp"
 
+#include <optional>
+
 namespace item_pages_test_detail {
 
 inline unsigned item_page_level(std::uint16_t id, std::string_view name)
@@ -14,13 +16,13 @@ inline unsigned item_page_level(std::uint16_t id, std::string_view name)
     return 0u;
 }
 
-inline const vanacore::soulspire::item_pages::Page* find_item_page(
+inline std::optional<int> item_page_damage(
     std::uint16_t id, std::string_view soul, std::string_view slot)
 {
     for (const auto& p : vanacore::soulspire::item_pages::lookup(id))
         if (soul == p.soul && slot == p.slot)
-            return &p;
-    return nullptr;
+            return p.damage;
+    return std::nullopt;
 }
 
 inline void check_item_pages_catalog()
@@ -77,15 +79,15 @@ inline unsigned check_item_pages_damage_and_requirements()
 {
     using namespace vanacore::soulspire::item_pages;
 
-    const Page* bronze_sword = find_item_page(16535, "Conflux", "Main");
-    const Page* bronze_gaxe = find_item_page(16704, "Berserker", "Main");
-    const Page* bronze_knuckles = find_item_page(16385, "Wayfarer", "Main");
-    const Page* bronze_dagger = find_item_page(16448, "Opportunist", "Main");
-    const Page* br_waist = find_item_page(10828, "Berserker", "Waist");
-    const Page* way_feet = find_item_page(14168, "Wayfarer", "Feet");
-    ::check(bronze_sword && bronze_sword->damage >= 0 && bronze_gaxe && bronze_gaxe->damage >= 0 &&
-            bronze_knuckles && bronze_knuckles->damage >= 0 && bronze_dagger && bronze_dagger->damage >= 0 &&
-            br_waist && br_waist->damage == -1 && way_feet && way_feet->damage == -1,
+    const auto bronze_sword = item_page_damage(16535, "Conflux", "Main");
+    const auto bronze_gaxe = item_page_damage(16704, "Berserker", "Main");
+    const auto bronze_knuckles = item_page_damage(16385, "Wayfarer", "Main");
+    const auto bronze_dagger = item_page_damage(16448, "Opportunist", "Main");
+    const auto br_waist = item_page_damage(10828, "Berserker", "Waist");
+    const auto way_feet = item_page_damage(14168, "Wayfarer", "Feet");
+    ::check(bronze_sword && *bronze_sword >= 0 && bronze_gaxe && *bronze_gaxe >= 0 &&
+            bronze_knuckles && *bronze_knuckles >= 0 && bronze_dagger && *bronze_dagger >= 0 &&
+            br_waist && *br_waist == -1 && way_feet && *way_feet == -1,
             "Mastery weapon pages carry nonnegative base DMG while non-weapon pages default to -1");
     unsigned lv = 99;
     std::uint32_t jobs = 0;
@@ -101,8 +103,9 @@ inline unsigned check_item_pages_damage_and_requirements()
             !item_page_level(19132, "Berserker"),
             "No Berserker conversion on inaccessible one-handed weapons or shields");
     const auto lines = base_lines(17594, "DMG:14\nMP +4\n[Penitent Lv.10]\nPower 14");
-    ::check(lines == 2 && base_lines(17594, "DMG:14\n[Other]") == 20 &&
-            base_lines(18799, "old description") == 0 && base_lines(18256, "old latent") == 0,
+    const std::array actual{lines, base_lines(17594, "DMG:14\n[Other]"),
+                            base_lines(18799, "old description"), base_lines(18256, "old latent")};
+    ::check(actual == std::array{2u, 20u, 0u, 0u},
             "Base details exclude only obsolete and inline conditional descriptions");
     return lines;
 }
@@ -173,8 +176,10 @@ inline void check_item_pages_visibility_and_turns(
     ::check(!turn_visible(views, &focus, 7, "menuwind") && !turn_visible(views, &modal, 7, "equip") &&
             !turn_visible(views, &focus, 8, "inventor") && turn() && v.cursor.page == 1 && !other.cursor.page,
             "Only the focused visible list handles Menu, ordinary comparison stays on base");
-    ::check(!v.select({17594, 1, 3}) && v.cursor.page == 1 && turn() && v.cursor.page == 2 &&
-            turn() && v.cursor.page == 0, "Per-frame rebuild preserves the cursor until wrap");
+    const bool preserved = !v.select({17594, 1, 3}) && v.cursor.page == 1;
+    const bool advanced = turn() && v.cursor.page == 2;
+    const bool wrapped = turn() && v.cursor.page == 0;
+    ::check(preserved && advanced && wrapped, "Per-frame rebuild preserves the cursor until wrap");
     ::check(!turn_visible(views, &focus, 7, "mnstorag") && !turn_visible(views, &focus, 7, "itmstora") &&
             !turn_visible(views, &focus, 7, "playermo") && !turn_visible(views, &focus, 7, "shopbuy") &&
             !v.cursor.page, "Storage selectors, Action and confirmation menus retain Menu");

@@ -12,7 +12,14 @@
 
 namespace vanacore::soulspire::item_pages {
 
+// Cppcheck follows includes even for generated files. Give it the same
+// read-only range without expanding thousands of aggregate initializers.
+// All builds, including the exhaustive catalog test, use the real array.
+#ifdef VANACORE_CPPCHECK
+extern const std::span<const Page> authored;
+#else
 #include "item_pages.inc"
+#endif
 
 // Binary search by ID on selection changes, with no allocations or DAT scans.
 inline std::span<const Page> lookup(std::uint16_t item)
@@ -209,7 +216,7 @@ struct Bounds {
     }
 };
 
-inline Bounds place(Bounds window, Bounds screen, int width, int height, bool upward, Bounds other)
+inline Bounds place(const Bounds& window, const Bounds& screen, int width, int height, bool upward, const Bounds& other)
 {
     const int x = std::clamp(window.left, screen.left, screen.right - width);
     const int y = std::clamp(upward ? window.bottom - height : window.top, screen.top, screen.bottom - height);
@@ -290,7 +297,8 @@ struct View {
 
 // A closed comparison leaves a reusable slot. Prefer it to an active window,
 // even when many ordinary items have been inspected since the last page turn.
-inline View* acquire(std::span<View> views, const char* details)
+template<std::size_t N>
+inline View* acquire(View (&views)[N], const char* details)
 {
     View* spare = nullptr;
     for (auto& v : views) {
