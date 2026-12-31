@@ -1,4 +1,5 @@
 #include "state.hpp"
+#include "json_scan.hpp"
 #include "eight_spells.hpp"
 #include "spellbook_sync.hpp"
 
@@ -51,175 +52,6 @@ std::string normalize_soul_key(std::string_view s)
     }
     return out;
 }
-
-// Minimal, zero-dependency, fail-closed JSON scanner for soul-identities.json and soul-weapon-config.json.
-struct JsonScan {
-    const char* p = nullptr;
-    const char* end = nullptr;
-
-    void ws() noexcept
-    {
-        while (p < end && (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n'))
-            ++p;
-    }
-
-    bool take(char ch) noexcept
-    {
-        ws();
-        if (p < end && *p == ch) {
-            ++p;
-            return true;
-        }
-        return false;
-    }
-
-    bool peek(char ch) noexcept
-    {
-        ws();
-        return p < end && *p == ch;
-    }
-
-    bool parse_string(std::string& out)
-    {
-        ws();
-        if (p >= end || *p != '"')
-            return false;
-        ++p;
-        out.clear();
-        while (p < end) {
-            const char c = *p++;
-            if (c == '"')
-                return true;
-            if (c == '\\') {
-                if (p >= end)
-                    return false;
-                const char e = *p++;
-                switch (e) {
-                case '"': out.push_back('"'); break;
-                case '\\': out.push_back('\\'); break;
-                case '/': out.push_back('/'); break;
-                case 'b': out.push_back('\b'); break;
-                case 'f': out.push_back('\f'); break;
-                case 'n': out.push_back('\n'); break;
-                case 'r': out.push_back('\r'); break;
-                case 't': out.push_back('\t'); break;
-                case 'u':
-                    if (end - p < 4)
-                        return false;
-                    p += 4;
-                    out.push_back('?');
-                    break;
-                default:
-                    return false;
-                }
-            } else {
-                out.push_back(c);
-            }
-        }
-        return false;
-    }
-
-    bool parse_int(std::int64_t& out) noexcept
-    {
-        ws();
-        if (p >= end)
-            return false;
-        const char* start = p;
-        if (*p == '-')
-            ++p;
-        const char* digits = p;
-        while (p < end && *p >= '0' && *p <= '9')
-            ++p;
-        if (p == digits) {
-            p = start;
-            return false;
-        }
-        std::int64_t v = 0;
-        const auto res = std::from_chars(start, p, v);
-        if (res.ec != std::errc{}) {
-            p = start;
-            return false;
-        }
-        // Skip optional fractional/exponent part if present.
-        if (p < end && (*p == '.' || *p == 'e' || *p == 'E')) {
-            while (p < end && (*p == '.' || *p == 'e' || *p == 'E' || *p == '+' || *p == '-' || (*p >= '0' && *p <= '9')))
-                ++p;
-        }
-        out = v;
-        return true;
-    }
-
-    bool parse_bool(bool& out) noexcept
-    {
-        ws();
-        if (end - p >= 4 && std::memcmp(p, "true", 4) == 0) {
-            p += 4;
-            out = true;
-            return true;
-        }
-        if (end - p >= 5 && std::memcmp(p, "false", 5) == 0) {
-            p += 5;
-            out = false;
-            return true;
-        }
-        return false;
-    }
-
-    bool skip_value(int depth = 0)
-    {
-        if (depth > 32)
-            return false;
-        ws();
-        if (p >= end)
-            return false;
-        if (*p == '"') {
-            std::string tmp;
-            return parse_string(tmp);
-        }
-        if (*p == '{') {
-            ++p;
-            if (take('}'))
-                return true;
-            while (p < end) {
-                std::string k;
-                if (!parse_string(k) || !take(':') || !skip_value(depth + 1))
-                    return false;
-                if (take(','))
-                    continue;
-                return take('}');
-            }
-            return false;
-        }
-        if (*p == '[') {
-            ++p;
-            if (take(']'))
-                return true;
-            while (p < end) {
-                if (!skip_value(depth + 1))
-                    return false;
-                if (take(','))
-                    continue;
-                return take(']');
-            }
-            return false;
-        }
-        if (*p == 't' && end - p >= 4 && std::memcmp(p, "true", 4) == 0) {
-            p += 4;
-            return true;
-        }
-        if (*p == 'f' && end - p >= 5 && std::memcmp(p, "false", 5) == 0) {
-            p += 5;
-            return true;
-        }
-        if (*p == 'n' && end - p >= 4 && std::memcmp(p, "null", 4) == 0) {
-            p += 4;
-            return true;
-        }
-        std::int64_t num = 0;
-        return parse_int(num);
-    }
-};
-
 } // namespace
 
 std::string sanitize_ascii(std::string_view src, std::size_t max_len)
@@ -371,6 +203,7 @@ void EngineState::reset_all()
     local_equip_sub_skill_ = 0;
     equipment_tracker_.clear();
     hud_ = {};
+    mastery_ = {};
     mobs_.clear();
     packets_1ff_ = packets_1fc_ = packets_1fd_ = packets_1fe_ = 0;
     packets_oxhud_ = packets_oxmob_ = packets_oxtal_ = suppressed_chat_frames_ = 0;
@@ -397,6 +230,7 @@ void EngineState::reset_session(std::uint32_t local_character_id)
     hud_.soul_key.clear();
     hud_.kv.clear();
     hud_.updated_ms = 0;
+    mastery_ = {};
     mobs_.clear();
     companions_enabled_.store(false, std::memory_order_release);
     has_active_echoes_.store(false, std::memory_order_release);
@@ -850,6 +684,7 @@ void EngineState::update_live_job_level(std::uint8_t job, std::uint8_t effective
 void EngineState::clear_active_soul(std::string_view reason)
 {
     std::lock_guard lock(mutex_);
+    mastery_ = {};
     active_.branch = 0;
     active_.known = false;
     dynamic_runtime_ = {};
@@ -2021,6 +1856,125 @@ bool EngineState::should_hide_weapon_slot(std::uint32_t actor_id, std::uint32_t 
     return false;
 }
 
+bool EngineState::observe_ssma_packet(const std::uint8_t* data, std::size_t length, std::uint64_t now_ms)
+{
+    mastery::Snapshot parsed{};
+    bool cleared = false;
+    if (!mastery::parse_packet(data, length, now_ms, parsed, cleared)) {
+        if (data != nullptr && length >= 8u && std::memcmp(data + 4, "SSMA", 4) == 0) {
+            std::lock_guard lock(mutex_);
+            mastery_ = {};
+        }
+        return false;
+    }
+
+    std::lock_guard lock(mutex_);
+    if (cleared) {
+        mastery_ = {};
+        return true;
+    }
+    if (parsed.unlocked && !parsed.soul_key.empty()) {
+        const auto it = key_to_job_branch_.find(parsed.soul_key);
+        if (it != key_to_job_branch_.end()) {
+            const std::uint8_t reg_job = static_cast<std::uint8_t>((it->second >> 8) & 0xFFu);
+            const std::uint8_t reg_branch = static_cast<std::uint8_t>(it->second & 0xFFu);
+            if (reg_job != parsed.job || reg_branch != parsed.branch) {
+                mastery_ = {};
+                return false;
+            }
+        }
+    }
+    mastery_ = std::move(parsed);
+    return true;
+}
+
+mastery::Validation EngineState::validate_mastery_locked(std::uint64_t now_ms) const
+{
+    std::string_view expected_active_key;
+    if (active_.known && active_.job >= 1u && active_.job <= 22u &&
+        active_.branch >= 1u && active_.branch <= 3u) {
+        const auto& entry = identities_[active_.job][active_.branch];
+        if (entry.present && !entry.key.empty())
+            expected_active_key = entry.key;
+    }
+    bool snap_in_registry = false;
+    std::uint8_t reg_job = 0, reg_branch = 0;
+    if (mastery_.valid && !mastery_.soul_key.empty()) {
+        const auto it = key_to_job_branch_.find(mastery_.soul_key);
+        if (it != key_to_job_branch_.end()) {
+            snap_in_registry = true;
+            reg_job = static_cast<std::uint8_t>((it->second >> 8) & 0xFFu);
+            reg_branch = static_cast<std::uint8_t>(it->second & 0xFFu);
+        }
+    }
+    return mastery::validate(
+        mastery_, now_ms, active_, confirmed_empty_soul_,
+        {expected_active_key, snap_in_registry, reg_job, reg_branch},
+        equipment_tracker_.has_observed_equipment(),
+        equipment_tracker_.slot_snapshot(0u),
+        equipment_tracker_.slot_snapshot(1u));
+}
+
+mastery::Snapshot EngineState::mastery_snapshot() const
+{
+    std::lock_guard lock(mutex_);
+    return mastery_;
+}
+
+mastery::Validation EngineState::validate_mastery(std::uint64_t now_ms) const
+{
+    if (!enabled())
+        return {};
+    std::lock_guard lock(mutex_);
+    return validate_mastery_locked(now_ms);
+}
+
+bool EngineState::has_active_mastery_soul() const
+{
+    if (!enabled())
+        return false;
+    std::lock_guard lock(mutex_);
+    return active_.known && active_.effective_level >= 10u &&
+           mastery::is_mastery_soul(active_.job, active_.branch);
+}
+
+std::string EngineState::format_mastery_item_preview(const item_pages::Page& page,
+                                                     const item_pages::Selection& selection,
+                                                     std::uint64_t now_ms) const
+{
+    if (!enabled())
+        return {};
+    std::lock_guard lock(mutex_);
+    const auto val = validate_mastery_locked(now_ms);
+    return mastery::format_item_preview(
+        page, selection, mastery_, val, active_.effective_level,
+        equipment_tracker_.slot_snapshot(0u),
+        equipment_tracker_.slot_snapshot(1u));
+}
+
+std::string EngineState::format_mastery_trait_help(std::uint64_t now_ms, std::string_view base_desc,
+                                                   std::size_t max_chars) const
+{
+    if (!enabled())
+        return {};
+    std::lock_guard lock(mutex_);
+    const auto val = validate_mastery_locked(now_ms);
+    return mastery::format_trait_help(
+        active_.job, active_.branch, active_.effective_level, active_.known,
+        mastery_, val, base_desc, max_chars);
+}
+
+std::string EngineState::format_mastery_spell_help(std::uint16_t spell_id, std::uint64_t now_ms,
+                                                   std::string_view base_desc, std::size_t max_chars) const
+{
+    if (!enabled())
+        return {};
+    std::lock_guard lock(mutex_);
+    const auto val = validate_mastery_locked(now_ms);
+    return mastery::format_spell_help(
+        active_, spell_id, mastery_, val, base_desc, max_chars);
+}
+
 bool EngineState::observe_oxhud_frame(std::string_view payload, std::uint64_t now_ms)
 {
     if (payload.empty())
@@ -2206,7 +2160,7 @@ DiagnosticsSnapshot EngineState::diagnostics() const
 
 bool compute_crossed_back_weapon_matrix(const float* main_mat, const float* basis_mat,
                                         const float* origin_t, float back_depth_sep,
-                                        float* out_mat) noexcept
+                                        float* out_mat, const BackCrossPivot* pivot) noexcept
 {
     if (main_mat == nullptr || basis_mat == nullptr || out_mat == nullptr)
         return false;
@@ -2277,46 +2231,48 @@ bool compute_crossed_back_weapon_matrix(const float* main_mat, const float* basi
         }
     }
 
-    // Measure the in-plane diagonal angle `alpha = atan2(sx, sy)` of the downward-oriented shaft
-    // and rotate ALL 3 weapon basis rows strictly in-plane around `k` by `theta = clamp(2*alpha, +-70 deg)`.
-    // Because the rotation axis is `k` (Back normal), the Back-depth component of ALL 3 rows is
-    // 100% preserved — eliminating side-view V-flare and forward head-clipping across weapon models.
-    const float* shaft_row = main_mat + (shaft_idx * 4);
-    float s[3] = {shaft_row[0], shaft_row[1], shaft_row[2]};
-    if (dot3(s, uy) < 0.0f) {
-        s[0] = -s[0];
-        s[1] = -s[1];
-        s[2] = -s[2];
-    }
-    const float sx = dot3(s, ux);
-    const float sy = dot3(s, uy);
-    constexpr float kMaxCrossAngleRad = 70.0f * 3.14159265358979323846f / 180.0f;
-    float theta = 2.0f * std::atan2(sx, sy);
-    if (theta > kMaxCrossAngleRad)
-        theta = kMaxCrossAngleRad;
-    else if (theta < -kMaxCrossAngleRad)
-        theta = -kMaxCrossAngleRad;
+    // Orient the shaft down before reflecting its in-plane angle.
+    const float* shaft = main_mat + shaft_idx * 4;
+    const float sx = dot3(shaft, ux) * (dot3(shaft, uy) < 0.f ? -1.f : 1.f);
+    const float sy = best_abs_y;
+    // The Elvaan rigs can carry the main axe at 42–43 degrees.
+    const float max_angle = (pivot ? 115.f : 70.f) * 3.14159265358979323846f / 180.f;
+    float theta = pivot ? pivot->radians : 2.0f * std::atan2(sx, sy);
+    if (!std::isfinite(theta))
+        return false;
+    theta = std::clamp(theta, -max_angle, max_angle);
     const float cos_t = std::cos(theta);
     const float sin_t = std::sin(theta);
     const float one_minus_c = 1.0f - cos_t;
 
-    for (int r = 0; r < 3; ++r) {
-        const float* row = main_mat + (r * 4);
-        float* dst = out_mat + (r * 4);
+    const auto rotate = [&](const float* row, float* dst) noexcept {
         float kxv[3]{};
         cross3(k, row, kxv);
         const float kdv = dot3(k, row);
         dst[0] = row[0] * cos_t + kxv[0] * sin_t + k[0] * (kdv * one_minus_c);
         dst[1] = row[1] * cos_t + kxv[1] * sin_t + k[1] * (kdv * one_minus_c);
         dst[2] = row[2] * cos_t + kxv[2] * sin_t + k[2] * (kdv * one_minus_c);
-        dst[3] = 0.0f;
+    };
+    for (int r = 0; r < 3; ++r) {
+        rotate(main_mat + r * 4, out_mat + r * 4);
+        out_mat[r * 4 + 3] = 0.f;
     }
 
-    // Mirror translation Left<->Right across ux (sagittal plane) and offset outward along +uz.
-    const float dx = dot3(rel, ux);
-    out_mat[12] = t[0] - (2.0f * dx) * ux[0] + back_depth_sep * uz[0];
-    out_mat[13] = t[1] - (2.0f * dx) * ux[1] + back_depth_sep * uz[1];
-    out_mat[14] = t[2] - (2.0f * dx) * ux[2] + back_depth_sep * uz[2];
+    if (pivot) {
+        float offset[3]{};
+        for (int j = 0; j < 3; ++j)
+            offset[j] = t[j] - pivot->center[j];
+        rotate(offset, out_mat + 12);
+        for (int j = 0; j < 3; ++j) {
+            out_mat[12+j] += pivot->center[j] + back_depth_sep * uz[j];
+            if (!std::isfinite(out_mat[12+j]))
+                return false;
+        }
+    } else {
+        const float dx = dot3(rel, ux);
+        for (int j = 0; j < 3; ++j)
+            out_mat[12+j] = t[j] - (2.f * dx) * ux[j] + back_depth_sep * uz[j];
+    }
     out_mat[15] = 1.0f;
     return true;
 }

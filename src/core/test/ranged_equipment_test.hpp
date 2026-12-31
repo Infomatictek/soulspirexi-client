@@ -1,6 +1,8 @@
 #pragma once
 
 #include "../equipment_cells.hpp"
+#include "item_pages_test.hpp"
+#include "mastery_test.hpp"
 #include "../soulspire/packets.hpp"
 #include "../soulspire/ranged_slots.hpp"
 #include "../soulspire/state.hpp"
@@ -672,8 +674,129 @@ inline void check_intercessor_spears()
           "unlisted polearms use stock checks");
 }
 
+inline void check_elvaan_axes()
+{
+    using namespace vanacore::soulspire;
+    using namespace vanacore::soulspire::hooks;
+    const float basis[16] = {1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1};
+    const float waist[3] = {0, .24f, 0};
+    const float chest[16] = {1,0,0,0, 0,1,0,0, 0,0,1,0, 0,-.24f,0,1};
+    // Synthetic shallow carry, with a weapon joint below the crossing point.
+    // Mirroring just this joint and doubling the 9 degree angle leaves the
+    // two heads less than 20 cm apart on a 1.2 m shaft.
+    for (const auto sub : {94u, 48u}) {
+        for (const float side : {1.f, -1.f}) {
+            const float dx = side * .15643447f, dy = .98768834f;
+            const float axe[16] = {dy,-dx,0,0, dx,dy,0,0, 0,0,1,0, .2f*dx,.2f*dy,.26f,1};
+            BackCrossPivot pivot{};
+            float off[16]{}, old[16]{};
+            float rel[3]{}, shaft[3]{};
+            check(compute_weapon_pose_in_basis(axe, basis, waist, rel, shaft) &&
+                  elvaan_axe_pivot(sub, waist, chest, basis, axe, pivot) &&
+                  compute_crossed_back_weapon_matrix(axe, basis, waist, .038f, off, &pivot) &&
+                  compute_crossed_back_weapon_matrix(axe, basis, waist, .038f, old),
+                  "Elvaan uses the wearer's waist and chest for the stowed axe");
+            const float head = axe[12] - .8f * axe[4];
+            const float other = off[12] - .8f * off[4];
+            check(std::fabs(head - (old[12] - .8f * old[4])) < .20f &&
+                  head * other < 0 && std::fabs(head - other) > .45f &&
+                  (axe[12] + .4f * axe[4]) * (off[12] + .4f * off[4]) < 0,
+                  "Elvaan axe heads separate over opposite shoulders and handles cross");
+            check(std::fabs(off[12] - .2f * off[4]) < .0001f &&
+                  std::fabs(off[13] - .2f * off[5]) < .0001f &&
+                  std::fabs(off[14] - .298f) < .0001f &&
+                  std::fabs(off[0]*off[5] - off[1]*off[4] - 1.f) < .0001f,
+                  "Elvaan rotation keeps mid-back crossing, depth and scale");
+            const float stride[16] = {0,0,1,0, 0,1,0,0, -1,0,0,0, 13,1,7,1};
+            float delta[16]{}, moving[16]{}, replay[16]{}, expected[16]{};
+            bool ok = compute_local_rigid_delta(off, axe, delta) &&
+                      apply_local_rigid_delta(axe, stride, moving) &&
+                      apply_local_rigid_delta(delta, moving, replay) &&
+                      apply_local_rigid_delta(off, stride, expected);
+            for (int i = 0; i < 16; ++i)
+                ok = ok && std::fabs(replay[i] - expected[i]) < .0001f;
+            check(ok, "Elvaan cached offhand follows turns and strides rigidly");
+        }
+    }
+    BackCrossPivot pivot{};
+    for (const auto sub : {20u, 96u, 67u, 107u, 97u, 0u, 255u})
+        check(!elvaan_axe_pivot(sub, waist, chest, basis, basis, pivot),
+              "Other skeletons keep the original holster transform");
+    float bad[16]{};
+    check(!elvaan_axe_pivot(94, waist, bad, basis, basis, pivot) &&
+          !elvaan_axe_pivot(48, waist, nullptr, basis, basis, pivot),
+          "Unready chest does not produce an Elvaan fit");
+    std::memcpy(bad, chest, sizeof bad);
+    bad[13] = .6f;
+    check(!elvaan_axe_pivot(94, waist, bad, basis, basis, pivot), "Reject chest below waist");
+
+    for (const float degrees : {42.f, 43.f, 44.9f, 45.1f, 47.f, 51.f}) {
+        const float roll = degrees * 3.14159265f / 180.f;
+        const float x = std::sin(roll), y = std::cos(roll);
+        const float axe[16] = {y,-x,0,0, x,y,0,0, 0,0,1,0, .2f*x,.2f*y,.25f,1};
+        float off[16]{};
+        check(elvaan_axe_pivot(94, waist, chest, basis, axe, pivot) &&
+              compute_crossed_back_weapon_matrix(axe, basis, waist, .038f, off, &pivot) &&
+              std::fabs(off[4]+x) < .0001f && std::fabs(off[5]-y) < .0001f,
+              "Steep Elvaan diagonals keep the blade above the grip across 45 degrees");
+    }
+    for (float x : {-.005f, -.0f, .0f, .005f}) {
+        const float axe[16] = {1,-x,0,0, x,1,0,0, 0,0,1,0, -.08f,.2f,.26f,1};
+        float off[16]{};
+        check(elvaan_axe_pivot(48, waist, chest, basis, axe, pivot) &&
+              compute_crossed_back_weapon_matrix(axe, basis, waist, .038f, off, &pivot) &&
+              off[12] - .8f * off[4] > .40f, "Near vertical, grip offset keeps the blade on one side");
+    }
+
+    for (const unsigned fps : {30u, 60u, 120u, 240u}) {
+        HolsteredCrossCache sample{};
+        sample.bone_count = 1;
+        float delta[kMaxSavedWeaponBones][16]{};
+        std::memcpy(delta[0], basis, sizeof delta[0]);
+        unsigned lock_ms = 0;
+        for (unsigned i = 0; i < 2*fps; ++i) {
+            const unsigned ms = i*1000/fps;
+            const float t = (std::min)(1.f, float(i*30/fps) / 30.f);
+            const float rel[] = {.18f - .23f*t, 0, .04f + .11f*t};
+            const float angle = .20f + .54f*t;
+            const float shaft[] = {std::sin(angle), std::cos(angle), 0};
+            sample.sample_elvaan(ms, rel, shaft, delta);
+            if (sample.locked) {
+                lock_ms = ms;
+                break;
+            }
+        }
+        check(lock_ms >= 1200 && lock_ms <= 1300, "Duplicated 30 Hz animations settle using elapsed time");
+    }
+
+    int actor{}, part{}, mesh{};
+    register_weapon_mesh(&actor, &part, &mesh);
+    HolsteredCrossCache cache{};
+    cache.has_x = true;
+    check(!cache.use_delta(94) && !cache.use_delta(48) && cache.use_delta(96),
+          "Elvaan does not replay the first transient pose during sheathing");
+    cache.locked = true;
+    check(cache.use_delta(94) && cache.use_delta(48), "Elvaan retains a settled cross during movement");
+    store_sub_offhand_holstered_cache(&part, &mesh, cache);
+    note_sub_offhand_engaged(&part, &mesh, 96);
+    check(load_sub_offhand_holstered_cache(&part, &mesh, cache) && cache.locked,
+          "Other rigs preserve their settled holster across combat");
+    note_sub_offhand_engaged(&part, &mesh, 94);
+    check(load_sub_offhand_holstered_cache(&part, &mesh, cache) && cache.locked,
+          "Elvaan retains a good pose for an immediate run after combat");
+    cache.locked = false;
+    store_sub_offhand_holstered_cache(&part, &mesh, cache);
+    note_sub_offhand_engaged(&part, &mesh, 48);
+    check(load_sub_offhand_holstered_cache(&part, &mesh, cache) && !cache.has_x,
+          "Elvaan discards a partial sample on combat entry");
+    clear_weapon_meshes_for_actor(&actor);
+}
+
 inline void check_ranged_equipment()
 {
+    check_item_pages();
+    check_mastery();
+    check_elvaan_axes();
     check_bow_carry();
     check_bow_transforms();
     check_native_scroll_menu();

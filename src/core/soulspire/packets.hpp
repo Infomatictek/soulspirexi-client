@@ -12,7 +12,7 @@ class EngineState;
 namespace packets {
 
 // Observes an incoming server packet before/alongside addon dispatch.
-// Decodes 0x1FF (CRYS), 0x1FC (SSSI/SSHD; legacy OXSI/OXHD compat), 0x1FD (SSTL; legacy OXTL),
+// Decodes 0x1FF (CRYS), 0x1FC (SSSI/SSHD/SSMA; legacy OXSI/OXHD compat), 0x1FD (SSTL; legacy OXTL),
 // 0x1FE (SSKE; legacy OXKE), 0x017 ([SSHUD]|[SSMOB]|[SSTAL]|[SSBST]|[SSCMP]|[SSDSB]; legacy [OX*] compat),
 // 0x01E/0x01F/0x020/0x04F/0x050 (inventory & server-confirmed equipment), 0x0C8 (party roster),
 // 0x061 (job/level), and 0x00A/0x00B (zone transition hygiene).

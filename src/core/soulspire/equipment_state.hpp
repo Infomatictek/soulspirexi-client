@@ -66,6 +66,7 @@ public:
         for (auto& bag : bags_)
             bag.fill({});
         equipped_.fill({});
+        observed_equipment_ = false;
     }
 
     void clear_equipment() noexcept
@@ -74,6 +75,12 @@ public:
             if (binding.equipped)
                 bags_[binding.bag][binding.inv_slot].status = 0;
         equipped_.fill({});
+        observed_equipment_ = true;
+    }
+
+    bool has_observed_equipment() const noexcept
+    {
+        return observed_equipment_;
     }
 
     void on_item_count(std::uint8_t bag, std::uint8_t slot, std::uint32_t quantity, std::uint8_t status) noexcept
@@ -114,6 +121,7 @@ public:
     {
         if (equip_slot >= kEquipSlots)
             return;
+        observed_equipment_ = true;
         if (inv_slot == 0u) {
             const auto& old = equipped_[equip_slot];
             if (old.equipped)
@@ -238,6 +246,7 @@ private:
 
     std::array<std::array<InventorySlotEntry, kMaxSlots>, kMaxBags> bags_{};
     std::array<EquippedBinding, kEquipSlots> equipped_{};
+    bool observed_equipment_ = false;
 };
 
 } // namespace vanacore::soulspire

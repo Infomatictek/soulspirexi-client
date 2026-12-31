@@ -49,4 +49,8 @@ int widened(const void* self);
 // box, across it, go down to just under it, and back up as it shrinks
 int lowered(const void* window);
 
+// A preview taller than the native detail participates in the same one-frame
+// layout as an extended tooltip, including the auction price and gil windows.
+void preview_bounds(int left, int right, int native_bottom, int bottom);
+
 } // namespace vanacore::itemtips

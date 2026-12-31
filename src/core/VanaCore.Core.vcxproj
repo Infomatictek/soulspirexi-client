@@ -336,6 +336,9 @@ exit /b 0</Command>
     <ClCompile Include="soulspire\echo_icons.cpp">
       <ObjectFileName>$(IntDir)soulspire_%(Filename).obj</ObjectFileName>
     </ClCompile>
+    <ClCompile Include="soulspire\item_preview.cpp">
+      <ObjectFileName>$(IntDir)soulspire_%(Filename).obj</ObjectFileName>
+    </ClCompile>
     <ClCompile Include="soulspire\levels.cpp">
       <ObjectFileName>$(IntDir)soulspire_%(Filename).obj</ObjectFileName>
     </ClCompile>
@@ -692,6 +695,13 @@ exit /b 0</Command>
     <ClInclude Include="soulspire\echo_icons.hpp" />
     <ClInclude Include="menu_dat.hpp" />
     <ClInclude Include="menu_draw.hpp" />
+    <ClInclude Include="soulspire\item_preview.hpp" />
+    <ClInclude Include="soulspire\item_pages.hpp" />
+    <ClInclude Include="soulspire\item_pages.inc" />
+    <ClInclude Include="soulspire\active_soul.hpp" />
+    <ClInclude Include="soulspire\item_page_types.hpp" />
+    <ClInclude Include="soulspire\json_scan.hpp" />
+    <ClInclude Include="soulspire\mastery.hpp" />
     <ClInclude Include="soulspire\levels.hpp" />
     <ClInclude Include="soulspire\status_layout.hpp" />
     <ClInclude Include="soulspire\soulspire.hpp" />

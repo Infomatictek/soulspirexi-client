@@ -9,7 +9,9 @@
 #include <unordered_map>
 #include <vector>
 
+#include "active_soul.hpp"
 #include "equipment_state.hpp"
+#include "mastery.hpp"
 
 // SoulspireXI VanaCore-Native Soul State Engine (CLIENT-MODERN-001, Phase A+B).
 //
@@ -149,16 +151,6 @@ struct DynamicSpellbookRuntime {
     std::vector<std::uint16_t> allowed_abilities;
 };
 
-struct ActiveSoul {
-    std::uint32_t character_id = 0;
-    std::uint8_t job = 0;
-    std::uint8_t branch = 0;
-    std::uint8_t effective_level = 0;
-    bool known = false;
-    std::string source; // "packet_1ff", "packet_1fc", "lua_bridge", "none"
-    std::uint64_t updated_ms = 0;
-};
-
 struct ActionRecord {
     std::uint8_t job = 0;
     std::uint8_t branch = 0;
@@ -289,6 +281,13 @@ std::string sanitize_ascii(std::string_view src, std::size_t max_len);
 std::string compact_action_row_name(std::string_view full, std::size_t max_chars);
 std::string format_action_description(std::string_view full, std::size_t max_chars);
 
+// Some skeletons need the entire axe rotated about a point on the torso.
+// All of the mesh's bones share this pivot and signed opening angle.
+struct BackCrossPivot {
+    float center[3]{};
+    float radians = 0.f;
+};
+
 // Computes a proper rigid-body (det = +1) crossed-back holstered sub-weapon 4x4 row-major
 // D3D8 matrix using a non-swiveling character basis `basis_mat` (root bone b0; verified across
 // all 7 playable race skeletons: row0=+Right, row1=+Down, row2=+Back) and torso centerline
@@ -298,9 +297,10 @@ std::string format_action_description(std::string_view full, std::size_t max_cha
 // a symmetric X while leaving the Back-depth component of ALL 3 basis rows unchanged (preventing
 // side-view V-flare and forward head-clipping across Great Axes, Great Swords, and other 2H models) —
 // then mirrors translation Left<->Right across row0 and offsets outward along Back.
+// With a pivot, rotate both orientation and translation by its specified angle instead.
 bool compute_crossed_back_weapon_matrix(const float* main_mat, const float* basis_mat,
                                         const float* origin_t, float back_depth_sep,
-                                        float* out_mat) noexcept;
+                                        float* out_mat, const BackCrossPivot* pivot = nullptr) noexcept;
 
 // Computes the constant local-space rigid delta `out_delta = target_mat * inv(ref_mat)` (4x4
 // row-major D3D matrices) so `apply_local_rigid_delta(out_delta, ref_mat_frame, out_mat)` keeps
@@ -438,7 +438,17 @@ public:
                                  std::uint64_t now_ms) const;
     bool is_ranged_only_active() const;
 
-    // Packet-driven HUD / Mob / Soulforge state updates.
+    // Packet-driven HUD / Mob / Soulforge / Mastery state updates.
+    bool observe_ssma_packet(const std::uint8_t* data, std::size_t length, std::uint64_t now_ms);
+    mastery::Snapshot mastery_snapshot() const;
+    mastery::Validation validate_mastery(std::uint64_t now_ms) const;
+    bool has_active_mastery_soul() const;
+    std::string format_mastery_item_preview(const item_pages::Page& page, const item_pages::Selection& selection,
+                                            std::uint64_t now_ms) const;
+    std::string format_mastery_trait_help(std::uint64_t now_ms, std::string_view base_desc, std::size_t max_chars) const;
+    std::string format_mastery_spell_help(std::uint16_t spell_id, std::uint64_t now_ms,
+                                          std::string_view base_desc, std::size_t max_chars) const;
+
     bool observe_oxhud_frame(std::string_view payload, std::uint64_t now_ms);
     bool observe_oxbst_frame(std::string_view payload, std::uint64_t now_ms);
     bool observe_oxmob_frame(std::string_view payload, std::uint64_t now_ms);
@@ -465,6 +475,7 @@ public:
 
 private:
     bool allows_equipment_slot_locked(std::uint32_t slot, std::uint16_t item) const;
+    mastery::Validation validate_mastery_locked(std::uint64_t now_ms) const;
     static std::uint64_t make_action_key(std::uint8_t job, std::uint8_t branch, ActionKind kind, std::uint16_t id) noexcept;
 
     std::atomic<bool> enabled_{false};
@@ -524,6 +535,7 @@ private:
     EquipmentTracker equipment_tracker_{};
 
     HudSnapshot hud_{};
+    mastery::Snapshot mastery_{};
     std::unordered_map<std::uint32_t, MobStatusSnapshot> mobs_;
 
     std::uint32_t packets_1ff_ = 0;

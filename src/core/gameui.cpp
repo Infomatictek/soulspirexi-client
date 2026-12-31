@@ -1,5 +1,6 @@
 #include "gameui.hpp"
 #include "soulspire/levels.hpp"
+#include "soulspire/item_preview.hpp"
 
 #include <windows.h>
 
@@ -754,12 +755,17 @@ bool dispatch(const void* window, int event, int item)
 {
     if (soulspire::levels::input(window, event, item))
         return true;
-    if (!g_any_triggers || window == nullptr)
+    const bool menu_key = event == 7 || event == 0x1c; // the two Menu events used by singlemenu
+    if ((!g_any_triggers && !menu_key) || window == nullptr)
         return false;
     char name[16];
     if (!layout_name(window, name))
         return false;
     const std::string menu = menu_of(name);
+    if (menu_key && soulspire::item_preview::menu(window, item, menu))
+        return true;
+    if (!g_any_triggers)
+        return false;
     struct Hit {
         const Addon* addon;
         int id;

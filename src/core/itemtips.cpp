@@ -1,4 +1,5 @@
 #include "itemtips.hpp"
+#include "soulspire/item_preview.hpp"
 
 #include <windows.h>
 
@@ -78,6 +79,7 @@ unsigned g_merged = 0;
 // The details' table as the game built it, and as it was put together, for each of them last put together
 struct Kept {
     const char* self = nullptr;
+    bool flattened = false;
     std::uint8_t game[kRows] = {};
     std::uint8_t merged[kRows] = {};
 };
@@ -178,19 +180,30 @@ void __fastcall rebuild_hook(char* self, void* edx)
     if (kept != nullptr && std::memcmp(table, kept->merged, kRows) == 0)
         std::memcpy(table, kept->game, kRows); // the game's own, to build on (set again for a new item: not ours then)
     g_rebuild(self, edx);
-    std::uint8_t out[kRows];
-    if (!g_on || !merge(table, out)) {
+    // Keep the untouched game table for the next rebuild. Only the displayed
+    // copy loses legacy inline Soul text. Ordinary items follow the old path.
+    std::uint8_t base[kRows], out[kRows];
+    std::memcpy(base, table, kRows);
+    const bool customized = soulspire::item_preview::rebuild(self, base, self[kPage]);
+    const bool merged = g_on && merge(base, out);
+    soulspire::item_preview::prepared(self, merged ? out : base, merged, most_rows(), self[kPage]);
+    if (!merged && !customized) {
         if (kept != nullptr)
             kept->self = nullptr;
         return;
     }
+    if (!merged)
+        std::memcpy(out, base, kRows);
     if (kept == nullptr)
         kept = make(g_kept, g_kept_next, self);
+    kept->flattened = merged;
     std::memcpy(kept->game, table, kRows);
     std::memcpy(table, out, kRows);
     std::memcpy(kept->merged, out, kRows);
-    self[kPage] = 0; // (the build turns to the augments' page when asked: they're on the first now)
-    if (++g_merged == 1)
+    const unsigned page = static_cast<std::uint8_t>(self[kPage]);
+    if (merged || page >= 3 || out[page * kPageRows] == kNone)
+        self[kPage] = 0;
+    if (merged && ++g_merged == 1)
         log::write(L"Item details: an item's pages put together into one ([client] tips.extended=1)");
 }
 
@@ -200,8 +213,10 @@ void __fastcall rebuild_hook(char* self, void* edx)
 void __fastcall flip_hook(char* self, void* edx)
 {
     const auto* table = reinterpret_cast<const std::uint8_t*>(self + kTable);
+    if (soulspire::item_preview::flip(self))
+        return;
     const Kept* kept = find(g_kept, self);
-    const bool merged = kept != nullptr && std::memcmp(table, kept->merged, kRows) == 0;
+    const bool merged = kept != nullptr && kept->flattened && std::memcmp(table, kept->merged, kRows) == 0;
     if (g_on && (merged || (table[kPageRows] == kNone && table[2 * kPageRows] == kNone)))
         return;
     g_flip(self, edx);
@@ -312,7 +327,10 @@ struct Box {
     int left = 0, right = 0, bottom = 0, below = 0;
 };
 
-int grown_boxes(Box (&out)[kKept])
+Box g_previews[kKept];
+int g_preview_count = 0;
+
+int grown_boxes(Box (&out)[2 * kKept])
 {
     int n = 0;
     for (const Grown& grown : g_grown) {
@@ -323,6 +341,15 @@ int grown_boxes(Box (&out)[kKept])
         const short right = read<short>(grown.window + kRect + 4), bottom = read<short>(grown.window + kRect + 6);
         if (bottom - top > grown.base)
             out[n++] = {left, right, top + grown.base, bottom + kUnderGap};
+    }
+    for (int i = 0; i < g_preview_count; ++i) {
+        const auto& preview = g_previews[i];
+        // When the base already grew, the game still puts prices under the
+        // original height. Extend the existing entry at that anchor, too.
+        for (int j = 0; j < n; ++j)
+            if (out[j].left == preview.left && out[j].below == preview.bottom + kUnderGap)
+                out[j].below = std::max(out[j].below, preview.below);
+        out[n++] = preview;
     }
     return n;
 }
@@ -379,7 +406,7 @@ void lower()
 {
     const char* manager = hudwin::manager();
     __try {
-        Box boxes[kKept];
+        Box boxes[2 * kKept];
         const int n = grown_boxes(boxes);
         if (manager != nullptr && (n != 0 || g_lowered_count != 0))
             lower_walk(manager, boxes, n);
@@ -516,10 +543,18 @@ void install(const wchar_t* ini)
 
 void on_frame()
 {
-    if (g_on && !g_searched)
+    if (!g_searched && (g_on || soulspire::item_preview::enabled()))
         find_and_hook();
+    soulspire::item_preview::on_frame(g_hooked);
     widen(g_on && g_hooked);
     lower();
+    g_preview_count = 0;
+}
+
+void preview_bounds(int left, int right, int native_bottom, int bottom)
+{
+    if (bottom > native_bottom && g_preview_count < kKept)
+        g_previews[g_preview_count++] = {left, right, native_bottom, bottom + kUnderGap};
 }
 
 int lowered(const void* window)

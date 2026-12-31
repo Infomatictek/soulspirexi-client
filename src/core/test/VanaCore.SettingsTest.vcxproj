@@ -77,6 +77,8 @@
     <ClInclude Include="..\xinput_compat.hpp" />
     <ClInclude Include="xinput_test.hpp" />
     <ClInclude Include="ranged_equipment_test.hpp" />
+    <ClInclude Include="item_pages_test.hpp" />
+    <ClInclude Include="mastery_test.hpp" />
     <ClInclude Include="..\log.hpp" />
     <ClInclude Include="..\..\launcher\account.hpp" />
     <ClInclude Include="..\..\launcher\login.hpp" />
@@ -86,6 +88,11 @@
     <ClInclude Include="..\..\launcher\text.hpp" />
     <ClInclude Include="..\soulspire\echoes_rebrand.hpp" />
     <ClInclude Include="..\soulspire\state.hpp" />
+    <ClInclude Include="..\soulspire\active_soul.hpp" />
+    <ClInclude Include="..\soulspire\item_page_types.hpp" />
+    <ClInclude Include="..\soulspire\json_scan.hpp" />
+    <ClInclude Include="..\soulspire\mastery.hpp" />
+    <ClInclude Include="..\soulspire\item_pages.hpp" />
     <ClInclude Include="..\soulspire\ranged_slots.hpp" />
     <ClInclude Include="..\soulspire\equipment_state.hpp" />
     <ClInclude Include="..\soulspire\packets.hpp" />
