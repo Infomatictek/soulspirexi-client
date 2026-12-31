@@ -2,6 +2,7 @@
 
 #include "../equipment_cells.hpp"
 #include "item_pages_test.hpp"
+#include "mastery_test.hpp"
 #include "../soulspire/packets.hpp"
 #include "../soulspire/ranged_slots.hpp"
 #include "../soulspire/state.hpp"
@@ -676,6 +677,7 @@ inline void check_intercessor_spears()
 inline void check_ranged_equipment()
 {
     check_item_pages();
+    check_mastery();
     check_bow_carry();
     check_bow_transforms();
     check_native_scroll_menu();

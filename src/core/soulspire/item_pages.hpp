@@ -18,6 +18,7 @@ struct Page {
     unsigned level;
     const char* slot;
     const char* text;
+    int damage = -1;
 };
 
 #include "item_pages.inc"

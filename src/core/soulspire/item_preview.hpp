@@ -19,6 +19,7 @@ struct Panel {
     const void* control = nullptr;
     const char* name = nullptr;
     const char* body = nullptr;
+    char extra[256]{};
     char heading[96]{}, footer[64]{};
     int x = 0, y = 0, width = 0, height = 0;
     void draw() const;

@@ -17,6 +17,12 @@ inline void check_item_pages()
         sorted &= p.item >= previous;
         previous = p.item;
         valid &= p.level >= 1 && p.level <= 99 && *p.soul && *p.text && *p.slot;
+        valid &= p.damage >= -32767 && p.damage <= 65535;
+        const bool mastery_slot = string_view(p.slot) == "Main" &&
+            (string_view(p.soul) == "Berserker" || string_view(p.soul) == "Wayfarer" ||
+             string_view(p.soul) == "Conflux" || string_view(p.soul) == "Opportunist");
+        if (!mastery_slot)
+            valid &= p.damage == -1;
         const string_view body(p.text);
         valid &= std::count(body.begin(), body.end(), '\n') < 8;
         for (string_view rest = body; !rest.empty();) {
@@ -50,8 +56,24 @@ inline void check_item_pages()
     check(level(14168, "Wayfarer") == 70 && level(14168, "Oathbreaker") == 70 &&
           level(26190, "Oathbreaker") == 99 && level(10828, "Berserker") == 97 && lookup(18256).size() == 2,
           "Boots, rings, belts and companion ammo have previews");
-    check(lookup(0).empty() && lookup(65535).empty() && lookup(16535).empty(),
-          "Missing items and ordinary Bronze Sword have no extra pages");
+    check(lookup(0).empty() && lookup(65535).empty() && lookup(16640).empty(),
+          "Missing items and ordinary Bronze Axe have no extra pages");
+    const auto find_page = [](std::uint16_t id, string_view soul, string_view slot) -> const Page* {
+        for (const Page& p : lookup(id))
+            if (soul == p.soul && slot == p.slot)
+                return &p;
+        return nullptr;
+    };
+    const Page* bronze_sword = find_page(16535, "Conflux", "Main");
+    const Page* bronze_gaxe = find_page(16704, "Berserker", "Main");
+    const Page* bronze_knuckles = find_page(16385, "Wayfarer", "Main");
+    const Page* bronze_dagger = find_page(16448, "Opportunist", "Main");
+    const Page* br_waist = find_page(10828, "Berserker", "Waist");
+    const Page* way_feet = find_page(14168, "Wayfarer", "Feet");
+    check(bronze_sword && bronze_sword->damage >= 0 && bronze_gaxe && bronze_gaxe->damage >= 0 &&
+          bronze_knuckles && bronze_knuckles->damage >= 0 && bronze_dagger && bronze_dagger->damage >= 0 &&
+          br_waist && br_waist->damage == -1 && way_feet && way_feet->damage == -1,
+          "Mastery weapon pages carry nonnegative base DMG while non-weapon pages default to -1");
     unsigned lv = 99;
     std::uint32_t jobs = 0;
     check(!repurposed(17594, lv, jobs) && lv == 99 && jobs == 0 &&
@@ -112,7 +134,7 @@ inline void check_item_pages()
           "Extended tooltips keep merged augments and append the page indicator");
 
     auto& other = views[1];
-    other.select({16535, 0, 6});
+    other.select({16640, 0, 6});
     const int focus = 1, modal = 2;
     v.cursor.show(&focus, 7);
     other.cursor.show(&focus, 7);

@@ -371,6 +371,7 @@ void EngineState::reset_all()
     local_equip_sub_skill_ = 0;
     equipment_tracker_.clear();
     hud_ = {};
+    mastery_ = {};
     mobs_.clear();
     packets_1ff_ = packets_1fc_ = packets_1fd_ = packets_1fe_ = 0;
     packets_oxhud_ = packets_oxmob_ = packets_oxtal_ = suppressed_chat_frames_ = 0;
@@ -397,6 +398,7 @@ void EngineState::reset_session(std::uint32_t local_character_id)
     hud_.soul_key.clear();
     hud_.kv.clear();
     hud_.updated_ms = 0;
+    mastery_ = {};
     mobs_.clear();
     companions_enabled_.store(false, std::memory_order_release);
     has_active_echoes_.store(false, std::memory_order_release);
@@ -850,6 +852,7 @@ void EngineState::update_live_job_level(std::uint8_t job, std::uint8_t effective
 void EngineState::clear_active_soul(std::string_view reason)
 {
     std::lock_guard lock(mutex_);
+    mastery_ = {};
     active_.branch = 0;
     active_.known = false;
     dynamic_runtime_ = {};
@@ -2019,6 +2022,127 @@ bool EngineState::should_hide_weapon_slot(std::uint32_t actor_id, std::uint32_t 
             return true;
     }
     return false;
+}
+
+bool EngineState::observe_ssma_packet(const std::uint8_t* data, std::size_t length, std::uint64_t now_ms)
+{
+    mastery::Snapshot parsed{};
+    bool cleared = false;
+    if (!mastery::parse_packet(data, length, now_ms, parsed, cleared)) {
+        if (data != nullptr && length >= 8u && std::memcmp(data + 4, "SSMA", 4) == 0) {
+            std::lock_guard lock(mutex_);
+            mastery_ = {};
+        }
+        return false;
+    }
+
+    std::lock_guard lock(mutex_);
+    if (cleared) {
+        mastery_ = {};
+        return true;
+    }
+    if (parsed.unlocked && !parsed.soul_key.empty()) {
+        const auto it = key_to_job_branch_.find(parsed.soul_key);
+        if (it != key_to_job_branch_.end()) {
+            const std::uint8_t reg_job = static_cast<std::uint8_t>((it->second >> 8) & 0xFFu);
+            const std::uint8_t reg_branch = static_cast<std::uint8_t>(it->second & 0xFFu);
+            if (reg_job != parsed.job || reg_branch != parsed.branch) {
+                mastery_ = {};
+                return false;
+            }
+        }
+    }
+    mastery_ = std::move(parsed);
+    return true;
+}
+
+mastery::Validation EngineState::validate_mastery_locked(std::uint64_t now_ms) const
+{
+    std::string_view expected_active_key;
+    if (active_.known && active_.job >= 1u && active_.job <= 22u &&
+        active_.branch >= 1u && active_.branch <= 3u) {
+        const auto& entry = identities_[active_.job][active_.branch];
+        if (entry.present && !entry.key.empty())
+            expected_active_key = entry.key;
+    }
+    bool snap_in_registry = false;
+    std::uint8_t reg_job = 0, reg_branch = 0;
+    if (mastery_.valid && !mastery_.soul_key.empty()) {
+        const auto it = key_to_job_branch_.find(mastery_.soul_key);
+        if (it != key_to_job_branch_.end()) {
+            snap_in_registry = true;
+            reg_job = static_cast<std::uint8_t>((it->second >> 8) & 0xFFu);
+            reg_branch = static_cast<std::uint8_t>(it->second & 0xFFu);
+        }
+    }
+    return mastery::validate(
+        mastery_, now_ms,
+        active_.job, active_.branch, active_.effective_level, active_.known, confirmed_empty_soul_,
+        expected_active_key, snap_in_registry, reg_job, reg_branch,
+        equipment_tracker_.has_observed_equipment(),
+        equipment_tracker_.slot_snapshot(0u),
+        equipment_tracker_.slot_snapshot(1u));
+}
+
+mastery::Snapshot EngineState::mastery_snapshot() const
+{
+    std::lock_guard lock(mutex_);
+    return mastery_;
+}
+
+mastery::Validation EngineState::validate_mastery(std::uint64_t now_ms) const
+{
+    if (!enabled())
+        return {};
+    std::lock_guard lock(mutex_);
+    return validate_mastery_locked(now_ms);
+}
+
+bool EngineState::has_active_mastery_soul() const
+{
+    if (!enabled())
+        return false;
+    std::lock_guard lock(mutex_);
+    return active_.known && active_.effective_level >= 10u &&
+           mastery::is_mastery_soul(active_.job, active_.branch);
+}
+
+std::string EngineState::format_mastery_item_preview(const item_pages::Page& page,
+                                                     const item_pages::Selection& selection,
+                                                     std::uint64_t now_ms) const
+{
+    if (!enabled())
+        return {};
+    std::lock_guard lock(mutex_);
+    const auto val = validate_mastery_locked(now_ms);
+    return mastery::format_item_preview(
+        page, selection, mastery_, val, active_.effective_level,
+        equipment_tracker_.slot_snapshot(0u),
+        equipment_tracker_.slot_snapshot(1u));
+}
+
+std::string EngineState::format_mastery_trait_help(std::uint64_t now_ms, std::string_view base_desc,
+                                                   std::size_t max_chars) const
+{
+    if (!enabled())
+        return {};
+    std::lock_guard lock(mutex_);
+    const auto val = validate_mastery_locked(now_ms);
+    return mastery::format_trait_help(
+        active_.job, active_.branch, active_.effective_level, active_.known,
+        mastery_, val, base_desc, max_chars);
+}
+
+std::string EngineState::format_mastery_spell_help(std::uint16_t spell_id, std::uint64_t now_ms,
+                                                   std::string_view base_desc, std::size_t max_chars) const
+{
+    if (!enabled())
+        return {};
+    std::lock_guard lock(mutex_);
+    const auto val = validate_mastery_locked(now_ms);
+    return mastery::format_spell_help(
+        active_.job, active_.branch, active_.effective_level, active_.known,
+        spell_id, mastery_, val, base_desc, max_chars);
 }
 
 bool EngineState::observe_oxhud_frame(std::string_view payload, std::uint64_t now_ms)

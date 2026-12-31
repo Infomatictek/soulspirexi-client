@@ -184,8 +184,8 @@ void on_incoming(EngineState& st, std::uint16_t id, const std::uint8_t* data, st
         return;
     }
 
-    // 0x1FC (Soulspire HUD Identity SSHD / SSSI peer identity; temporary OXHD/OXSI compat).
-    if (id == 0x1FC && length >= 12) {
+    // 0x1FC (Soulspire HUD Identity SSHD / Mastery SSMA / SSSI peer identity; temporary OXHD/OXSI compat).
+    if (id == 0x1FC && length >= 8) {
         st.note_packet_1fc();
         st.increment_hook_hit("packet_lifecycle");
         if (length >= 16 && (std::memcmp(data + 4, "SSHD", 4) == 0 || std::memcmp(data + 4, "OXHD", 4) == 0)) {
@@ -213,6 +213,8 @@ void on_incoming(EngineState& st, std::uint16_t id, const std::uint8_t* data, st
                     }
                 }
             }
+        } else if (std::memcmp(data + 4, "SSMA", 4) == 0) {
+            st.observe_ssma_packet(data, length, now_ms);
         } else if (length >= 24 && length <= 160 &&
                    (std::memcmp(data + 4, "SSSI", 4) == 0 || std::memcmp(data + 4, "OXSI", 4) == 0)) {
             // Variable-length nearby-player announcement from soulspire_soul_action_peers.

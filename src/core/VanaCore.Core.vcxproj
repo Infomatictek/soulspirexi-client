@@ -698,6 +698,7 @@ exit /b 0</Command>
     <ClInclude Include="soulspire\item_preview.hpp" />
     <ClInclude Include="soulspire\item_pages.hpp" />
     <ClInclude Include="soulspire\item_pages.inc" />
+    <ClInclude Include="soulspire\mastery.hpp" />
     <ClInclude Include="soulspire\levels.hpp" />
     <ClInclude Include="soulspire\status_layout.hpp" />
     <ClInclude Include="soulspire\soulspire.hpp" />

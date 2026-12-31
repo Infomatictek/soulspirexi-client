@@ -10,6 +10,7 @@
 #include <vector>
 
 #include "equipment_state.hpp"
+#include "mastery.hpp"
 
 // SoulspireXI VanaCore-Native Soul State Engine (CLIENT-MODERN-001, Phase A+B).
 //
@@ -438,7 +439,17 @@ public:
                                  std::uint64_t now_ms) const;
     bool is_ranged_only_active() const;
 
-    // Packet-driven HUD / Mob / Soulforge state updates.
+    // Packet-driven HUD / Mob / Soulforge / Mastery state updates.
+    bool observe_ssma_packet(const std::uint8_t* data, std::size_t length, std::uint64_t now_ms);
+    mastery::Snapshot mastery_snapshot() const;
+    mastery::Validation validate_mastery(std::uint64_t now_ms) const;
+    bool has_active_mastery_soul() const;
+    std::string format_mastery_item_preview(const item_pages::Page& page, const item_pages::Selection& selection,
+                                            std::uint64_t now_ms) const;
+    std::string format_mastery_trait_help(std::uint64_t now_ms, std::string_view base_desc, std::size_t max_chars) const;
+    std::string format_mastery_spell_help(std::uint16_t spell_id, std::uint64_t now_ms,
+                                          std::string_view base_desc, std::size_t max_chars) const;
+
     bool observe_oxhud_frame(std::string_view payload, std::uint64_t now_ms);
     bool observe_oxbst_frame(std::string_view payload, std::uint64_t now_ms);
     bool observe_oxmob_frame(std::string_view payload, std::uint64_t now_ms);
@@ -465,6 +476,7 @@ public:
 
 private:
     bool allows_equipment_slot_locked(std::uint32_t slot, std::uint16_t item) const;
+    mastery::Validation validate_mastery_locked(std::uint64_t now_ms) const;
     static std::uint64_t make_action_key(std::uint8_t job, std::uint8_t branch, ActionKind kind, std::uint16_t id) noexcept;
 
     std::atomic<bool> enabled_{false};
@@ -524,6 +536,7 @@ private:
     EquipmentTracker equipment_tracker_{};
 
     HudSnapshot hud_{};
+    mastery::Snapshot mastery_{};
     std::unordered_map<std::uint32_t, MobStatusSnapshot> mobs_;
 
     std::uint32_t packets_1ff_ = 0;

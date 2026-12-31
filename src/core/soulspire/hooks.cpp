@@ -401,7 +401,17 @@ const char* __stdcall resolve_magic_desc(std::int32_t spell_id) noexcept
     if (spell_id < 0 || spell_id > 1023)
         return nullptr;
     ActionRecord rec{};
-    if (!engine().lookup_action(ActionKind::Spell, static_cast<std::uint16_t>(spell_id), rec) || rec.description.empty())
+    const bool has_action = engine().lookup_action(ActionKind::Spell, static_cast<std::uint16_t>(spell_id), rec);
+    const std::string mastery_desc = engine().format_mastery_spell_help(
+        static_cast<std::uint16_t>(spell_id), GetTickCount64(),
+        has_action ? std::string_view(rec.description) : std::string_view{},
+        kHelpWindDescMaxChars);
+    if (!mastery_desc.empty()) {
+        std::snprintf(g_tls_desc, sizeof(g_tls_desc), "%s", mastery_desc.c_str());
+        engine().increment_hook_hit("magic_desc");
+        return g_tls_desc;
+    }
+    if (!has_action || rec.description.empty())
         return nullptr;
     const std::string fmt = format_action_description(rec.description, kHelpWindDescMaxChars);
     std::snprintf(g_tls_desc, sizeof(g_tls_desc), "%s", fmt.c_str());
@@ -432,12 +442,19 @@ const char* __stdcall resolve_ability_row(std::int32_t ability_id) noexcept
     if (ability_id < 0 || ability_id > 2047)
         return nullptr;
     ActionRecord rec{};
-    if (!engine().lookup_action(kind_for_ability(ability_id), static_cast<std::uint16_t>(ability_id), rec) || rec.name.empty())
-        return nullptr;
-    const std::string compacted = compact_action_row_name(rec.name, engine().action_row_limit());
-    std::snprintf(g_tls_row, sizeof(g_tls_row), "%s", compacted.c_str());
-    engine().increment_hook_hit("ability_row_name");
-    return g_tls_row;
+    if (engine().lookup_action(kind_for_ability(ability_id), static_cast<std::uint16_t>(ability_id), rec) && !rec.name.empty()) {
+        const std::string compacted = compact_action_row_name(rec.name, engine().action_row_limit());
+        std::snprintf(g_tls_row, sizeof(g_tls_row), "%s", compacted.c_str());
+        engine().increment_hook_hit("ability_row_name");
+        return g_tls_row;
+    }
+    if (ability_id == mastery::kTraitActionId && engine().has_active_mastery_soul()) {
+        const std::string compacted = compact_action_row_name(mastery::kTraitDefaultName, engine().action_row_limit());
+        std::snprintf(g_tls_row, sizeof(g_tls_row), "%s", compacted.c_str());
+        engine().increment_hook_hit("ability_row_name");
+        return g_tls_row;
+    }
+    return nullptr;
 }
 
 const char* __stdcall resolve_ability_target(std::int32_t ability_id) noexcept
@@ -445,11 +462,17 @@ const char* __stdcall resolve_ability_target(std::int32_t ability_id) noexcept
     if (ability_id < 0 || ability_id > 2047)
         return nullptr;
     ActionRecord rec{};
-    if (!engine().lookup_action(kind_for_ability(ability_id), static_cast<std::uint16_t>(ability_id), rec) || rec.name.empty())
-        return nullptr;
-    std::snprintf(g_tls_name, sizeof(g_tls_name), "%s", rec.name.c_str());
-    engine().increment_hook_hit("ability_target");
-    return g_tls_name;
+    if (engine().lookup_action(kind_for_ability(ability_id), static_cast<std::uint16_t>(ability_id), rec) && !rec.name.empty()) {
+        std::snprintf(g_tls_name, sizeof(g_tls_name), "%s", rec.name.c_str());
+        engine().increment_hook_hit("ability_target");
+        return g_tls_name;
+    }
+    if (ability_id == mastery::kTraitActionId && engine().has_active_mastery_soul()) {
+        std::snprintf(g_tls_name, sizeof(g_tls_name), "%s", mastery::kTraitDefaultName);
+        engine().increment_hook_hit("ability_target");
+        return g_tls_name;
+    }
+    return nullptr;
 }
 
 const char* __stdcall resolve_ability_desc(std::int32_t ability_id) noexcept
@@ -457,7 +480,19 @@ const char* __stdcall resolve_ability_desc(std::int32_t ability_id) noexcept
     if (ability_id < 0 || ability_id > 2047)
         return nullptr;
     ActionRecord rec{};
-    if (!engine().lookup_action(kind_for_ability(ability_id), static_cast<std::uint16_t>(ability_id), rec) || rec.description.empty())
+    const bool has_action = engine().lookup_action(kind_for_ability(ability_id), static_cast<std::uint16_t>(ability_id), rec);
+    if (ability_id == mastery::kTraitActionId) {
+        const std::string trait_desc = engine().format_mastery_trait_help(
+            GetTickCount64(),
+            has_action ? std::string_view(rec.description) : std::string_view{},
+            kHelpWindDescMaxChars);
+        if (!trait_desc.empty()) {
+            std::snprintf(g_tls_desc, sizeof(g_tls_desc), "%s", trait_desc.c_str());
+            engine().increment_hook_hit("ability_desc");
+            return g_tls_desc;
+        }
+    }
+    if (!has_action || rec.description.empty())
         return nullptr;
     const std::string fmt = format_action_description(rec.description, kHelpWindDescMaxChars);
     std::snprintf(g_tls_desc, sizeof(g_tls_desc), "%s", fmt.c_str());

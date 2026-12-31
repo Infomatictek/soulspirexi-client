@@ -193,20 +193,28 @@ static Panel inspect_live(const void* control)
     int l, t, r, b;
     if (!uispace::area(l, t, r, b))
         return panel;
+    if (const auto mastery_extra = engine().format_mastery_item_preview(page, v->cursor.selection, GetTickCount64());
+        !mastery_extra.empty()) {
+        std::snprintf(panel.extra, sizeof(panel.extra), "%s", mastery_extra.c_str());
+    }
+    int lines = 1 + static_cast<int>(std::count(page.text, page.text + std::strlen(page.text), '\n'));
+    if (panel.extra[0] != '\0') {
+        lines += 1 + static_cast<int>(std::count(panel.extra, panel.extra + std::strlen(panel.extra), '\n'));
+    }
+    const int needed_height = 64 + 16 * lines;
     double scale = 1, ox = 0, oy = 0;
     // At extreme HUD scales a whole preview may no longer fit. In that
     // case fall back to the normal menu scale instead of hiding the page.
     if (hudwin::scaled(control, scale, ox, oy) && scale > 0 &&
-        r - l >= 366 * scale && b - t >= 192 * scale) {
+        r - l >= 366 * scale && b - t >= std::max(192, needed_height) * scale) {
         panel.control = control;
         l = static_cast<int>(ox + (l - ox) / scale);
         r = static_cast<int>(ox + (r - ox) / scale);
         t = static_cast<int>(oy + (t - oy) / scale);
         b = static_cast<int>(oy + (b - oy) / scale);
     }
-    const int lines = 1 + static_cast<int>(std::count(page.text, page.text + std::strlen(page.text), '\n'));
     panel.width = std::min(366, r - l);
-    panel.height = 64 + 16 * lines;
+    panel.height = needed_height;
     if (panel.width < 300 || panel.height > b - t || bottom <= top || right <= left)
         return {};
     const auto* layout = field<const char*>(control, 4);
@@ -263,6 +271,17 @@ void Panel::draw() const
     text(x + 10, y + 5, name ? name : "Equipment", white);
     text(x + 10, y + 23, heading, gold);
     int top = y + 41;
+    if (extra[0] != '\0') {
+        bool first_line = true;
+        for (std::string_view rest(extra); !rest.empty(); top += 16) {
+            const auto line = rest.substr(0, rest.find('\n'));
+            char buf[64]{};
+            std::memcpy(buf, line.data(), std::min(line.size(), sizeof buf - 1));
+            text(x + 10, top, buf, first_line ? gold : white);
+            first_line = false;
+            rest.remove_prefix(std::min(rest.size(), line.size() + 1));
+        }
+    }
     for (std::string_view rest(body); !rest.empty(); top += 16) {
         const auto line = rest.substr(0, rest.find('\n'));
         char buf[64]{};
