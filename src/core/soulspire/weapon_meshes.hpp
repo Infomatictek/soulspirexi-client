@@ -239,6 +239,16 @@ struct HolsteredCrossCache {
 
     std::uint64_t stable_since = 0, last_sample = 0;
 
+    bool update_bones(const std::uint32_t* current, std::size_t count) noexcept
+    {
+        if (count == bone_count && std::equal(current, current + count, bones))
+            return false;
+        *this = {};
+        bone_count = count;
+        std::copy_n(current, count, bones);
+        return true;
+    }
+
     void sample_standard(const float* rel_b0, const float* shaft_b0,
                          const float (&inst_x)[kMaxSavedWeaponBones][16]) noexcept
     {
@@ -268,8 +278,8 @@ struct HolsteredCrossCache {
                 settle_frames = 0u;
             }
         }
-        std::memcpy(last_rel_b0, rel_b0, sizeof(rel_b0));
-        std::memcpy(last_shaft_b0, shaft_b0, sizeof(shaft_b0));
+        std::memcpy(last_rel_b0, rel_b0, sizeof(last_rel_b0));
+        std::memcpy(last_shaft_b0, shaft_b0, sizeof(last_shaft_b0));
     }
 
     // Compare against the start of a real time interval. A 30 Hz pose

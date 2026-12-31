@@ -2277,28 +2277,16 @@ bool compute_crossed_back_weapon_matrix(const float* main_mat, const float* basi
         }
     }
 
-    // Measure the in-plane diagonal angle `alpha = atan2(sx, sy)` of the downward-oriented shaft
-    // and rotate ALL 3 weapon basis rows strictly in-plane around `k` by `theta = clamp(2*alpha, +-70 deg)`.
-    // Because the rotation axis is `k` (Back normal), the Back-depth component of ALL 3 rows is
-    // 100% preserved — eliminating side-view V-flare and forward head-clipping across weapon models.
-    const float* shaft_row = main_mat + (shaft_idx * 4);
-    float s[3] = {shaft_row[0], shaft_row[1], shaft_row[2]};
-    if (dot3(s, uy) < 0.0f) {
-        s[0] = -s[0];
-        s[1] = -s[1];
-        s[2] = -s[2];
-    }
-    const float sx = dot3(s, ux);
-    const float sy = dot3(s, uy);
+    // Orient the shaft down before reflecting its in-plane angle.
+    const float* shaft = main_mat + shaft_idx * 4;
+    const float sx = dot3(shaft, ux) * (dot3(shaft, uy) < 0.f ? -1.f : 1.f);
+    const float sy = best_abs_y;
     // The Elvaan rigs can carry the main axe at 42–43 degrees.
     const float max_angle = (pivot ? 115.f : 70.f) * 3.14159265358979323846f / 180.f;
     float theta = pivot ? pivot->radians : 2.0f * std::atan2(sx, sy);
     if (!std::isfinite(theta))
         return false;
-    if (theta > max_angle)
-        theta = max_angle;
-    else if (theta < -max_angle)
-        theta = -max_angle;
+    theta = std::clamp(theta, -max_angle, max_angle);
     const float cos_t = std::cos(theta);
     const float sin_t = std::sin(theta);
     const float one_minus_c = 1.0f - cos_t;

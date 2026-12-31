@@ -2027,21 +2027,7 @@ void soul_pre_mesh_draw_swap_impl(void* model_part, void* mesh, bool hidden = fa
 
         HolsteredCrossCache cache{};
         const bool have_cache_entry = load_sub_offhand_holstered_cache(model_part, mesh, cache);
-        bool cache_dirty = false;
-        if (have_cache_entry) {
-            bool bones_match = (cache.bone_count == target_count);
-            for (std::size_t i = 0; bones_match && i < target_count; ++i) {
-                if (cache.bones[i] != target_bones[i])
-                    bones_match = false;
-            }
-            if (!bones_match) {
-                cache = {};
-                cache.bone_count = target_count;
-                for (std::size_t i = 0; i < target_count; ++i)
-                    cache.bones[i] = target_bones[i];
-                cache_dirty = true;
-            }
-        }
+        bool cache_dirty = have_cache_entry && cache.update_bones(target_bones, target_count);
 
         BackCrossPivot pivot{};
         const auto* fit = have_pose && !cache.locked && rel_b0[2] > .03f
