@@ -1,13 +1,13 @@
 -- Local appearance test. No outgoing packets. Restore the camera on exit.
 addon.name = 'naul'
 addon.author = 'SoulspireXI'
-addon.version = '1.2'
+addon.version = '1.2.1'
 addon.desc = 'Preview Naul with /naul on, /naul up, /naul down and /naul off.'
 
 local zoneIn, zoneOut, appearance = 10, 11, 81
 local naul = string.char(0x4F, 0x09) -- model 2383
 local monster = string.char(255, 255)
-local original, owner, wanted, retry
+local original, owner, wanted, retry, beforeRequest
 local lift, distance = { roam = 45, lock = 4 }, 2.15
 local sides = { left = -20, center = 0, right = 20 }
 local side = 'center'
@@ -31,6 +31,10 @@ end
 
 local function offset(axis)
     return number('offset.' .. axis, 0, -45, 45)
+end
+
+local function clampOffset(value)
+    return math.max(-45, math.min(45, value))
 end
 
 local function camera(active)
@@ -64,9 +68,9 @@ local function camera(active)
     -- VanaCore rereads settings on the next frame after a zoom change.
     local key = mode()
     local shift = key == 'lock' and sides[side] or 0
-    vana.camera.preview('offset.x', math.max(-45, math.min(45, view.x + shift)))
-    vana.camera.preview('offset.y', math.max(-45, math.min(45, view.y + lift[key])))
-    vana.camera.preview('battle.distance', math.min(10, view.distance * distance))
+    vana.camera.preview('offset.x', clampOffset(view.x + shift))
+    vana.camera.preview('offset.y', clampOffset(view.y + lift[key]))
+    vana.camera.preview('battle.distance', math.max(0.1, math.min(10, view.distance * distance)))
 end
 
 local function clear()
@@ -87,15 +91,15 @@ local function current()
     local a, b, c, d = login:byte(5, 8)
     if a + 256 * (b + 256 * (c + 256 * d)) ~= vana.game.self() then return end
     local packet, at = vana.packets.last(true, appearance)
-    if packet and at and at > entered then return packet:sub(5, 22), packet:sub(23, 24) end
-    return login:sub(69, 86)
+    if packet and at and at > entered then return packet:sub(5, 22), packet:sub(23, 24), at end
+    return login:sub(69, 86), nil, entered
 end
 
 local function start()
     if wanted then return end
     local id, _, _, _, _, _, status = vana.game.self()
     if not id or (status ~= 0 and status ~= 1) then return say('Stand or engage first.') end
-    local look, tag = current()
+    local look, tag, at = current()
     if tag == 'N+' then
         -- Off followed by on before the restore reaches the game.
         if not original or id ~= owner then
@@ -107,6 +111,9 @@ local function start()
     if not look or #look ~= 18 or look:byte(2) < 1 or look:byte(2) > 8 or look:sub(17) == monster then
         return say('Waiting for your normal player appearance.')
     end
+    -- VanaCore timestamps each delivered packet monotonically. The previous
+    -- preview can still be cached when off and on are pressed in one frame.
+    beforeRequest = at
     original, owner, wanted, retry = look, id, true, nil
     show(naul .. look:sub(3, 16) .. monster, 'N+')
     say('Naul requested. Adjust with /naul up or /naul down.')
@@ -129,8 +136,13 @@ vana.events.on('command', function(e)
         stop()
     elseif wanted and (arg == 'up' or arg == 'down') then
         local key = mode()
-        lift[key] = math.max(-45, math.min(45, lift[key] + (arg == 'up' and 5 or -5)))
-        say(key .. ' adjustment ' .. lift[key] .. '%')
+        -- Step from the visible position, even if the saved offset plus
+        -- our default was already outside the game's display range.
+        local base = view and view.y or offset('y')
+        local height = clampOffset(base + lift[key])
+        height = clampOffset(height + (arg == 'up' and 5 or -5))
+        lift[key] = height - base
+        say(key .. ' position ' .. height .. '%')
     elseif wanted and sides[arg] then
         side = arg
         say('Lock-on position ' .. side)
@@ -153,7 +165,9 @@ vana.events.on('packet_in', function(e)
             if e.blocked then clear() end
         elseif tag == 'N-' then
             local _, last = current()
-            if wanted or last ~= 'N+' then return true end
+            -- A fresh N+ can still be delayed or blocked. Deliver the queued
+            -- restore first so a rejected restart cannot leave the old model.
+            if last ~= 'N+' then return true end
             if e.blocked then say('Restore blocked. Try /naul off again.') end
         end
     end
@@ -165,8 +179,8 @@ vana.events.on('present', function()
         if view then
             camera(true)
         else
-            local _, tag = current()
-            if tag == 'N+' then camera(true) end
+            local _, tag, at = current()
+            if tag == 'N+' and at > beforeRequest then camera(true) end
         end
     end
     if retry then

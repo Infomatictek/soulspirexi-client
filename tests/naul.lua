@@ -42,7 +42,7 @@ local function load() dofile('addons/vanacore/naul/naul.lua') end
 local function command(arg)
     assert(events.command({ command = '  /naul ' .. arg }))
 end
-local function flush(full, blocked)
+local function flush(full, blocked, onlyOne)
     while queue[1] do
         local data = queue[1]
         local deny = events.packet_in({ injected = true, id = 81, data = data, blocked = blocked })
@@ -52,6 +52,7 @@ local function flush(full, blocked)
             seen[#seen + 1] = data:sub(5, 22)
         end
         table.remove(queue, 1)
+        if onlyOne then return end
     end
 end
 local function login(race)
@@ -80,6 +81,12 @@ local current = '\2\5abcdefghijklmnop'
 remember(81, 'head' .. current .. '\0\0')
 roundtrip()
 assert(camera['offset.y'] == 42 and settings.zoom == 'distance')
+command('up')
+events.present()
+assert(camera['offset.y'] == 45, 'cannot reach the ceiling with a negative base')
+command('down')
+events.present()
+assert(camera['offset.y'] == 40)
 locked = true
 events.present()
 assert(camera['offset.y'] == 1 and math.abs(camera['battle.distance'] - 2.58) < 0.001)
@@ -96,20 +103,48 @@ assert(camera['offset.y'] == 6 and math.abs(camera['battle.distance'] - 2.76) < 
 locked = false
 events.present()
 assert(camera['offset.x'] == 0)
-assert(camera['offset.y'] == 42)
+assert(camera['offset.y'] == 40)
+locked = true
+events.present()
+assert(camera['offset.x'] == 20)
 command('off')
-roundtrip()
+local writeCount = writes
+command('on')
+events.present()
+assert(writes == writeCount, 'stale Naul packet enabled zoom before delivery')
+flush(true)
+events.present()
+assert(writes == writeCount, 'buffer-full retry enabled zoom')
+flush()
+events.present()
+assert(settings.zoom == 'distance' and camera['offset.x'] == 20)
 events.unload()
+assert(settings.zoom == nil and camera['offset.x'] == 0 and camera['offset.y'] == -3)
+locked = false
 load()
 command('on')
 flush()
 events.present()
 flush()
+events.present()
+assert(settings.zoom == 'distance' and camera['offset.y'] == 42)
 assert(seen[#seen] == '\79\9abcdefghijklmn\255\255')
 command('off')
 flush()
 assert(seen[#seen] == current and settings.zoom == nil)
-assert(camera['offset.y'] == -3 and camera['battle.distance'] == 1.2)
+assert(camera['offset.x'] == 0 and camera['offset.y'] == -3 and camera['battle.distance'] == 1.2)
+-- If the new request is rejected after a rapid restart, the old
+-- restore must have been delivered and zoom must stay off.
+roundtrip()
+command('off')
+command('on')
+local stopped = writes
+events.present()
+flush(false, false, true)
+assert(seen[#seen] == current)
+flush(false, true)
+events.present()
+assert(writes == stopped and settings.zoom == nil)
 local n, before = #seen, writes
 command('on')
 command('off')
@@ -145,9 +180,9 @@ noTarget = true
 roundtrip()
 settings['offset.x'] = '-8'
 settings['offset.y'], settings['battle.distance'], settings.zoom = '12', '2', '0'
-camera['offset.y'], camera['battle.distance'] = 12, 2
+camera['offset.x'], camera['offset.y'], camera['battle.distance'] = -8, 12, 2
 events.present()
-assert(camera['offset.y'] == 42 and math.abs(camera['battle.distance'] - 2.58) < 0.001)
+assert(camera['offset.x'] == 0 and camera['offset.y'] == 42 and math.abs(camera['battle.distance'] - 2.58) < 0.001)
 command('off')
 flush()
 assert(camera['offset.x'] == -8 and camera['offset.y'] == 12 and camera['battle.distance'] == 2 and settings.zoom == '0')
@@ -175,6 +210,48 @@ settings.zoom = 'on'
 command('off')
 flush()
 assert(settings.zoom == 'on')
+-- A positive base starts at the ceiling. Down must work immediately.
+noTarget, locked = false, false
+for _, key in ipairs({10, 11, 81}) do
+    load()
+    login(1)
+    settings.zoom = 'game'
+    settings['offset.x'], settings['offset.y'] = '30', '20'
+    settings['battle.distance'] = '6'
+    roundtrip()
+    assert(camera['offset.y'] == 45 and camera['battle.distance'] == 10)
+    command('down')
+    command('right')
+    events.present()
+    assert(camera['offset.y'] == 40 and camera['offset.x'] == 30)
+    locked = true
+    events.present()
+    assert(camera['offset.x'] == 45 and camera['offset.y'] == 24)
+    events.packet_in({id = key})
+    assert(settings.zoom == 'game' and camera['offset.x'] == 30)
+    assert(camera['offset.y'] == 20 and camera['battle.distance'] == 6)
+    locked = false
+end
+load()
+login(1)
+settings['offset.x'], settings['offset.y'], settings['battle.distance'] = '-46', '-20', '0.1'
+roundtrip()
+for i = 1, 4 do
+    command('up')
+    events.present()
+    assert(camera['offset.y'] == 25 + 5 * i)
+end
+for _ = 1, 12 do command('near') end
+events.present()
+assert(camera['offset.x'] == 0 and camera['battle.distance'] == 0.1)
+denyWrite = true
+local message, oldPrint = nil, print
+print = function(text) message = text end
+command('off')
+print = oldPrint
+assert(message and message:find('Restore failed', 1, true))
+denyWrite = false
+flush()
 status = 2
 command('on')
 status, id = 0, 42
