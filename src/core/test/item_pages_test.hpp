@@ -1,5 +1,6 @@
 #pragma once
 
+#include "../listtext.hpp"
 #include "../soulspire/item_pages.hpp"
 #include "../soulspire/ranged_slots.hpp"
 
@@ -136,6 +137,39 @@ inline void check_item_pages()
           turn() && v.cursor.page == 1 && !other.cursor.native &&
           turn() && v.cursor.page == 2 && turn() && !v.cursor.page && !v.cursor.native && !other.cursor.native,
           "Two versus three native pages show all overflow, then both Soul pages, then both bases");
+    // The equipped pane keeps the same item across row and focus changes.
+    // Exercise the native page byte, including the ordinary comparison item.
+    const auto equipped = other.cursor.selection;
+    const auto reset_comparison = [&](auto reset) {
+        View pair[2] = {v, other};
+        auto& pane = pair[1];
+        char game_page = 0;
+        if (!turn_visible(pair, &focus, 7, "equip"))
+            return false;
+        pane.sync_native(game_page);
+        if (game_page != 1)
+            return false;
+        reset(pane);
+        pane.sync_native(game_page);
+        if (game_page != 0 || pane.cursor.selection != equipped || pane.cursor.paired)
+            return false;
+        game_page = 1; // a later, ordinary native flip belongs to the game
+        pane.sync_native(game_page);
+        return game_page == 1;
+    };
+    check(reset_comparison([&](View& pane) { pane.cursor.show(&focus, 8); }),
+          "Changing the highlighted row restores the equipped pane's native page");
+    check(reset_comparison([&](View& pane) { pane.cursor.show(&modal, 7); }),
+          "Moving focus restores a paired native overflow page");
+    check(reset_comparison([](View& pane) {
+        pane.cursor.frame();
+        pane.cursor.frame();
+    }), "A hidden comparison resets the native page once on reopening");
+    check(reset_comparison([&](View& pane) {
+        auto shorter = raw;
+        shorter[24] = item_pages::empty;
+        pane.prepare(shorter.data(), false, 12);
+    }), "Shrinking three native pages to two returns to base even when the old page still fits");
     other.prepare(raw.data(), true, 36);
     v.select({18798, 1, 3});
     v.native_count = 2;
@@ -172,6 +206,16 @@ inline void check_item_pages()
     const auto stacked = item_pages::place(short_box, {0, 0, 640, 480}, 366, 192, false, anchored);
     check(!beside.overlaps(anchored) && !stacked.overlaps(anchored) && stacked.top >= 0 && beside.right <= 800,
           "Keep adjacent and stacked previews inside the available menu area");
+    short clip[4] = {100, 80, 466, 240};
+    vanacore::listtext::PanelScale{}.apply(clip);
+    check(clip[0] == 100 && clip[1] == 80 && clip[2] == 466 && clip[3] == 240,
+          "Unscaled previews and Soul Levels keep the original clipping bounds");
+    vanacore::listtext::PanelScale{1.5f, 20, 40}.apply(clip);
+    check(clip[0] == 140 && clip[1] == 100 && clip[2] == 689 && clip[3] == 340,
+          "At 150 percent the True Font clip follows the frame about its HUD anchor");
+    vanacore::listtext::PanelScale{0.5f, 140, 340}.apply(clip);
+    check(clip[0] == 140 && clip[1] == 220 && clip[2] == 415 && clip[3] == 340,
+          "A reduced preview retains its bottom anchor and rounds partial pixels");
     View slots[4]{};
     char keys[6]{};
     for (int i = 0; i < 4; ++i) {

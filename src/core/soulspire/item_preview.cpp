@@ -102,6 +102,8 @@ bool rebuild(const char* details, std::uint8_t* rows, char& native_page)
         return false;
     View* v = find(details);
     if (rows[0] != 1) {
+        if (v && v->paired_overflow)
+            native_page = 0;
         if (v)
             *v = {};
         return false;
@@ -110,10 +112,7 @@ bool rebuild(const char* details, std::uint8_t* rows, char& native_page)
         v = item_pages::acquire(views, details);
     if (!v)
         return false;
-    const bool paired = v->cursor.paired;
     const bool changed = v->select(selected(details));
-    if (changed && paired)
-        native_page = 0;
     if (v->pages.empty())
         return false;
     if (changed)
@@ -137,8 +136,7 @@ void prepared(const char* details, std::uint8_t* rows, bool merged, unsigned lim
         v->prepare(rows, merged, limit);
         // Apply the shared turn only inside the game's own per-item callback.
         // Never write to a cached comparison window between callbacks.
-        if (v->cursor.paired)
-            native_page = static_cast<char>(v->cursor.native);
+        v->sync_native(native_page);
     }
 }
 
@@ -165,17 +163,26 @@ static Panel inspect_live(const void* control)
     Panel panel;
     if (!ready || gameui::veiled(control))
         return panel;
-    const auto* details = field<const char*>(control, 0x0c);
+    auto* details = field<char*>(control, 0x0c);
     auto* v = details ? find(details) : nullptr;
     if (!v)
         return panel;
     if (field<int>(control, 0x10) == 0xe || selected(details) != v->cursor.selection) {
-        *v = {};
+        // Leave a pending reset for the next live rebuild. Never write to
+        // the game object while its window is closing.
+        v->cursor = {};
+        v->pages = {};
+        if (!v->paired_overflow)
+            *v = {};
         return panel;
     }
     const auto* manager = hudwin::manager();
     const auto* focus = manager ? field<const char*>(manager, 0x54) : nullptr;
     v->cursor.show(focus, focus ? field<short>(focus, 0x4c) : -1);
+    // Focus and row changes can arrive after the table was prepared. Reset
+    // the equipped pane before its draw, even when its item did not change.
+    if (!v->cursor.paired && v->paired_overflow)
+        v->sync_native(details[0x380]);
     const int left = field<short>(control, 0x3a), top = field<short>(control, 0x3c);
     const int right = field<short>(control, 0x3e), bottom = field<short>(control, 0x40);
     v->bounds = {left, top, right, bottom};
@@ -240,10 +247,16 @@ void Panel::draw() const
 {
     if (!body)
         return;
-    const short bounds[] = {static_cast<short>(x), static_cast<short>(y),
-                            static_cast<short>(x + width), static_cast<short>(y + height)};
-    const listtext::Window window(bounds);
+    short bounds[] = {static_cast<short>(x), static_cast<short>(y),
+                      static_cast<short>(x + width), static_cast<short>(y + height)};
     const hudwin::Scaled scaled(control);
+    listtext::PanelScale transform;
+    double scale = 1, ox = 0, oy = 0;
+    if (control && hudwin::scaled(control, scale, ox, oy)) {
+        transform = {static_cast<float>(scale), static_cast<float>(ox), static_cast<float>(oy)};
+        transform.apply(bounds);
+    }
+    const listtext::Window window(bounds, transform);
     const menu_draw::Frame box{width, height, 1};
     vanacore_gfx_window_drawing(1);
     frame(&box, x, y, 1.0f, 1.0f, white, 0, 0);

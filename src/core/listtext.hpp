@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cmath>
 #include <cstdint>
 #include <string>
 
@@ -48,14 +49,29 @@ bool wanted();
 // The Equipment slots' True Font is on: the slot names are VanaCore's own text (itemslot.cpp's picture hook is wanted for it)
 bool equip_wanted();
 
+// An independent panel can borrow a native window's HUD scale. Save the
+// transform with its clipping rectangle so deferred True Font runs use the
+// same anchor even after the native window closes.
+struct PanelScale {
+    float factor = 1.0f, ox = 0, oy = 0;
+
+    void apply(short (&bounds)[4]) const
+    {
+        for (unsigned i = 0; i < 4; ++i) {
+            const float origin = (i % 2) ? oy : ox;
+            bounds[i] = static_cast<short>(std::lround(origin + (bounds[i] - origin) * factor));
+        }
+    }
+};
+
 // Around the game's drawing of a window (chat.cpp's window draw), its layout (a window's +4; null none): every window drawn is
 // noted with its rectangle, in the order they're drawn (what's drawn later is over what's earlier), an item list's ("menu
 // inventor", "mnstorag", "itmstora", "bank") has the names printed in it taken, and the Equipment window ("menu    equip   ")
 // has its squares and icons noted
 struct Window {
     Window(const void* window, const char* layout, bool suppress = false);
-    // An independent game-drawn panel with no window controller.
-    explicit Window(const short (&bounds)[4]);
+    // Independent panel. Bounds are already in scaled menu coordinates.
+    explicit Window(const short (&bounds)[4], PanelScale scale = {});
     ~Window();
     Window(const Window&) = delete;
     Window& operator=(const Window&) = delete;

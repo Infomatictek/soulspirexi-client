@@ -251,6 +251,18 @@ struct View {
     std::span<const Page> pages;
     unsigned lines = 20;
     unsigned native_count = 1;
+    // This survives a cursor reset until the live item callback can undo
+    // the native overflow page we selected for a comparison.
+    bool paired_overflow = false;
+
+    void sync_native(char& native_page)
+    {
+        if (cursor.paired)
+            native_page = static_cast<char>(cursor.native);
+        else if (paired_overflow)
+            native_page = 0;
+        paired_overflow = cursor.paired && cursor.native != 0;
+    }
 
     bool select(Selection next)
     {

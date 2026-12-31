@@ -67,6 +67,7 @@ constexpr float kFitLeast = 0.8f;
 struct Placed {
     const void* window;
     short rect[4];
+    PanelScale panel; // only for independent panels (window == nullptr)
 };
 struct Text {
     const void* window; // the list's
@@ -720,14 +721,14 @@ Window::Window(const void* window, const char* layout, bool suppress)
     }
 }
 
-Window::Window(const short (&bounds)[4]) : Window(nullptr, nullptr)
+Window::Window(const short (&bounds)[4], PanelScale scale) : Window(nullptr, nullptr)
 {
-    // No controller to re-read in ~Window or to scale in keep_run. The
-    // panel still clips earlier text, and later windows clip its own text.
+    // The explicit panel bounds survive ~Window. No native rectangle is re-read.
     if (g_window_count == kWindowsMost)
         return;
     Placed& placed = g_windows[g_window_count];
     placed.window = nullptr;
+    placed.panel = scale;
     std::memcpy(placed.rect, bounds, sizeof bounds);
     g_cur = g_window_count++;
 }
@@ -872,11 +873,19 @@ bool keep_run(const Run& run, const std::wstring& text)
     KeptRun& k = g_runs[g_run_count++];
     k.run = run;
     k.run.s = run.s > 0.0f ? run.s : 1.0f;
-    k.own = g_windows[run.index].window == &g_run_mark;
-    double ws = 1.0, ox = 0.0, oy = 0.0;
-    const void* window = g_windows[run.index].window;
-    const bool scaled = window && !k.own && hudwin::scaled(window, ws, ox, oy);
-    k.ws = scaled ? static_cast<float>(ws) : 1.0f, k.ox = static_cast<float>(ox), k.oy = static_cast<float>(oy);
+    const auto& placed = g_windows[run.index];
+    k.own = placed.window == &g_run_mark;
+    if (!placed.window) {
+        k.ws = placed.panel.factor;
+        k.ox = placed.panel.ox;
+        k.oy = placed.panel.oy;
+    } else {
+        double ws = 1.0, ox = 0.0, oy = 0.0;
+        const bool scaled = !k.own && hudwin::scaled(placed.window, ws, ox, oy);
+        k.ws = scaled ? static_cast<float>(ws) : 1.0f;
+        k.ox = static_cast<float>(ox);
+        k.oy = static_cast<float>(oy);
+    }
     k.n = std::min(text.size(), kRunLetters);
     std::copy_n(text.data(), k.n, k.text);
     g_when = GetTickCount();
