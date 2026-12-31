@@ -1,14 +1,16 @@
 -- Local appearance test. No outgoing packets. Restore the camera on exit.
 addon.name = 'naul'
 addon.author = 'SoulspireXI'
-addon.version = '1.1'
+addon.version = '1.2'
 addon.desc = 'Preview Naul with /naul on, /naul up, /naul down and /naul off.'
 
 local zoneIn, zoneOut, appearance = 10, 11, 81
 local naul = string.char(0x4F, 0x09) -- model 2383
 local monster = string.char(255, 255)
 local original, owner, wanted, retry
-local lift, distance = { roam = 22, lock = 4 }, 1.55
+local lift, distance = { roam = 45, lock = 4 }, 2.15
+local sides = { left = -20, center = 0, right = 20 }
+local side = 'center'
 local view
 
 local function say(message)
@@ -20,15 +22,28 @@ local function mode()
     return target and target.locked and 'lock' or 'roam'
 end
 
+-- Match VanaCore's fallback for invalid or out-of-range camera settings.
+local function number(key, default, low, high)
+    local value = tonumber(vana.config.get('camera', key, ''))
+    if value and value >= low and value <= high then return value end
+    return default
+end
+
+local function offset(axis)
+    return number('offset.' .. axis, 0, -45, 45)
+end
+
 local function camera(active)
     if not vana.camera or not vana.camera.preview then return end
     local get, set = vana.config.get, vana.config.set
     if not active then
         if not view then return end
-        vana.camera.preview('offset.y', view.y)
-        vana.camera.preview('battle.distance', view.distance)
+        -- Preserve any preferences the player changed in /vana during the preview.
+        vana.camera.preview('offset.x', offset('x'))
+        vana.camera.preview('offset.y', offset('y'))
+        vana.camera.preview('battle.distance', number('battle.distance', 1, 0.1, 10))
         if view.changed and get('camera', 'zoom') == 'distance' then
-            set('camera', 'zoom', view.zoom)
+            if not set('camera', 'zoom', view.zoom) then say('Check True Zoom in /vana. Restore failed.') end
         end
         view = nil
         return
@@ -36,8 +51,9 @@ local function camera(active)
     if not view then
         view = {
             zoom = get('camera', 'zoom'),
-            y = tonumber(get('camera', 'offset.y', '0')) or 0,
-            distance = tonumber(get('camera', 'battle.distance', '1')) or 1,
+            x = offset('x'),
+            y = offset('y'),
+            distance = number('battle.distance', 1, 0.1, 10),
         }
         local zoom = (view.zoom or 'game'):lower()
         if zoom ~= 'distance' and zoom ~= '1' and zoom ~= 'on' then
@@ -46,7 +62,10 @@ local function camera(active)
         end
     end
     -- VanaCore rereads settings on the next frame after a zoom change.
-    vana.camera.preview('offset.y', math.max(-45, math.min(45, view.y + lift[mode()])))
+    local key = mode()
+    local shift = key == 'lock' and sides[side] or 0
+    vana.camera.preview('offset.x', math.max(-45, math.min(45, view.x + shift)))
+    vana.camera.preview('offset.y', math.max(-45, math.min(45, view.y + lift[key])))
     vana.camera.preview('battle.distance', math.min(10, view.distance * distance))
 end
 
@@ -89,7 +108,6 @@ local function start()
         return say('Waiting for your normal player appearance.')
     end
     original, owner, wanted, retry = look, id, true, nil
-    camera(true)
     show(naul .. look:sub(3, 16) .. monster, 'N+')
     say('Naul requested. Adjust with /naul up or /naul down.')
 end
@@ -113,11 +131,14 @@ vana.events.on('command', function(e)
         local key = mode()
         lift[key] = math.max(-45, math.min(45, lift[key] + (arg == 'up' and 5 or -5)))
         say(key .. ' adjustment ' .. lift[key] .. '%')
+    elseif wanted and sides[arg] then
+        side = arg
+        say('Lock-on position ' .. side)
     elseif wanted and (arg == 'far' or arg == 'near') then
         distance = math.max(0.75, math.min(3, distance + (arg == 'far' and 0.15 or -0.15)))
         say(string.format('Lock-on distance %.2fx', distance))
     else
-        say((wanted and 'Active' or 'Inactive') .. ' | /naul on, up, down, far, near, off')
+        say((wanted and 'Active' or 'Inactive') .. ' | /naul on, up, down, far, near, left, center, right, off')
     end
     return true
 end)
@@ -139,7 +160,15 @@ vana.events.on('packet_in', function(e)
 end)
 
 vana.events.on('present', function()
-    if wanted then camera(true) end
+    -- Do not change zoom for a blocked, requeued or immediately cancelled request.
+    if wanted then
+        if view then
+            camera(true)
+        else
+            local _, tag = current()
+            if tag == 'N+' then camera(true) end
+        end
+    end
     if retry then
         local _, tag = current()
         if tag == 'N-' then retry = nil start() end
