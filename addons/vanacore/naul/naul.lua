@@ -1,0 +1,151 @@
+-- Local appearance test. No outgoing packets. Restore the camera on exit.
+addon.name = 'naul'
+addon.author = 'SoulspireXI'
+addon.version = '1.1'
+addon.desc = 'Preview Naul with /naul on, /naul up, /naul down and /naul off.'
+
+local zoneIn, zoneOut, appearance = 10, 11, 81
+local naul = string.char(0x4F, 0x09) -- model 2383
+local monster = string.char(255, 255)
+local original, owner, wanted, retry
+local lift, distance = { roam = 22, lock = 4 }, 1.55
+local view
+
+local function say(message)
+    print('[Naul] ' .. message)
+end
+
+local function mode()
+    local target = vana.game.target()
+    return target and target.locked and 'lock' or 'roam'
+end
+
+local function camera(active)
+    if not vana.camera or not vana.camera.preview then return end
+    local get, set = vana.config.get, vana.config.set
+    if not active then
+        if not view then return end
+        vana.camera.preview('offset.y', view.y)
+        vana.camera.preview('battle.distance', view.distance)
+        if view.changed and get('camera', 'zoom') == 'distance' then
+            set('camera', 'zoom', view.zoom)
+        end
+        view = nil
+        return
+    end
+    if not view then
+        view = {
+            zoom = get('camera', 'zoom'),
+            y = tonumber(get('camera', 'offset.y', '0')) or 0,
+            distance = tonumber(get('camera', 'battle.distance', '1')) or 1,
+        }
+        local zoom = (view.zoom or 'game'):lower()
+        if zoom ~= 'distance' and zoom ~= '1' and zoom ~= 'on' then
+            view.changed = set('camera', 'zoom', 'distance')
+            if not view.changed then say('Enable True Zoom for lock-on distance.') end
+        end
+    end
+    -- VanaCore rereads settings on the next frame after a zoom change.
+    vana.camera.preview('offset.y', math.max(-45, math.min(45, view.y + lift[mode()])))
+    vana.camera.preview('battle.distance', math.min(10, view.distance * distance))
+end
+
+local function clear()
+    if wanted then camera(false) end
+    original, owner, wanted, retry = nil, nil, nil, nil
+end
+
+-- Tag our own local requests in the two padding bytes after the nine look
+-- words. VanaCore can present the same request again if a buffer fills up.
+local function show(look, tag)
+    vana.packets.inject(true, appearance, string.rep('\0', 4) .. look .. tag)
+end
+
+local function current()
+    local login, entered = vana.packets.last(true, zoneIn)
+    local _, left = vana.packets.last(true, zoneOut)
+    if not login or #login < 86 or not entered or (left and left >= entered) then return end
+    local a, b, c, d = login:byte(5, 8)
+    if a + 256 * (b + 256 * (c + 256 * d)) ~= vana.game.self() then return end
+    local packet, at = vana.packets.last(true, appearance)
+    if packet and at and at > entered then return packet:sub(5, 22), packet:sub(23, 24) end
+    return login:sub(69, 86)
+end
+
+local function start()
+    if wanted then return end
+    local id, _, _, _, _, _, status = vana.game.self()
+    if not id or (status ~= 0 and status ~= 1) then return say('Stand or engage first.') end
+    local look, tag = current()
+    if tag == 'N+' then
+        -- Off followed by on before the restore reaches the game.
+        if not original or id ~= owner then
+            retry = true -- wait for the previous instance's restore on reload
+            return say('Waiting for the original appearance.')
+        end
+        look = original
+    end
+    if not look or #look ~= 18 or look:byte(2) < 1 or look:byte(2) > 8 or look:sub(17) == monster then
+        return say('Waiting for your normal player appearance.')
+    end
+    original, owner, wanted, retry = look, id, true, nil
+    camera(true)
+    show(naul .. look:sub(3, 16) .. monster, 'N+')
+    say('Naul requested. Adjust with /naul up or /naul down.')
+end
+
+local function stop()
+    retry = nil
+    if wanted then camera(false) end
+    wanted = false
+    local _, tag = current()
+    if original and tag == 'N+' and vana.game.self() == owner then show(original, 'N-') end
+end
+
+vana.events.on('command', function(e)
+    local cmd, arg = e.command:lower():match('^%s*(%S+)%s*(.-)%s*$')
+    if cmd ~= '/naul' then return end
+    if arg == 'on' then
+        start()
+    elseif arg == 'off' then
+        stop()
+    elseif wanted and (arg == 'up' or arg == 'down') then
+        local key = mode()
+        lift[key] = math.max(-45, math.min(45, lift[key] + (arg == 'up' and 5 or -5)))
+        say(key .. ' adjustment ' .. lift[key] .. '%')
+    elseif wanted and (arg == 'far' or arg == 'near') then
+        distance = math.max(0.75, math.min(3, distance + (arg == 'far' and 0.15 or -0.15)))
+        say(string.format('Lock-on distance %.2fx', distance))
+    else
+        say((wanted and 'Active' or 'Inactive') .. ' | /naul on, up, down, far, near, off')
+    end
+    return true
+end)
+
+vana.events.on('packet_in', function(e)
+    if e.id == zoneIn or e.id == zoneOut or (e.id == appearance and not e.injected) then
+        if not e.blocked then clear() end
+    elseif e.id == appearance and e.injected then
+        local tag = e.data:sub(23, 24)
+        if tag == 'N+' then
+            if not wanted or owner ~= vana.game.self() then return true end
+            if e.blocked then clear() end
+        elseif tag == 'N-' then
+            local _, last = current()
+            if wanted or last ~= 'N+' then return true end
+            if e.blocked then say('Restore blocked. Try /naul off again.') end
+        end
+    end
+end)
+
+vana.events.on('present', function()
+    if wanted then camera(true) end
+    if retry then
+        local _, tag = current()
+        if tag == 'N-' then retry = nil start() end
+    end
+end)
+
+vana.events.on('unload', function()
+    if wanted then stop() end
+end)

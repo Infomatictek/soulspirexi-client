@@ -1,0 +1,12 @@
+# Naul appearance preview 1.1
+
+Extract the archive into the VanaCore folder containing `addons`. For a previous preview, run `/naul off`, wait for your character to return and use `/addon reload naul`. For a fresh install, use `/addon load naul vanacore`.
+
+* `/naul on` shows the Wyrm locally and enables True Zoom for the preview.
+* `/naul up` and `/naul down` move the character by five percent of screen height. Roaming and lock-on have separate adjustments.
+* `/naul far` and `/naul near` change lock-on distance in steps of 0.15 times your usual distance.
+* `/naul off` restores your character and camera. Wait for your character to return before unloading with `/addon unload naul`.
+
+The preview starts 22% higher while roaming and 4% higher while locked on. Lock-on starts at 1.55 times your normal distance. Zoning or a server appearance update ends the preview. Only you see the change. Your actions, HP, enmity and hitbox are unchanged.
+
+If the game closes unexpectedly during the preview, check Use True Zoom under Camera in `/vana`. The addon temporarily changes that setting. If an appearance sticks after an unload, zone or relog.
