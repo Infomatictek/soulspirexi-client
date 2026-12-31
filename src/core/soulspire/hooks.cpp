@@ -322,7 +322,7 @@ std::uintptr_t         g_model_mesh_draw_resume = 0;
 
 // Verified FFXI SK2 weapon & character basis bones (consistent across all 7 playable race skeletons / 8 models):
 //   0x00 = Root bone b0 (matrices[0], rotAnim=false across all 7 races; row0=+Right, row1=+Down, row2=+Back)
-//   0x01 = Upper torso/spine bone (centerline origin o for holstered crossed-back X mirroring)
+//   0x01 = Waist, 0x07 = chest (centerline for the holstered Elvaan axes)
 //   0x72 = 1H Main weapon bone (wep0); 2H weapons can reference another bone in os2_res->boneTable,
 //          so we read the exact bone index(es) directly from os2_res->boneTable at draw time.
 //   0x7A = Sub weapon bone (wep1: e.g. Hume F bone 96, Hume M 20, Elvaan M 94, Elvaan F 48, Taru 67, Mithra 107, Galka 97)
@@ -1650,71 +1650,6 @@ bool safe_read_actor_server_id(const std::uint8_t* actor, std::uint32_t& out_act
     }
 }
 
-bool compute_weapon_pose_in_basis(const float* src_mat, const float* basis_mat, const float* origin_t,
-                                  float out_rel[3], float out_shaft[3]) noexcept
-{
-    if (src_mat == nullptr || basis_mat == nullptr || origin_t == nullptr)
-        return false;
-    auto dot3 = [](const float a[3], const float b[3]) noexcept -> float {
-        return a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
-    };
-    auto norm3 = [](const float in[3], float out[3]) noexcept -> bool {
-        if (!std::isfinite(in[0]) || !std::isfinite(in[1]) || !std::isfinite(in[2]))
-            return false;
-        const float l2 = in[0] * in[0] + in[1] * in[1] + in[2] * in[2];
-        if (l2 < 1e-8f || !std::isfinite(l2))
-            return false;
-        const float inv = 1.0f / std::sqrt(l2);
-        out[0] = in[0] * inv;
-        out[1] = in[1] * inv;
-        out[2] = in[2] * inv;
-        return true;
-    };
-    float ux[3]{}, uy[3]{}, uz_raw[3]{}, uz[3]{};
-    if (!norm3(basis_mat + 0, ux) || !norm3(basis_mat + 4, uy))
-        return false;
-    uz_raw[0] = ux[1] * uy[2] - ux[2] * uy[1];
-    uz_raw[1] = ux[2] * uy[0] - ux[0] * uy[2];
-    uz_raw[2] = ux[0] * uy[1] - ux[1] * uy[0];
-    if (!norm3(uz_raw, uz))
-        return false;
-
-    const float* t = src_mat + 12;
-    if (!std::isfinite(t[0]) || !std::isfinite(t[1]) || !std::isfinite(t[2]) ||
-        !std::isfinite(origin_t[0]) || !std::isfinite(origin_t[1]) || !std::isfinite(origin_t[2]))
-        return false;
-    const float rel[3] = {t[0] - origin_t[0], t[1] - origin_t[1], t[2] - origin_t[2]};
-    out_rel[0] = dot3(rel, ux);
-    out_rel[1] = dot3(rel, uy);
-    out_rel[2] = dot3(rel, uz);
-
-    int shaft_idx = 0;
-    float best_y = -1.0f;
-    for (int r = 0; r < 3; ++r) {
-        const float* row = src_mat + (r * 4);
-        if (!std::isfinite(row[0]) || !std::isfinite(row[1]) || !std::isfinite(row[2]))
-            return false;
-        const float ay = std::fabs(dot3(row, uy));
-        if (ay > best_y) {
-            best_y = ay;
-            shaft_idx = r;
-        }
-    }
-    const float* sr = src_mat + (shaft_idx * 4);
-    float s[3]{};
-    if (!norm3(sr, s))
-        return false;
-    if (dot3(s, uy) < 0.0f) {
-        s[0] = -s[0];
-        s[1] = -s[1];
-        s[2] = -s[2];
-    }
-    out_shaft[0] = dot3(s, ux);
-    out_shaft[1] = dot3(s, uy);
-    out_shaft[2] = dot3(s, uz);
-    return true;
-}
-
 bool safe_read_actor_status(const std::uint8_t* actor, std::uint32_t& out_status) noexcept
 {
     out_status = 0;
@@ -1750,6 +1685,11 @@ void safe_mark_sub_weapon_bone_active(void* model_part) noexcept
         const std::uint32_t idx_spine = g_orig_lookup_bone_index(model_part, nullptr, kSk2TagSpineBone) & 0xFFu;
         if (idx_spine > 0u && idx_spine < 256u)
             active_bones[idx_spine] = 0x80u;
+        if (elvaan_axe_rig(idx_sub)) {
+            const auto chest = g_orig_lookup_bone_index(model_part, nullptr, kSk2TagChestBone) & 0xFFu;
+            if (chest && chest < 0xFFu)
+                active_bones[chest] |= 0x80u;
+        }
     } __except (EXCEPTION_EXECUTE_HANDLER) {
     }
 }
@@ -1957,6 +1897,25 @@ bool read_weapon_bones(void* mesh, bool bow_owner, std::uint32_t idx_spine, std:
     return true;
 }
 
+const BackCrossPivot* elvaan_back_fit(void* model_part, std::uint8_t* active, const float* matrices,
+                                      std::uint32_t sub, std::uint32_t waist, const HolsteredCrossCache& cache,
+                                      const float* basis, BackCrossPivot& pivot) noexcept
+{
+    if (!elvaan_axe_rig(sub) || !cache.bone_count)
+        return nullptr;
+    const auto chest = g_orig_lookup_bone_index(model_part, nullptr, kSk2TagChestBone) & 0xFFu;
+    if (!chest || chest == 0xFFu || chest == waist || chest == sub ||
+        std::find(cache.bones, cache.bones + cache.bone_count, chest) != cache.bones + cache.bone_count)
+        return nullptr;
+    if (active && !(active[chest] & 0x80u)) {
+        active[chest] |= 0x80u;
+        return nullptr; // UpdateSkeleton will compute this joint on the next frame.
+    }
+    return elvaan_axe_pivot(sub, matrices + waist * 16u + 12, matrices + chest * 16u,
+                             basis, matrices + cache.bones[0] * 16u, pivot)
+        ? &pivot : nullptr;
+}
+
 void soul_pre_mesh_draw_swap_impl(void* model_part, void* mesh, bool hidden = false) noexcept
 {
     g_tls_saved_main_weapon_bone.count = 0;
@@ -2052,7 +2011,7 @@ void soul_pre_mesh_draw_swap_impl(void* model_part, void* mesh, bool hidden = fa
     const bool is_engaged = !have_status || (actor_status == 1u);
 
     if (is_engaged) {
-        note_sub_offhand_engaged(model_part, mesh);
+        note_sub_offhand_engaged(model_part, mesh, idx_sub);
     }
 
     if (!is_engaged && idx_spine > 0u && idx_spine < 256u) {
@@ -2082,9 +2041,16 @@ void soul_pre_mesh_draw_swap_impl(void* model_part, void* mesh, bool hidden = fa
                     cache.bones[i] = target_bones[i];
                 cache_dirty = true;
             }
+        }
 
-            if (!cache.locked && have_pose) {
-                const bool on_back = (rel_b0[2] > 0.03f && std::fabs(shaft_b0[1]) > 0.55f);
+        BackCrossPivot pivot{};
+        const auto* fit = have_pose && !cache.locked && rel_b0[2] > .03f
+            ? elvaan_back_fit(model_part, active_bones, matrices, idx_sub, idx_spine, cache, basis_mat, pivot)
+            : nullptr;
+        if (have_cache_entry) {
+            if (!cache.locked) {
+                const bool on_back = elvaan_axe_rig(idx_sub) ? fit && actor_status == 0u
+                    : have_pose && rel_b0[2] > .03f && shaft_b0[1] > .55f;
                 if (on_back) {
                     float inst_x[kMaxSavedWeaponBones][16]{};
                     bool inst_ok = true;
@@ -2092,43 +2058,22 @@ void soul_pre_mesh_draw_swap_impl(void* model_part, void* mesh, bool hidden = fa
                         const float* src_mat = matrices + (static_cast<std::size_t>(target_bones[i]) * 16u);
                         float inst_sub[16]{};
                         if (!compute_crossed_back_weapon_matrix(src_mat, basis_mat, spine_mat + 12u,
-                                                                kHolsteredBackDepthSep, inst_sub) ||
+                                                                kHolsteredBackDepthSep, inst_sub, fit) ||
                             !compute_local_rigid_delta(inst_sub, src_mat, inst_x[i])) {
                             inst_ok = false;
                             break;
                         }
                     }
-                    if (inst_ok) {
-                        if (!cache.has_x) {
-                            for (std::size_t i = 0; i < target_count; ++i)
-                                std::memcpy(cache.x_cross[i], inst_x[i], sizeof(inst_x[i]));
-                            cache.has_x = true;
-                            cache.settle_frames = 1u;
-                        } else {
-                            const float dr0 = rel_b0[0] - cache.last_rel_b0[0];
-                            const float dr1 = rel_b0[1] - cache.last_rel_b0[1];
-                            const float dr2 = rel_b0[2] - cache.last_rel_b0[2];
-                            const float ds0 = shaft_b0[0] - cache.last_shaft_b0[0];
-                            const float ds1 = shaft_b0[1] - cache.last_shaft_b0[1];
-                            const float ds2 = shaft_b0[2] - cache.last_shaft_b0[2];
-                            const float drel2 = dr0 * dr0 + dr1 * dr1 + dr2 * dr2;
-                            const float dshaft2 = ds0 * ds0 + ds1 * ds1 + ds2 * ds2;
-                            if (drel2 < (0.008f * 0.008f) && dshaft2 < (0.03f * 0.03f)) {
-                                if (cache.settle_frames < 255u)
-                                    ++cache.settle_frames;
-                                if (cache.settle_frames >= 6u) {
-                                    for (std::size_t i = 0; i < target_count; ++i)
-                                        std::memcpy(cache.x_cross[i], inst_x[i], sizeof(inst_x[i]));
-                                    cache.locked = true;
-                                }
-                            } else {
-                                cache.settle_frames = 0u;
-                            }
-                        }
-                        std::memcpy(cache.last_rel_b0, rel_b0, sizeof(rel_b0));
-                        std::memcpy(cache.last_shaft_b0, shaft_b0, sizeof(shaft_b0));
+                    if (inst_ok && fit) {
+                        cache.sample_elvaan(GetTickCount64(), rel_b0, shaft_b0, inst_x);
+                        cache_dirty = true;
+                    } else if (inst_ok) {
+                        cache.sample_standard(rel_b0, shaft_b0, inst_x);
                         cache_dirty = true;
                     }
+                } else if (elvaan_axe_rig(idx_sub) && cache.has_x) {
+                    cache.has_x = false;
+                    cache_dirty = true;
                 } else {
                     if (cache.settle_frames != 0u) {
                         cache.settle_frames = 0u;
@@ -2142,7 +2087,9 @@ void soul_pre_mesh_draw_swap_impl(void* model_part, void* mesh, bool hidden = fa
 
         float crossed_mats[kMaxSavedWeaponBones][16]{};
         bool all_ok = true;
-        if (have_cache_entry && cache.has_x) {
+        // Keep tracking the current Elvaan pose until it settles. The first
+        // frame of sheathing may still have the axe low on the wrong side.
+        if (have_cache_entry && cache.use_delta(idx_sub)) {
             for (std::size_t i = 0; i < target_count; ++i) {
                 const float* src_mat = matrices + (static_cast<std::size_t>(target_bones[i]) * 16u);
                 if (!apply_local_rigid_delta(cache.x_cross[i], src_mat, crossed_mats[i])) {
@@ -2154,7 +2101,7 @@ void soul_pre_mesh_draw_swap_impl(void* model_part, void* mesh, bool hidden = fa
             for (std::size_t i = 0; i < target_count; ++i) {
                 const float* src_mat = matrices + (static_cast<std::size_t>(target_bones[i]) * 16u);
                 if (!compute_crossed_back_weapon_matrix(src_mat, basis_mat, spine_mat + 12u,
-                                                        kHolsteredBackDepthSep, crossed_mats[i])) {
+                                                        kHolsteredBackDepthSep, crossed_mats[i], fit)) {
                     all_ok = false;
                     break;
                 }

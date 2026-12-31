@@ -289,6 +289,13 @@ std::string sanitize_ascii(std::string_view src, std::size_t max_len);
 std::string compact_action_row_name(std::string_view full, std::size_t max_chars);
 std::string format_action_description(std::string_view full, std::size_t max_chars);
 
+// Some skeletons need the entire axe rotated about a point on the torso.
+// All of the mesh's bones share this pivot and signed opening angle.
+struct BackCrossPivot {
+    float center[3]{};
+    float radians = 0.f;
+};
+
 // Computes a proper rigid-body (det = +1) crossed-back holstered sub-weapon 4x4 row-major
 // D3D8 matrix using a non-swiveling character basis `basis_mat` (root bone b0; verified across
 // all 7 playable race skeletons: row0=+Right, row1=+Down, row2=+Back) and torso centerline
@@ -298,9 +305,10 @@ std::string format_action_description(std::string_view full, std::size_t max_cha
 // a symmetric X while leaving the Back-depth component of ALL 3 basis rows unchanged (preventing
 // side-view V-flare and forward head-clipping across Great Axes, Great Swords, and other 2H models) —
 // then mirrors translation Left<->Right across row0 and offsets outward along Back.
+// With a pivot, rotate both orientation and translation by its specified angle instead.
 bool compute_crossed_back_weapon_matrix(const float* main_mat, const float* basis_mat,
                                         const float* origin_t, float back_depth_sep,
-                                        float* out_mat) noexcept;
+                                        float* out_mat, const BackCrossPivot* pivot = nullptr) noexcept;
 
 // Computes the constant local-space rigid delta `out_delta = target_mat * inv(ref_mat)` (4x4
 // row-major D3D matrices) so `apply_local_rigid_delta(out_delta, ref_mat_frame, out_mat)` keeps

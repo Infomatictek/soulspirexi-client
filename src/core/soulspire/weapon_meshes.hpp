@@ -97,6 +97,136 @@ bool prepare_bow_pose(float* matrices, std::uint32_t idx_spine, std::uint32_t id
     return true;
 }
 
+bool compute_weapon_pose_in_basis(const float* src_mat, const float* basis_mat, const float* origin_t,
+                                  float out_rel[3], float out_shaft[3]) noexcept
+{
+    if (src_mat == nullptr || basis_mat == nullptr || origin_t == nullptr)
+        return false;
+    auto dot3 = [](const float a[3], const float b[3]) noexcept -> float {
+        return a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+    };
+    auto norm3 = [](const float in[3], float out[3]) noexcept -> bool {
+        if (!std::isfinite(in[0]) || !std::isfinite(in[1]) || !std::isfinite(in[2]))
+            return false;
+        const float l2 = in[0] * in[0] + in[1] * in[1] + in[2] * in[2];
+        if (l2 < 1e-8f || !std::isfinite(l2))
+            return false;
+        const float inv = 1.0f / std::sqrt(l2);
+        out[0] = in[0] * inv;
+        out[1] = in[1] * inv;
+        out[2] = in[2] * inv;
+        return true;
+    };
+    float ux[3]{}, uy[3]{}, uz_raw[3]{}, uz[3]{};
+    if (!norm3(basis_mat + 0, ux) || !norm3(basis_mat + 4, uy))
+        return false;
+    uz_raw[0] = ux[1] * uy[2] - ux[2] * uy[1];
+    uz_raw[1] = ux[2] * uy[0] - ux[0] * uy[2];
+    uz_raw[2] = ux[0] * uy[1] - ux[1] * uy[0];
+    if (!norm3(uz_raw, uz))
+        return false;
+
+    const float* t = src_mat + 12;
+    if (!std::isfinite(t[0]) || !std::isfinite(t[1]) || !std::isfinite(t[2]) ||
+        !std::isfinite(origin_t[0]) || !std::isfinite(origin_t[1]) || !std::isfinite(origin_t[2]))
+        return false;
+    const float rel[3] = {t[0] - origin_t[0], t[1] - origin_t[1], t[2] - origin_t[2]};
+    out_rel[0] = dot3(rel, ux);
+    out_rel[1] = dot3(rel, uy);
+    out_rel[2] = dot3(rel, uz);
+
+    int shaft_idx = 0;
+    float best_y = -1.0f;
+    for (int r = 0; r < 3; ++r) {
+        const float* row = src_mat + (r * 4);
+        if (!std::isfinite(row[0]) || !std::isfinite(row[1]) || !std::isfinite(row[2]))
+            return false;
+        const float ay = std::fabs(dot3(row, uy));
+        if (ay > best_y) {
+            best_y = ay;
+            shaft_idx = r;
+        }
+    }
+    const float* sr = src_mat + (shaft_idx * 4);
+    float s[3]{};
+    if (!norm3(sr, s))
+        return false;
+    if (dot3(s, uy) < 0.0f) {
+        s[0] = -s[0];
+        s[1] = -s[1];
+        s[2] = -s[2];
+    }
+    out_shaft[0] = dot3(s, ux);
+    out_shaft[1] = dot3(s, uy);
+    out_shaft[2] = dot3(s, uz);
+    return true;
+}
+
+// Resolved SK2 tag 0x7A on the character being drawn, independent of
+// the viewer's race and the weapon's OS2 bone table.
+constexpr bool elvaan_axe_rig(std::uint32_t sub) noexcept
+{
+    return sub == 94u || sub == 48u; // Elvaan M / F
+}
+
+inline bool elvaan_axe_pivot(std::uint32_t sub, const float* waist, const float* chest,
+                              const float* basis, const float* main, BackCrossPivot& pivot) noexcept
+{
+    if (!elvaan_axe_rig(sub) || !waist || !bow_carry::valid_anchor(chest) ||
+        !bow_carry::valid_anchor(basis) || !bow_carry::valid_anchor(main))
+        return false;
+
+    const auto project = [](const float* v, const float* axis) {
+        const float norm = std::sqrt(axis[0]*axis[0] + axis[1]*axis[1] + axis[2]*axis[2]);
+        return (v[0]*axis[0] + v[1]*axis[1] + v[2]*axis[2]) / norm;
+    };
+    float offset[3]{}, span[3]{};
+    float span2 = 0.f;
+    for (int i = 0; i < 3; ++i) {
+        span[i] = chest[12+i] - waist[i];
+        span2 += span[i] * span[i];
+        pivot.center[i] = waist[i] + .5f * span[i];
+        offset[i] = main[12+i] - pivot.center[i];
+    }
+    if (!(span2 < 2.25f && project(span, basis+4) < -.10f))
+        return false;
+    const float x = project(offset, basis), y = project(offset, basis+4);
+
+    // Near 45 degrees the shaft and the crossbar can exchange which row
+    // looks most vertical. Prefer the row through the grip and mid-back
+    // when the grip is far enough off center to distinguish them.
+    float best = -1.f, sx = 0.f, sy = 0.f;
+    for (int i = 0; i < 3; ++i) {
+        const float* row = main + i*4;
+        const float len = project(row, row);
+        const float u = project(row, basis) / len, v = project(row, basis+4) / len;
+        if (std::fabs(v) < .55f)
+            continue;
+        float score = std::fabs(v);
+        if (x*x + y*y > .0025f)
+            score += .5f * std::fabs(x*u + y*v) / std::sqrt(x*x + y*y);
+        if (score > best) {
+            best = score;
+            sx = v < 0.f ? -u : u;
+            sy = std::fabs(v);
+        }
+    }
+    if (best < 0.f)
+        return false;
+
+    // A shallow shaft needs extra clearance at the blade. Use the side
+    // of the head, tapering through center so small changes in lean
+    // cannot jump directly from one shoulder to the other.
+    constexpr float opening = 52.f * 3.14159265f / 180.f;
+    const float angle = 2.f * std::atan2(sx, sy);
+    const float head_side = (.60f + y) * sx / sy - x;
+    const float spread = std::clamp(head_side / .06f, -1.f, 1.f);
+    // Blend back to exact mirroring for steep diagonals.
+    const float blend = std::clamp((std::fabs(angle) - .55f) / (opening - .55f), 0.f, 1.f);
+    pivot.radians = angle * blend + opening * spread * (1.f - blend);
+    return true;
+}
+
 struct HolsteredCrossCache {
     bool          has_x = false;
     bool          locked = false;
@@ -106,6 +236,81 @@ struct HolsteredCrossCache {
     float         x_cross[kMaxSavedWeaponBones][16]{}; // M_sub = x_cross * M_main
     float         last_rel_b0[3]{};
     float         last_shaft_b0[3]{};
+
+    std::uint64_t stable_since = 0, last_sample = 0;
+
+    void sample_standard(const float* rel_b0, const float* shaft_b0,
+                         const float (&inst_x)[kMaxSavedWeaponBones][16]) noexcept
+    {
+        if (!has_x) {
+            for (std::size_t i = 0; i < bone_count; ++i)
+                std::memcpy(x_cross[i], inst_x[i], sizeof(inst_x[i]));
+            has_x = true;
+            settle_frames = 1u;
+        } else {
+            const float dr0 = rel_b0[0] - last_rel_b0[0];
+            const float dr1 = rel_b0[1] - last_rel_b0[1];
+            const float dr2 = rel_b0[2] - last_rel_b0[2];
+            const float ds0 = shaft_b0[0] - last_shaft_b0[0];
+            const float ds1 = shaft_b0[1] - last_shaft_b0[1];
+            const float ds2 = shaft_b0[2] - last_shaft_b0[2];
+            const float drel2 = dr0 * dr0 + dr1 * dr1 + dr2 * dr2;
+            const float dshaft2 = ds0 * ds0 + ds1 * ds1 + ds2 * ds2;
+            if (drel2 < (0.008f * 0.008f) && dshaft2 < (0.03f * 0.03f)) {
+                if (settle_frames < 255u)
+                    ++settle_frames;
+                if (settle_frames >= 6u) {
+                    for (std::size_t i = 0; i < bone_count; ++i)
+                        std::memcpy(x_cross[i], inst_x[i], sizeof(inst_x[i]));
+                    locked = true;
+                }
+            } else {
+                settle_frames = 0u;
+            }
+        }
+        std::memcpy(last_rel_b0, rel_b0, sizeof(rel_b0));
+        std::memcpy(last_shaft_b0, shaft_b0, sizeof(shaft_b0));
+    }
+
+    // Compare against the start of a real time interval. A 30 Hz pose
+    // can be drawn repeatedly, and a sequence of small movements can
+    // travel a long way while the character is sheathing.
+    void sample_elvaan(std::uint64_t now, const float* rel, const float* shaft,
+                       const float (&delta)[kMaxSavedWeaponBones][16]) noexcept
+    {
+        const auto distance2 = [](const float* a, const float* b) {
+            float d2 = 0.f;
+            for (int j = 0; j < 3; ++j)
+                d2 += (a[j]-b[j]) * (a[j]-b[j]);
+            return d2;
+        };
+        bool steady = has_x && now - last_sample <= 150u &&
+            distance2(rel, last_rel_b0) < .008f*.008f &&
+            distance2(shaft, last_shaft_b0) < .03f*.03f;
+        for (std::size_t i = 0; steady && i < bone_count; ++i) {
+            for (int r = 0; r < 4; ++r) {
+                const float tolerance = r == 3 ? .008f : .03f;
+                if (distance2(delta[i]+4*r, x_cross[i]+4*r) >= tolerance*tolerance)
+                    steady = false;
+            }
+        }
+        last_sample = now;
+        if (!steady) {
+            stable_since = now;
+            std::memcpy(last_rel_b0, rel, sizeof(last_rel_b0));
+            std::memcpy(last_shaft_b0, shaft, sizeof(last_shaft_b0));
+        }
+        locked = steady && now - stable_since >= 250u;
+        if (!steady || locked) {
+            std::memcpy(x_cross, delta, bone_count * sizeof(delta[0]));
+            has_x = true;
+        }
+    }
+
+    bool use_delta(std::uint32_t sub) const noexcept
+    {
+        return has_x && (locked || !elvaan_axe_rig(sub));
+    }
 };
 
 struct SubOffhandMeshEntry {
@@ -159,7 +364,7 @@ void invalidate_sub_offhand_holstered_cache_for_actor(const void* actor) noexcep
     }
 }
 
-void note_sub_offhand_engaged(const void* model_part, const void* mesh) noexcept
+void note_sub_offhand_engaged(const void* model_part, const void* mesh, std::uint32_t sub) noexcept
 {
     if (model_part == nullptr || mesh == nullptr)
         return;
@@ -168,7 +373,10 @@ void note_sub_offhand_engaged(const void* model_part, const void* mesh) noexcept
     std::lock_guard lock(g_sub_offhand_mesh_mutex);
     for (auto& e : g_sub_offhand_meshes) {
         if (e.model_part == model_part && e.mesh == mesh) {
-            e.holstered_cache.settle_frames = 0u;
+            if (elvaan_axe_rig(sub) && !e.holstered_cache.locked && e.holstered_cache.has_x)
+                e.holstered_cache = {};
+            else
+                e.holstered_cache.settle_frames = 0u;
             return;
         }
     }
