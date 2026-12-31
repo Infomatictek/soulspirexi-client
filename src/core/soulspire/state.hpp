@@ -9,6 +9,7 @@
 #include <unordered_map>
 #include <vector>
 
+#include "active_soul.hpp"
 #include "equipment_state.hpp"
 #include "mastery.hpp"
 
@@ -148,16 +149,6 @@ struct DynamicSpellbookRuntime {
     std::string stance;
     std::vector<std::uint16_t> allowed_spells;
     std::vector<std::uint16_t> allowed_abilities;
-};
-
-struct ActiveSoul {
-    std::uint32_t character_id = 0;
-    std::uint8_t job = 0;
-    std::uint8_t branch = 0;
-    std::uint8_t effective_level = 0;
-    bool known = false;
-    std::string source; // "packet_1ff", "packet_1fc", "lua_bridge", "none"
-    std::uint64_t updated_ms = 0;
 };
 
 struct ActionRecord {

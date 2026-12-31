@@ -1,7 +1,8 @@
 #pragma once
 
 #include "equipment_state.hpp"
-#include "item_pages.hpp"
+#include "active_soul.hpp"
+#include "item_page_types.hpp"
 
 #include <algorithm>
 #include <array>
@@ -348,18 +349,19 @@ inline bool parse_packet(const std::uint8_t* data, std::size_t length, std::uint
     return true;
 }
 
+struct RegistryMatch {
+    std::string_view expected_key;
+    bool found;
+    std::uint8_t job;
+    std::uint8_t branch;
+};
+
 inline Validation validate(
     const Snapshot& snap,
     std::uint64_t now_ms,
-    std::uint8_t live_job,
-    std::uint8_t live_branch,
-    std::uint8_t live_level,
-    bool live_known,
+    const ActiveSoul& live,
     bool confirmed_empty_soul,
-    std::string_view expected_active_key,
-    bool snap_key_in_registry,
-    std::uint8_t reg_snap_job,
-    std::uint8_t reg_snap_branch,
+    const RegistryMatch& registry,
     bool observed_equipment,
     const EquippedSlotSnapshot& main_slot,
     const EquippedSlotSnapshot& sub_slot)
@@ -371,9 +373,9 @@ inline Validation validate(
         return res;
     if (snap.effective_level < 1u || snap.effective_level > 99u)
         return res;
-    if (live_level > 0u && snap.effective_level != live_level)
+    if (live.effective_level > 0u && snap.effective_level != live.effective_level)
         return res;
-    if (live_job > 0u && snap.job != live_job)
+    if (live.job > 0u && snap.job != live.job)
         return res;
     if (confirmed_empty_soul && (snap.unlocked || snap.branch != 0u))
         return res;
@@ -381,22 +383,22 @@ inline Validation validate(
     if (snap.unlocked) {
         if (snap.job < 1u || snap.job > 22u || snap.branch < 1u || snap.branch > 3u || snap.soul_key.empty())
             return res;
-        if (snap_key_in_registry && (reg_snap_job != snap.job || reg_snap_branch != snap.branch))
+        if (registry.found && (registry.job != snap.job || registry.branch != snap.branch))
             return res;
         if (soul_from_key(snap.soul_key) != soul_from_pair(snap.job, snap.branch))
             return res;
     }
 
-    if (live_known) {
-        if (live_branch == 0u) {
+    if (live.known) {
+        if (live.branch == 0u) {
             if (snap.unlocked || snap.branch != 0u)
                 return res;
         } else {
             if (snap.unlocked) {
-                if (snap.branch != live_branch)
+                if (snap.branch != live.branch)
                     return res;
-                if (!expected_active_key.empty()) {
-                    const std::string exp_norm = normalize_key(expected_active_key);
+                if (!registry.expected_key.empty()) {
+                    const std::string exp_norm = normalize_key(registry.expected_key);
                     if (!exp_norm.empty() && snap.soul_key != exp_norm) {
                         const auto* a = soul_from_key(snap.soul_key);
                         const auto* b = soul_from_key(exp_norm);
@@ -408,7 +410,7 @@ inline Validation validate(
                 // An active Soul at Lv.10+ must not be represented by a stale unlocked=0 snapshot.
                 if (snap.effective_level >= 10u)
                     return res;
-                if (snap.branch != 0u && snap.branch != live_branch)
+                if (snap.branch != 0u && snap.branch != live.branch)
                     return res;
             }
         }
@@ -705,26 +707,23 @@ inline std::string format_trait_help(
 }
 
 inline std::string format_spell_help(
-    std::uint8_t active_job,
-    std::uint8_t active_branch,
-    std::uint8_t active_level,
-    bool active_known,
+    const ActiveSoul& active,
     std::uint16_t spell_id,
     const Snapshot& snap,
     const Validation& val,
     std::string_view base_desc,
     std::size_t max_chars)
 {
-    if (!active_known || active_level < 10u)
+    if (!active.known || active.effective_level < 10u)
         return {};
-    const int group = spell_group_index(active_job, active_branch, spell_id);
+    const int group = spell_group_index(active.job, active.branch, spell_id);
     if (group < 0 || static_cast<std::size_t>(group) >= kSpellPairCount)
         return {};
     if (!val.level_job_valid || !snap.unlocked || snap.effective_level < 10u)
         return {};
 
     // Conflux spell mastery depends on equipping a Sword in Main; require confirmed gear sync.
-    const bool is_goetist = (active_job == 4u && active_branch == 1u);
+    const bool is_goetist = (active.job == 4u && active.branch == 1u);
     if (!is_goetist && !val.gear_valid)
         return {};
 

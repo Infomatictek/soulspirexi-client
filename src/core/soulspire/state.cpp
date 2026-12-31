@@ -1,4 +1,5 @@
 #include "state.hpp"
+#include "json_scan.hpp"
 #include "eight_spells.hpp"
 #include "spellbook_sync.hpp"
 
@@ -51,175 +52,6 @@ std::string normalize_soul_key(std::string_view s)
     }
     return out;
 }
-
-// Minimal, zero-dependency, fail-closed JSON scanner for soul-identities.json and soul-weapon-config.json.
-struct JsonScan {
-    const char* p = nullptr;
-    const char* end = nullptr;
-
-    void ws() noexcept
-    {
-        while (p < end && (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n'))
-            ++p;
-    }
-
-    bool take(char ch) noexcept
-    {
-        ws();
-        if (p < end && *p == ch) {
-            ++p;
-            return true;
-        }
-        return false;
-    }
-
-    bool peek(char ch) noexcept
-    {
-        ws();
-        return p < end && *p == ch;
-    }
-
-    bool parse_string(std::string& out)
-    {
-        ws();
-        if (p >= end || *p != '"')
-            return false;
-        ++p;
-        out.clear();
-        while (p < end) {
-            const char c = *p++;
-            if (c == '"')
-                return true;
-            if (c == '\\') {
-                if (p >= end)
-                    return false;
-                const char e = *p++;
-                switch (e) {
-                case '"': out.push_back('"'); break;
-                case '\\': out.push_back('\\'); break;
-                case '/': out.push_back('/'); break;
-                case 'b': out.push_back('\b'); break;
-                case 'f': out.push_back('\f'); break;
-                case 'n': out.push_back('\n'); break;
-                case 'r': out.push_back('\r'); break;
-                case 't': out.push_back('\t'); break;
-                case 'u':
-                    if (end - p < 4)
-                        return false;
-                    p += 4;
-                    out.push_back('?');
-                    break;
-                default:
-                    return false;
-                }
-            } else {
-                out.push_back(c);
-            }
-        }
-        return false;
-    }
-
-    bool parse_int(std::int64_t& out) noexcept
-    {
-        ws();
-        if (p >= end)
-            return false;
-        const char* start = p;
-        if (*p == '-')
-            ++p;
-        const char* digits = p;
-        while (p < end && *p >= '0' && *p <= '9')
-            ++p;
-        if (p == digits) {
-            p = start;
-            return false;
-        }
-        std::int64_t v = 0;
-        const auto res = std::from_chars(start, p, v);
-        if (res.ec != std::errc{}) {
-            p = start;
-            return false;
-        }
-        // Skip optional fractional/exponent part if present.
-        if (p < end && (*p == '.' || *p == 'e' || *p == 'E')) {
-            while (p < end && (*p == '.' || *p == 'e' || *p == 'E' || *p == '+' || *p == '-' || (*p >= '0' && *p <= '9')))
-                ++p;
-        }
-        out = v;
-        return true;
-    }
-
-    bool parse_bool(bool& out) noexcept
-    {
-        ws();
-        if (end - p >= 4 && std::memcmp(p, "true", 4) == 0) {
-            p += 4;
-            out = true;
-            return true;
-        }
-        if (end - p >= 5 && std::memcmp(p, "false", 5) == 0) {
-            p += 5;
-            out = false;
-            return true;
-        }
-        return false;
-    }
-
-    bool skip_value(int depth = 0)
-    {
-        if (depth > 32)
-            return false;
-        ws();
-        if (p >= end)
-            return false;
-        if (*p == '"') {
-            std::string tmp;
-            return parse_string(tmp);
-        }
-        if (*p == '{') {
-            ++p;
-            if (take('}'))
-                return true;
-            while (p < end) {
-                std::string k;
-                if (!parse_string(k) || !take(':') || !skip_value(depth + 1))
-                    return false;
-                if (take(','))
-                    continue;
-                return take('}');
-            }
-            return false;
-        }
-        if (*p == '[') {
-            ++p;
-            if (take(']'))
-                return true;
-            while (p < end) {
-                if (!skip_value(depth + 1))
-                    return false;
-                if (take(','))
-                    continue;
-                return take(']');
-            }
-            return false;
-        }
-        if (*p == 't' && end - p >= 4 && std::memcmp(p, "true", 4) == 0) {
-            p += 4;
-            return true;
-        }
-        if (*p == 'f' && end - p >= 5 && std::memcmp(p, "false", 5) == 0) {
-            p += 5;
-            return true;
-        }
-        if (*p == 'n' && end - p >= 4 && std::memcmp(p, "null", 4) == 0) {
-            p += 4;
-            return true;
-        }
-        std::int64_t num = 0;
-        return parse_int(num);
-    }
-};
-
 } // namespace
 
 std::string sanitize_ascii(std::string_view src, std::size_t max_len)
@@ -2076,9 +1908,8 @@ mastery::Validation EngineState::validate_mastery_locked(std::uint64_t now_ms) c
         }
     }
     return mastery::validate(
-        mastery_, now_ms,
-        active_.job, active_.branch, active_.effective_level, active_.known, confirmed_empty_soul_,
-        expected_active_key, snap_in_registry, reg_job, reg_branch,
+        mastery_, now_ms, active_, confirmed_empty_soul_,
+        {expected_active_key, snap_in_registry, reg_job, reg_branch},
         equipment_tracker_.has_observed_equipment(),
         equipment_tracker_.slot_snapshot(0u),
         equipment_tracker_.slot_snapshot(1u));
@@ -2141,8 +1972,7 @@ std::string EngineState::format_mastery_spell_help(std::uint16_t spell_id, std::
     std::lock_guard lock(mutex_);
     const auto val = validate_mastery_locked(now_ms);
     return mastery::format_spell_help(
-        active_.job, active_.branch, active_.effective_level, active_.known,
-        spell_id, mastery_, val, base_desc, max_chars);
+        active_, spell_id, mastery_, val, base_desc, max_chars);
 }
 
 bool EngineState::observe_oxhud_frame(std::string_view payload, std::uint64_t now_ms)

@@ -1,5 +1,6 @@
 #pragma once
 
+#include "item_page_types.hpp"
 #include "ranged_slots.hpp"
 
 #include <algorithm>
@@ -10,16 +11,6 @@
 #include <string_view>
 
 namespace vanacore::soulspire::item_pages {
-
-// Only public display data. No player state, equipment eligibility or stat calculation.
-struct Page {
-    std::uint16_t item;
-    const char* soul;
-    unsigned level;
-    const char* slot;
-    const char* text;
-    int damage = -1;
-};
 
 #include "item_pages.inc"
 
@@ -165,12 +156,6 @@ inline void indicate(std::uint8_t* rows, unsigned limit)
     else if (n > 2 && !rows[n - 1])
         rows[n - 1] = arrow;
 }
-
-struct Selection {
-    std::uint16_t item = 0;
-    std::uint8_t bag = 0, index = 0;
-    bool operator==(const Selection&) const = default;
-};
 
 // One cursor per item-details object, including both sides of a comparison.
 // Zero delegates to the native detail window. Soul pages never index its 3x12 table.
