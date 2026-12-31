@@ -1,5 +1,6 @@
 #include "chat.hpp"
 #include "soulspire/levels.hpp"
+#include "soulspire/item_preview.hpp"
 #include "addons.hpp"
 
 #include <windows.h>
@@ -1534,17 +1535,19 @@ void __fastcall ctrl_draw_hook(void* ctrl, void* edx)
         targetwin::before_draw(ctrl); // [client] target.move, .width, ...: the Target window made at the game's place, put right before its first draw
     if (castbar::skip(ctrl)) // [client] castbar.hide: the cast bar left out
         return;
-    if (itemtips::empty(ctrl, chatfont::details_window(layout_of(ctrl)))) // [client] tips.empty.hide: an item's details with no
+    const bool item_details = chatfont::details_window(layout_of(ctrl));
+    if (itemtips::empty(ctrl, item_details)) // [client] tips.empty.hide: an item's details with no
         return; // item (an empty slot), or the comment box with no comment (the Check window's, no bazaar message), left out
 
     // a window an addon hides (vana.gameui.hide); the party list showing the fishing gauge is drawn all the same
     if (!target_hidden && !alliancelist::gauge(ctrl) && gameui::skip(ctrl))
         return;
+    const auto preview = item_details ? soulspire::item_preview::inspect(ctrl) : soulspire::item_preview::Panel{};
     {
         // vana.gameui.window: what the window draws kept for an addon that asked; one hidden by its layout's name drawn into nothing
         const char* layout = layout_of(ctrl);
-        // Let the old Status page keep updating while Soul Levels takes its place.
-        const bool suppressed = soulspire::levels::replaces_detail(ctrl, layout);
+        // Keep the native controls updating behind Soul Levels and equipment previews.
+        const bool suppressed = preview.body || soulspire::levels::replaces_detail(ctrl, layout);
         const gamewin::Drawing drawn(ctrl, suppressed);
         menu_follow_list(ctrl); // [client] menu.rows: a selection menu's window made taller for a list that grew after it opened
         const void* outer = itemslot::enter_window(ctrl); // [client] items.slot=hide: which window a square is drawn in
@@ -1578,6 +1581,7 @@ void __fastcall ctrl_draw_hook(void* ctrl, void* edx)
                 raise_over_chat(rect, chat);
         }
     }
+    preview.draw();
     soulspire::levels::draw(ctrl);
 }
 

@@ -1,6 +1,7 @@
 #include "flintlock_slots.hpp"
 #include "flintlock_models.hpp"
 #include "hooks.hpp"
+#include "item_preview.hpp"
 #include "ranged_slots.hpp"
 #include "scroll_menu.hpp"
 #include "weapon_meshes.hpp"
@@ -359,6 +360,7 @@ thread_local std::int32_t g_tls_ability_id = -1;
 thread_local char g_tls_name[96]{};
 thread_local char g_tls_row[96]{};
 thread_local char g_tls_desc[208]{};
+thread_local bool g_base_jobs = false;
 thread_local char g_tls_job_short[16]{};
 thread_local char g_tls_job_full[48]{};
 
@@ -757,6 +759,15 @@ void __fastcall hook_tooltip_jobs(const std::uint8_t* self, void*, char* out, un
     const std::uint8_t* item = nullptr;
     std::memcpy(&item, self + 0x1C, sizeof(item));
     if (item != nullptr && engine().enabled()) {
+        // Variant requirements appear on their own pages. Keep the native job
+        // list stable here without changing comparison or equip validation.
+        if (item_preview::base_jobs(read_u16_le(item + 0x14B0), level, jobs)) {
+            const bool previous = g_base_jobs;
+            g_base_jobs = true;
+            g_orig_tooltip_jobs(self, nullptr, out, level, jobs);
+            g_base_jobs = previous;
+            return;
+        }
         const std::uint8_t* slots = nullptr;
         std::memcpy(&slots, item + 0x14D4, sizeof(slots));
         const ActiveSoul soul = engine().active_soul();
@@ -773,7 +784,7 @@ void __fastcall hook_tooltip_jobs(const std::uint8_t* self, void*, char* out, un
 
 const char* __cdecl hook_item_job_label(int table, int job) noexcept
 {
-    if (table == 2 && job >= 1 && job <= 22) {
+    if (!g_base_jobs && table == 2 && job >= 1 && job <= 22) {
         const ActiveSoul s = engine().active_soul();
         if (s.known && s.job == static_cast<std::uint8_t>(job) && s.branch >= 1 && s.branch <= 3) {
             std::string abbr;
