@@ -16,11 +16,13 @@
 
 #include "../gfx/vanacore_gfx.h"
 #include "chatfont.hpp"
+#include "game.hpp"
 #include "gametext.hpp"
 #include "imports.hpp"
 #include "log.hpp"
 #include "scan.hpp"
 #include "soulspire/state.hpp"
+#include "soulspire/experience.hpp"
 #include "text.hpp"
 #include "textcache.hpp"
 #include "textshade.hpp"
@@ -125,6 +127,7 @@ constexpr char kShapeScaled[] = "?? ?? ?? ?? ?? 56 8B F1 57 8B 6E 14 8D 4E 04 89
 constexpr char kLevelDraw[] = "83 EC 28 55 56 57 8B F1 E8 ?? ?? ?? ?? 84 C0 0F 84 ?? ?? ?? ?? E8 ?? ?? ?? ?? 85 C0 74 12 "
                               "F6 40 03 40 74 0C BF 40 40 40 80";
 constexpr std::size_t kLevelPrologue = 5;        // sub esp,28h; push ebp; push esi
+constexpr std::ptrdiff_t kLevelShownCall = 0x08; // native visibility test on the Level / EXP window
 constexpr std::ptrdiff_t kMasterFlagsAt = 0x43;  // mov al,[flags]
 constexpr std::ptrdiff_t kMasterAt = 0x1C;       // in the window: the master level's shown only while it's clear
 constexpr std::ptrdiff_t kLevelLineCall = 0x1ED; // YkDrawString of "Level 75"
@@ -284,6 +287,8 @@ bool g_exp_short_next = false; // .exp.shortnext: "NEXT" for "NEXTLevel"
 
 bool g_tried = false;
 PersonaDraw g_draw = nullptr;       // the game's, through the trampoline
+using LevelShown = bool(__thiscall*)(void* self);
+LevelShown g_level_shown = nullptr;
 PersonaDraw g_level_draw = nullptr; // the Level / EXP window's, through its trampoline
 const std::uint8_t* g_master_flags = nullptr;
 DrawString g_level_string = nullptr; // what the Level / EXP window's "Level 75" and "NEXTLevel" calls went to
@@ -568,7 +573,7 @@ void fit_window(char* self, int height)
 
 // A flat line `length` long from `x`, `y`, its ends fading out: font 0's dash's quad, its every corner on the white
 // middle of its stroke, drawn as two halves
-void draw_line(int x, int y, int length, std::uint32_t colour)
+void draw_line(int x, int y, int length, std::uint32_t colour, short height = 1)
 {
     char** font = g_font != nullptr ? g_font(0) : nullptr;
     char** glyphs = font != nullptr ? reinterpret_cast<char**>(*font) : nullptr;
@@ -584,10 +589,12 @@ void draw_line(int x, int y, int length, std::uint32_t colour)
         return;
     const float u = u0 + (u1 - u0) * kWhiteTexel[0] / kDashTexels;
     const float v = v0 + (v1 - v0) * kWhiteTexel[1] / kDashTexels;
-    const int half = length / 2;
-    for (int part = 0; part < 2; ++part) {
+    // A solid rectangle for the EXP gauge, a fading separator elsewhere.
+    const bool solid = height > 1;
+    const int half = solid ? length : length / 2;
+    for (int part = 0; part < (solid ? 1 : 2); ++part) {
         const short xs[4] = {0, static_cast<short>(half), 0, static_cast<short>(half)};
-        const short ys[4] = {0, 0, 1, 1};
+        const short ys[4] = {0, 0, height, height};
         for (int i = 0; i < 4; ++i) {
             field<short>(g_line, kLocalX + i * 2) = xs[i];
             field<short>(g_line, kLocalY + i * 2) = ys[i];
@@ -595,7 +602,7 @@ void draw_line(int x, int y, int length, std::uint32_t colour)
             field<float>(corner, kU) = u;
             field<float>(corner, kV) = v;
             const bool right = (i & 1) != 0;
-            const bool end = part == 0 ? !right : right; // the line's ends see-through
+            const bool end = !solid && (part == 0 ? !right : right); // the line's ends see-through
             field<std::uint32_t>(corner, kColour) = end ? colour & 0x00FFFFFF : colour;
         }
         g_quad(g_line, x + part * half, y, 1.0f, 1.0f, kWhite, 0);
@@ -859,6 +866,47 @@ void fit_level(char* self, bool shorter)
     g_exp_shorter = shorter;
 }
 
+// The stock number fields are only five digits wide. Keep the movable
+// window and lay each seven-digit value on its own row inside its frame.
+bool draw_soul_exp(char* self, bool hide_level)
+{
+    const auto& xp = soulspire::experience::balance;
+    if (!xp.required || !g_string || !g_reverse || !g_quad || !g_font || !g_sync || !g_flags)
+        return false;
+    if (!g_level_shown(self) || !(*g_flags & 1))
+        return true; // the game would skip the contents too
+    game::Player player{};
+    if (!game::player(player) || !xp.matches(player.main_job, player.main_job_level, player.exp, player.exp_needed))
+        return false;
+    const auto* rect = reinterpret_cast<const short*>(self + kRectAt);
+    const int left = rect[0] + 8, top = rect[1] + 10, right = rect[2] - 8;
+    const int span = right - left;
+    if (span < 80 || rect[3] - rect[1] < (hide_level ? 76 : 88))
+        return false;
+    const auto* sync = g_sync();
+    const auto colour = sync && (sync[3] & 0x40) ? 0x80404040u : kWhite;
+    char line[24];
+    int y = top;
+    if (!hide_level) {
+        std::snprintf(line, sizeof line, "Level %u", xp.level);
+        text(left, y, line, colour);
+        y += kLevelRow;
+    }
+    const auto row = [&](const char* label, unsigned value) {
+        text(left, y, label, colour);
+        std::snprintf(line, sizeof line, "%u", value);
+        text_right(right, y + kLevelRow, line, colour);
+        y += 2 * kLevelRow;
+    };
+    row("EXP", xp.current);
+    row(g_exp_short_next ? "NEXT" : "NEXTLevel", xp.required);
+    draw_line(left, y + 2, span, 0x80303038, 4);
+    const int filled = static_cast<int>(xp.current * span / xp.required);
+    if (filled)
+        draw_line(left, y + 2, filled, 0x8080713C, 4);
+    return true;
+}
+
 // status.exp.level=0: everything the window draws a row higher, the "Level 75" row not drawn (level_line), the window
 // a row shorter
 void __fastcall level_hook(char* self, void*)
@@ -866,6 +914,8 @@ void __fastcall level_hook(char* self, void*)
     const bool master = static_cast<std::uint8_t>(self[kMasterAt]) == 0 && (*g_master_flags & 1) != 0;
     const bool hide = !g_exp_level && !master;
     fit_level(self, hide);
+    if (!master && draw_soul_exp(self, hide))
+        return;
     if (!hide) {
         g_level_draw(self);
         return;
@@ -1047,11 +1097,13 @@ void install_level(HMODULE game)
 {
     const std::uintptr_t at = scan::find(game, kLevelDraw);
     const auto* code = reinterpret_cast<const std::uint8_t*>(at);
-    if (at == 0 || code[kMasterFlagsAt - 1] != 0xA0 || !is_call(at + kLevelLineCall) || !is_call(at + kNextLabelCall) ||
+    if (at == 0 || !is_call(at + kLevelShownCall) || code[kMasterFlagsAt - 1] != 0xA0 ||
+        !is_call(at + kLevelLineCall) || !is_call(at + kNextLabelCall) ||
         code[kNextLabelCall - 4] != 0x6A || code[kNextLabelCall - 3] != 0x58) {
         log::write(L"Status window: the game's drawing of the Level / EXP window wasn't found in FFXiMain.dll: status.exp.* do nothing");
         return;
     }
+    g_level_shown = reinterpret_cast<LevelShown>(call_target(at + kLevelShownCall));
     g_master_flags = operand<const std::uint8_t*>(at + kMasterFlagsAt);
     g_level_string = reinterpret_cast<DrawString>(call_target(at + kLevelLineCall));
     g_level_message = reinterpret_cast<Message>(call_target(at + kNextLabelCall));
@@ -1206,7 +1258,8 @@ void on_frame()
     if (!g_language_searched)
         find_language();
     // a game in Japanese: hooked for its jobs' names, status on or off
-    if (g_on || !g_exp_level || g_exp_short_next || japanese() || soulspire::engine().enabled())
+    if (g_on || !g_exp_level || g_exp_short_next || japanese() || soulspire::engine().enabled() ||
+        soulspire::experience::balance.required)
         install_hook();
 }
 
