@@ -113,12 +113,22 @@ try {
             }
         }
     }
-    require(counts == std::array<unsigned, 4>{82, 56, 59, 62}, "Unexpected action count");
+    require(counts == std::array<unsigned, 4>{82, 56, 59, 65}, "Unexpected action count");
     require(control > 0, "Missing Commander control");
+    unsigned lookups = 0;
     for (const auto& [key, seat] : seats) {
         const auto [job, branch] = seat;
         state.set_active_soul(1, job, branch, 75, true, "matrix", 1);
-        for (std::uint16_t id = 1536 + 238; id <= 1536 + 248; ++id) {
+        const Key mastery{job, branch, ActionKind::Ability, 1536 + 250};
+        const bool eligible = key == "scarletweaver" || key == "bandit" || key == "blackbelt";
+        require(titles.contains(mastery) == eligible && levels.contains(mastery) == eligible,
+                "Wrong Soul Mastery assignment on " + key);
+        if (eligible) {
+            require(titles.at(mastery) == "Soul Mastery" && levels.at(mastery) == 10,
+                    "Incorrect Soul Mastery name or level on " + key);
+        }
+        for (std::uint16_t id = 1536 + 238; id <= 1536 + 250; ++id) {
+            ++lookups;
             const Key identity{job, branch, ActionKind::Ability, id};
             ActionRecord result;
             const bool visible = state.lookup_action(ActionKind::Ability, id, result);
@@ -129,8 +139,9 @@ try {
     state.clear_active_soul("zone");
     ActionRecord stale;
     require(!state.lookup_action(ActionKind::Ability, 1774, stale), "Stale trait after zone");
-    std::cout << "82 spells, 56 weapon skills, 59 ability choices, 62 traits and " << control
-              << " Commander control rows passed. All 99 scoped custom trait lookups passed.\n";
+    require(!state.lookup_action(ActionKind::Ability, 1786, stale), "Stale Soul Mastery after zone");
+    std::cout << "82 spells, 56 weapon skills, 59 ability choices, 65 traits and " << control
+              << " Commander control rows passed. All " << lookups << " scoped custom trait lookups passed.\n";
     return 0;
 } catch (const std::exception& ex) {
     std::cerr << ex.what() << '\n';
