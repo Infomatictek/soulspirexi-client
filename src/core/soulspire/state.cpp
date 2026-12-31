@@ -2330,7 +2330,7 @@ DiagnosticsSnapshot EngineState::diagnostics() const
 
 bool compute_crossed_back_weapon_matrix(const float* main_mat, const float* basis_mat,
                                         const float* origin_t, float back_depth_sep,
-                                        float* out_mat) noexcept
+                                        float* out_mat, const BackCrossPivot* pivot) noexcept
 {
     if (main_mat == nullptr || basis_mat == nullptr || out_mat == nullptr)
         return false;
@@ -2401,46 +2401,48 @@ bool compute_crossed_back_weapon_matrix(const float* main_mat, const float* basi
         }
     }
 
-    // Measure the in-plane diagonal angle `alpha = atan2(sx, sy)` of the downward-oriented shaft
-    // and rotate ALL 3 weapon basis rows strictly in-plane around `k` by `theta = clamp(2*alpha, +-70 deg)`.
-    // Because the rotation axis is `k` (Back normal), the Back-depth component of ALL 3 rows is
-    // 100% preserved — eliminating side-view V-flare and forward head-clipping across weapon models.
-    const float* shaft_row = main_mat + (shaft_idx * 4);
-    float s[3] = {shaft_row[0], shaft_row[1], shaft_row[2]};
-    if (dot3(s, uy) < 0.0f) {
-        s[0] = -s[0];
-        s[1] = -s[1];
-        s[2] = -s[2];
-    }
-    const float sx = dot3(s, ux);
-    const float sy = dot3(s, uy);
-    constexpr float kMaxCrossAngleRad = 70.0f * 3.14159265358979323846f / 180.0f;
-    float theta = 2.0f * std::atan2(sx, sy);
-    if (theta > kMaxCrossAngleRad)
-        theta = kMaxCrossAngleRad;
-    else if (theta < -kMaxCrossAngleRad)
-        theta = -kMaxCrossAngleRad;
+    // Orient the shaft down before reflecting its in-plane angle.
+    const float* shaft = main_mat + shaft_idx * 4;
+    const float sx = dot3(shaft, ux) * (dot3(shaft, uy) < 0.f ? -1.f : 1.f);
+    const float sy = best_abs_y;
+    // The Elvaan rigs can carry the main axe at 42–43 degrees.
+    const float max_angle = (pivot ? 115.f : 70.f) * 3.14159265358979323846f / 180.f;
+    float theta = pivot ? pivot->radians : 2.0f * std::atan2(sx, sy);
+    if (!std::isfinite(theta))
+        return false;
+    theta = std::clamp(theta, -max_angle, max_angle);
     const float cos_t = std::cos(theta);
     const float sin_t = std::sin(theta);
     const float one_minus_c = 1.0f - cos_t;
 
-    for (int r = 0; r < 3; ++r) {
-        const float* row = main_mat + (r * 4);
-        float* dst = out_mat + (r * 4);
+    const auto rotate = [&](const float* row, float* dst) noexcept {
         float kxv[3]{};
         cross3(k, row, kxv);
         const float kdv = dot3(k, row);
         dst[0] = row[0] * cos_t + kxv[0] * sin_t + k[0] * (kdv * one_minus_c);
         dst[1] = row[1] * cos_t + kxv[1] * sin_t + k[1] * (kdv * one_minus_c);
         dst[2] = row[2] * cos_t + kxv[2] * sin_t + k[2] * (kdv * one_minus_c);
-        dst[3] = 0.0f;
+    };
+    for (int r = 0; r < 3; ++r) {
+        rotate(main_mat + r * 4, out_mat + r * 4);
+        out_mat[r * 4 + 3] = 0.f;
     }
 
-    // Mirror translation Left<->Right across ux (sagittal plane) and offset outward along +uz.
-    const float dx = dot3(rel, ux);
-    out_mat[12] = t[0] - (2.0f * dx) * ux[0] + back_depth_sep * uz[0];
-    out_mat[13] = t[1] - (2.0f * dx) * ux[1] + back_depth_sep * uz[1];
-    out_mat[14] = t[2] - (2.0f * dx) * ux[2] + back_depth_sep * uz[2];
+    if (pivot) {
+        float offset[3]{};
+        for (int j = 0; j < 3; ++j)
+            offset[j] = t[j] - pivot->center[j];
+        rotate(offset, out_mat + 12);
+        for (int j = 0; j < 3; ++j) {
+            out_mat[12+j] += pivot->center[j] + back_depth_sep * uz[j];
+            if (!std::isfinite(out_mat[12+j]))
+                return false;
+        }
+    } else {
+        const float dx = dot3(rel, ux);
+        for (int j = 0; j < 3; ++j)
+            out_mat[12+j] = t[j] - (2.f * dx) * ux[j] + back_depth_sep * uz[j];
+    }
     out_mat[15] = 1.0f;
     return true;
 }
