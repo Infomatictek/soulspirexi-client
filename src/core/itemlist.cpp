@@ -1098,6 +1098,16 @@ void install(const wchar_t* ini)
     reload(ini);
 }
 
+void preload_names()
+{
+    if (!g_names_warmed) {
+        if (HANDLE thread = CreateThread(nullptr, 0, &warm_names, nullptr, 0, nullptr)) {
+            g_names_warmed = true;
+            CloseHandle(thread);
+        }
+    }
+}
+
 void on_frame()
 {
     const sortorder::Order* order = sortorder::order(sortorder::List::items);
@@ -1106,11 +1116,8 @@ void on_frame()
         !g_tried)
         install_hook();
     apply_compare(); // an addon's order taken or let go since the last frame
-    if ((g_az || (order != nullptr && order->by_name)) && !g_names_warmed) {
-        g_names_warmed = true;
-        if (HANDLE thread = CreateThread(nullptr, 0, &warm_names, nullptr, 0, nullptr))
-            CloseHandle(thread);
-    }
+    if (g_az || (order != nullptr && order->by_name))
+        preload_names();
     if (g_reposition != nullptr)
         move_item_info();
 }

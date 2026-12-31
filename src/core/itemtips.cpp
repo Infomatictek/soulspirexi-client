@@ -186,7 +186,7 @@ void __fastcall rebuild_hook(char* self, void* edx)
     std::memcpy(base, table, kRows);
     const bool customized = soulspire::item_preview::rebuild(self, base, self[kPage]);
     const bool merged = g_on && merge(base, out);
-    soulspire::item_preview::prepared(self, merged ? out : base, merged, most_rows());
+    soulspire::item_preview::prepared(self, merged ? out : base, merged, most_rows(), self[kPage]);
     if (!merged && !customized) {
         if (kept != nullptr)
             kept->self = nullptr;
@@ -327,7 +327,10 @@ struct Box {
     int left = 0, right = 0, bottom = 0, below = 0;
 };
 
-int grown_boxes(Box (&out)[kKept])
+Box g_previews[kKept];
+int g_preview_count = 0;
+
+int grown_boxes(Box (&out)[2 * kKept])
 {
     int n = 0;
     for (const Grown& grown : g_grown) {
@@ -338,6 +341,15 @@ int grown_boxes(Box (&out)[kKept])
         const short right = read<short>(grown.window + kRect + 4), bottom = read<short>(grown.window + kRect + 6);
         if (bottom - top > grown.base)
             out[n++] = {left, right, top + grown.base, bottom + kUnderGap};
+    }
+    for (int i = 0; i < g_preview_count; ++i) {
+        const auto& preview = g_previews[i];
+        // When the base already grew, the game still puts prices under the
+        // original height. Extend the existing entry at that anchor, too.
+        for (int j = 0; j < n; ++j)
+            if (out[j].left == preview.left && out[j].below == preview.bottom + kUnderGap)
+                out[j].below = std::max(out[j].below, preview.below);
+        out[n++] = preview;
     }
     return n;
 }
@@ -394,7 +406,7 @@ void lower()
 {
     const char* manager = hudwin::manager();
     __try {
-        Box boxes[kKept];
+        Box boxes[2 * kKept];
         const int n = grown_boxes(boxes);
         if (manager != nullptr && (n != 0 || g_lowered_count != 0))
             lower_walk(manager, boxes, n);
@@ -536,6 +548,13 @@ void on_frame()
     soulspire::item_preview::on_frame(g_hooked);
     widen(g_on && g_hooked);
     lower();
+    g_preview_count = 0;
+}
+
+void preview_bounds(int left, int right, int native_bottom, int bottom)
+{
+    if (bottom > native_bottom && g_preview_count < kKept)
+        g_previews[g_preview_count++] = {left, right, native_bottom, bottom + kUnderGap};
 }
 
 int lowered(const void* window)

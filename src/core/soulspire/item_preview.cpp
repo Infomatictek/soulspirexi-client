@@ -9,6 +9,8 @@
 #include "../compat/ashita/host.hpp"
 #include "../gameui.hpp"
 #include "../hudwin.hpp"
+#include "../itemlist.hpp"
+#include "../itemtips.hpp"
 #include "../listtext.hpp"
 #include "../log.hpp"
 #include "../menu_draw.hpp"
@@ -45,7 +47,6 @@ Selection selected(const char* details)
 
 // One slot for each kept table in itemtips.cpp. Most screens have one, comparison has two.
 View views[4];
-unsigned next_view = 0;
 View* find(const char* details)
 {
     for (auto& v : views)
@@ -66,7 +67,10 @@ void on_frame(bool hooks_ready)
 {
     for (auto& v : views)
         v.cursor.frame();
-    if (!enabled() || !hooks_ready || !chat::menu_draw_ready()) {
+    const bool hooks = enabled() && hooks_ready && chat::menu_draw_ready() && hudwin::manager();
+    if (hooks && !ashita::resource_items_ready())
+        itemlist::preload_names();
+    if (!hooks || !ashita::resource_items_ready()) {
         if (ready)
             for (auto& v : views)
                 v = {};
@@ -75,12 +79,12 @@ void on_frame(bool hooks_ready)
     }
     static bool attempted = false;
     if (!attempted) {
-        attempted = true;
         const auto game = GetModuleHandleW(L"FFXiMain.dll");
-        if (game && uispace::find(game) && gameui::enable_menu_input()) {
-            frame = reinterpret_cast<menu_draw::FrameDraw>(scan::find(game, menu_draw::kFrameDraw));
-            text = reinterpret_cast<menu_draw::DrawString>(scan::find(game, menu_draw::kDrawString));
-        }
+        if (!game || !uispace::find(game) || !gameui::enable_menu_input())
+            return;
+        attempted = true;
+        frame = reinterpret_cast<menu_draw::FrameDraw>(scan::find(game, menu_draw::kFrameDraw));
+        text = reinterpret_cast<menu_draw::DrawString>(scan::find(game, menu_draw::kDrawString));
         log::write(frame && text ? L"Soulspire: equipment preview pages ready" :
                                    L"Soulspire: equipment previews unavailable, preserving native details");
     }
@@ -89,10 +93,7 @@ void on_frame(bool hooks_ready)
 
 bool base_jobs(std::uint16_t id, unsigned& level, std::uint32_t& jobs)
 {
-    if (!ready || item_pages::lookup(id).empty())
-        return false;
-    item_pages::repurposed(id, level, jobs);
-    return true;
+    return ready && item_pages::separate_requirements(id, level, jobs);
 }
 
 bool rebuild(const char* details, std::uint8_t* rows, char& native_page)
@@ -105,12 +106,14 @@ bool rebuild(const char* details, std::uint8_t* rows, char& native_page)
             *v = {};
         return false;
     }
-    if (!v) {
-        v = &views[next_view++ % std::size(views)];
-        *v = {};
-        v->details = details;
-    }
+    if (!v)
+        v = item_pages::acquire(views, details);
+    if (!v)
+        return false;
+    const bool paired = v->cursor.paired;
     const bool changed = v->select(selected(details));
+    if (changed && paired)
+        native_page = 0;
     if (v->pages.empty())
         return false;
     if (changed)
@@ -120,18 +123,23 @@ bool rebuild(const char* details, std::uint8_t* rows, char& native_page)
         })) {
         // The Testing overlay appends conditional lines to the English weapon DAT.
         const auto item = v->cursor.selection.item;
-        const char* description = ashita::resource_item_description(item);
-        v->lines = item_pages::base_lines(item, description ? description : "");
+        const char* description = ashita::resource_display_description(item);
+        v->lines = item_pages::base_lines(item, description ? description : "", item_pages::description_rows(rows));
     }
     const auto filtered = item_pages::base_rows(rows, v->lines);
     std::copy(filtered.begin(), filtered.end(), rows);
     return true;
 }
 
-void prepared(const char* details, std::uint8_t* rows, bool merged, unsigned limit)
+void prepared(const char* details, std::uint8_t* rows, bool merged, unsigned limit, char& native_page)
 {
-    if (auto* v = ready ? find(details) : nullptr)
+    if (auto* v = ready ? find(details) : nullptr) {
         v->prepare(rows, merged, limit);
+        // Apply the shared turn only inside the game's own per-item callback.
+        // Never write to a cached comparison window between callbacks.
+        if (v->cursor.paired)
+            native_page = static_cast<char>(v->cursor.native);
+    }
 }
 
 // Leave native overflow and augment turns alone until the last page. On wrap,
@@ -145,14 +153,14 @@ bool flip(const char* details)
 }
 
 // Short items may not receive Flip. Take the mapped Menu action only for a
-// visible single-page preview owned by the exact focused list and cursor.
-// In a multi-page comparison let the game's paired Flip handler drive both.
+// visible preview owned by the exact focused list and cursor. A comparison
+// uses one cycle for both panes, including their native pages.
 bool menu(const void* focused, int row, std::string_view layout)
 {
     return ready && item_pages::turn_visible(views, focused, row, layout);
 }
 
-Panel inspect(const void* control)
+static Panel inspect_live(const void* control)
 {
     Panel panel;
     if (!ready || gameui::veiled(control))
@@ -168,6 +176,9 @@ Panel inspect(const void* control)
     const auto* manager = hudwin::manager();
     const auto* focus = manager ? field<const char*>(manager, 0x54) : nullptr;
     v->cursor.show(focus, focus ? field<short>(focus, 0x4c) : -1);
+    const int left = field<short>(control, 0x3a), top = field<short>(control, 0x3c);
+    const int right = field<short>(control, 0x3e), bottom = field<short>(control, 0x40);
+    v->bounds = {left, top, right, bottom};
     const auto current = v->cursor.page;
     if (!current || current > v->pages.size())
         return panel;
@@ -175,21 +186,54 @@ Panel inspect(const void* control)
     int l, t, r, b;
     if (!uispace::area(l, t, r, b))
         return panel;
-    const int left = field<short>(control, 0x3a), top = field<short>(control, 0x3c);
-    const int right = field<short>(control, 0x3e), bottom = field<short>(control, 0x40);
+    double scale = 1, ox = 0, oy = 0;
+    // At extreme HUD scales a whole preview may no longer fit. In that
+    // case fall back to the normal menu scale instead of hiding the page.
+    if (hudwin::scaled(control, scale, ox, oy) && scale > 0 &&
+        r - l >= 366 * scale && b - t >= 192 * scale) {
+        panel.control = control;
+        l = static_cast<int>(ox + (l - ox) / scale);
+        r = static_cast<int>(ox + (r - ox) / scale);
+        t = static_cast<int>(oy + (t - oy) / scale);
+        b = static_cast<int>(oy + (b - oy) / scale);
+    }
     const int lines = 1 + static_cast<int>(std::count(page.text, page.text + std::strlen(page.text), '\n'));
     panel.width = std::min(366, r - l);
     panel.height = 64 + 16 * lines;
     if (panel.width < 300 || panel.height > b - t || bottom <= top || right <= left)
         return {};
-    panel.x = std::clamp(left, l, r - panel.width);
-    panel.y = std::clamp(top, t, b - panel.height);
-    panel.name = ashita::resource_item_name(page.item);
+    const auto* layout = field<const char*>(control, 4);
+    const bool upward = layout && !std::memcmp(layout + 0x46, "menu    itemx", 13);
+    item_pages::Bounds other{};
+    for (const auto& pane : views)
+        if (&pane != v && (pane.cursor.visible || pane.cursor.seen) &&
+            pane.cursor.focus == focus && pane.cursor.row == v->cursor.row)
+            other = pane.bounds;
+    v->bounds = item_pages::place(v->bounds, {l, t, r, b}, panel.width, panel.height, upward, other);
+    panel.x = v->bounds.left;
+    panel.y = v->bounds.top;
+    if (panel.y < bottom)
+        itemtips::preview_bounds(panel.x, v->bounds.right, bottom, v->bounds.bottom);
+    const char* name = ashita::resource_item_name(page.item);
+    if (name && *name && std::strlen(name) <= 34 &&
+        std::all_of(name, name + std::strlen(name), [](unsigned char c) { return c >= 32 && c <= 126; }))
+        panel.name = name;
     panel.body = page.text;
     std::snprintf(panel.heading, sizeof panel.heading, "%s   Lv.%u   %s", page.soul, page.level, page.slot);
     std::snprintf(panel.footer, sizeof panel.footer, "Soul %u / %u     Menu  >  %s", static_cast<unsigned>(current),
                   static_cast<unsigned>(v->pages.size()), current == v->pages.size() ? "Base item" : "Next Soul");
     return panel;
+}
+
+Panel inspect(const void* control)
+{
+    // A menu can be destroyed while its node is still present. Keep the
+    // exception boundary outside C++ objects with non-trivial destructors.
+    __try {
+        return inspect_live(control);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return {};
+    }
 }
 
 void Panel::draw() const
@@ -199,6 +243,7 @@ void Panel::draw() const
     const short bounds[] = {static_cast<short>(x), static_cast<short>(y),
                             static_cast<short>(x + width), static_cast<short>(y + height)};
     const listtext::Window window(bounds);
+    const hudwin::Scaled scaled(control);
     const menu_draw::Frame box{width, height, 1};
     vanacore_gfx_window_drawing(1);
     frame(&box, x, y, 1.0f, 1.0f, white, 0, 0);

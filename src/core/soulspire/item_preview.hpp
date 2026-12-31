@@ -10,12 +10,13 @@ bool enabled();
 void on_frame(bool hooks_ready);
 bool base_jobs(std::uint16_t id, unsigned& level, std::uint32_t& jobs);
 bool rebuild(const char* details, std::uint8_t* rows, char& native_page);
-void prepared(const char* details, std::uint8_t* rows, bool merged, unsigned limit);
+void prepared(const char* details, std::uint8_t* rows, bool merged, unsigned limit, char& native_page);
 bool flip(const char* details);
 bool menu(const void* focused, int row, std::string_view layout);
 
 // The original control still runs its update while the Soul page is visible.
 struct Panel {
+    const void* control = nullptr;
     const char* name = nullptr;
     const char* body = nullptr;
     char heading[96]{}, footer[64]{};

@@ -57,12 +57,32 @@ inline void check_item_pages()
           repurposed(18798, lv, jobs) && lv == 10 && jobs == (1u << 11) &&
           repurposed(18256, lv, jobs) && lv == 1 && jobs == (1u << 20),
           "Only repurposed grips and Orphic Egg need replacement base requirements");
+    check(!separate_requirements(14168, lv, jobs) && !separate_requirements(17594, lv, jobs) &&
+          separate_requirements(18246, lv, jobs) && separate_requirements(16833, lv, jobs) &&
+          separate_requirements(18148, lv, jobs) && lv == 1 && jobs == (1u << 20),
+          "Keep normal job formatting on shared gear and separate only variant-specific requirements");
+    check(!level(16767, "Berserker") && !level(16201, "Berserker") && !level(19132, "Berserker"),
+          "No Berserker conversion on inaccessible one-handed weapons or shields");
     const auto lines = base_lines(17594, "DMG:14\nMP +4\n[Penitent Lv.10]\nPower 14");
     check(lines == 2 && base_lines(17594, "DMG:14\n[Other]") == 20 &&
           base_lines(18799, "old description") == 0 && base_lines(18256, "old latent") == 0,
           "Base details exclude only obsolete and inline conditional descriptions");
 
     Rows raw;
+    raw.fill(item_pages::empty);
+    const std::uint8_t overflow[] = {1, 0, 10, 11, 12, 13, 14, 15, 16, 17, 18, arrow,
+                                     1, 0, 19, 0x32, 0x33, 0x46};
+    std::copy(std::begin(overflow), std::end(overflow), raw.begin());
+    const auto wrapped = base_lines(17594, "DMG:14\nMP +4\n[Penitent Lv.10]\n1\n2\n3\n4\n5\n6", description_rows(raw.data()));
+    auto repacked = base_rows(raw.data(), wrapped);
+    check(wrapped == 3 && repacked[4] == 12 && repacked[5] == 0x32 && repacked[6] == 0x33 &&
+          repacked[7] == 0x3c && repacked[12] == item_pages::empty,
+          "Keep wrapped base lines and return displaced requirements to page one without Extended tooltips");
+    raw[18] = 0x1e;
+    repacked = base_rows(raw.data(), wrapped);
+    check(repacked[5] == 0x32 && repacked[12] == 1 && repacked[14] == 0x1e &&
+          base_lines(17594, "Unmodified\nDescription", 10) == 20,
+          "Displaced requirements move independently of native augment rows and unmodified translations stay intact");
     raw.fill(item_pages::empty);
     const std::uint8_t first[] = {1, 0, 10, 11, 12, 13, 0x32, 0x46};
     std::copy(std::begin(first), std::end(first), raw.begin());
@@ -103,14 +123,36 @@ inline void check_item_pages()
           "Only the focused visible list handles Menu, ordinary comparison stays on base");
     check(!v.select({17594, 1, 3}) && v.cursor.page == 1 && turn() && v.cursor.page == 2 &&
           turn() && v.cursor.page == 0, "Per-frame rebuild preserves the cursor until wrap");
+    check(!turn_visible(views, &focus, 7, "mnstorag") && !turn_visible(views, &focus, 7, "itmstora") &&
+          !turn_visible(views, &focus, 7, "playermo") && !turn_visible(views, &focus, 7, "shopbuy") &&
+          !v.cursor.page, "Storage selectors, Action and confirmation menus retain Menu");
+    check(turn_visible(views, &focus, 7, "inspect") && v.cursor.page == 1 &&
+          turn_visible(views, &focus, 7, "auchisto") && v.cursor.page == 2 && turn(),
+          "Check and Auction History can open short gear previews");
     other.prepare(raw.data(), false, 12);
-    check(!turn() && !v.cursor.page, "Comparison with ordinary multi-page item delegates both native flips");
+    v.native_count = 2;
+    check(turn() && v.cursor.native == 1 && other.cursor.native == 1 && !v.cursor.page &&
+          turn() && v.cursor.native == 0 && other.cursor.native == 2 && !v.cursor.page &&
+          turn() && v.cursor.page == 1 && !other.cursor.native &&
+          turn() && v.cursor.page == 2 && turn() && !v.cursor.page && !v.cursor.native && !other.cursor.native,
+          "Two versus three native pages show all overflow, then both Soul pages, then both bases");
     other.prepare(raw.data(), true, 36);
-    check(turn() && v.cursor.page == 1, "After merging, the comparison no longer defers to native overflow");
+    v.select({18798, 1, 3});
+    v.native_count = 2;
+    v.cursor.show(&focus, 7);
+    for (int cycle = 0; cycle < 2; ++cycle) {
+        check(turn() && v.cursor.native == 1 && !other.cursor.native &&
+              turn() && v.cursor.page == 1 && !other.cursor.native &&
+              turn() && !v.cursor.page && !v.cursor.native && !other.cursor.native,
+              "A one-page ordinary comparison never turns to a blank page on a multi-page preview");
+    }
+    v.select({17594, 1, 3});
+    v.cursor.show(&focus, 7);
     other.select({18798, 0, 7});
     other.cursor.show(&focus, 7);
-    check(turn() && v.cursor.page == 2 && other.cursor.page == 1 && turn() && !v.cursor.page && !other.cursor.page,
-          "Two previews in comparison have independent page counts");
+    check(turn() && v.cursor.page == 1 && other.cursor.page == 1 &&
+          turn() && v.cursor.page == 2 && !other.cursor.page && turn() && !v.cursor.page && !other.cursor.page,
+          "Comparisons share a cycle and hold the shorter preview on its base");
     check(turn() && v.select({17594, 2, 3}) && !v.cursor.page && !v.cursor.visible &&
           v.flip(0) && v.select({17594, 2, 4}) && !v.cursor.page,
           "Another copy in a different bag or inventory slot starts on base");
@@ -123,6 +165,26 @@ inline void check_item_pages()
     v.cursor.frame();
     v.cursor.frame();
     check(!v.cursor.page && !v.cursor.visible, "Closing a detail window clears the preview");
+    const Bounds screen{0, 0, 800, 600}, short_box{10, 400, 376, 456};
+    const auto anchored = item_pages::place(short_box, screen, 366, 192, true, {});
+    check(anchored.bottom == short_box.bottom && anchored.top == 264, "Bottom-anchored details grow up");
+    const auto beside = item_pages::place(short_box, screen, 366, 192, false, anchored);
+    const auto stacked = item_pages::place(short_box, {0, 0, 640, 480}, 366, 192, false, anchored);
+    check(!beside.overlaps(anchored) && !stacked.overlaps(anchored) && stacked.top >= 0 && beside.right <= 800,
+          "Keep adjacent and stacked previews inside the available menu area");
+    View slots[4]{};
+    char keys[6]{};
+    for (int i = 0; i < 4; ++i) {
+        slots[i].details = keys + i;
+        slots[i].cursor.show(&focus, 7);
+    }
+    slots[0].cursor.page = 1;
+    slots[2] = {};
+    check(acquire(slots, keys + 4) == &slots[2] && slots[0].cursor.page == 1,
+          "A free slot is preferred over an open comparison");
+    slots[2].cursor.show(&focus, 7);
+    check(!acquire(slots, keys + 5) && acquire(slots, keys) == &slots[0],
+          "If every view is active keep existing previews intact");
     Cursor cursor;
     bool wraps = true;
     for (unsigned i = 1; i <= 67; ++i)

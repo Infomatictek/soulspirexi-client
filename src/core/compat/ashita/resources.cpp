@@ -1268,6 +1268,17 @@ const char* resource_item_description(uint32_t id)
     return item != nullptr ? item->Description[2] : nullptr;
 }
 
+bool resource_items_ready()
+{
+    return g_items.ready.load(std::memory_order_acquire);
+}
+
+const char* resource_display_description(uint32_t id)
+{
+    const sdk::IItem* item = resource_items_ready() ? item_by_id(id, false) : nullptr;
+    return item != nullptr ? item->Description[0] : nullptr;
+}
+
 const void* resource_addon_item(uint32_t id)
 {
     return addon_lookup(

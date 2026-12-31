@@ -28,6 +28,9 @@ void reload(const wchar_t* ini);
 // auction.rows, shop.rows or equip.rows is over 10 or items.autosort is on (once FFXiMain.dll is unpacked).
 void on_frame();
 
+// Share the background item index with menus that need item descriptions.
+void preload_names();
+
 // vana.sort.now: the bags listed now (the Items list's, the Mog House's storage's) put in the sorted order again, as they
 // are when they open. True when one was up.
 bool sort_now();
