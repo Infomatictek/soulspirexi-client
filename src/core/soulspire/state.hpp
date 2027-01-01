@@ -392,7 +392,7 @@ public:
 
     std::uint32_t replace_visibility(const std::vector<VisibilityRecord>& records);
     void clear_visibility();
-    static constexpr std::uint64_t MatinsReady = std::uint64_t{1} << 63;
+    static constexpr std::uint64_t FreeCastReady = std::uint64_t{1} << 63;
     void observe_ward_status(std::string_view fields);
     std::uint64_t spell_menu_key() const;
     std::vector<VisibilityRecord> spell_menu_unlocks(unsigned& level) const;
@@ -496,6 +496,7 @@ private:
     bool matches_book_locked(std::string_view key) const;
     void reconcile_book_locked();
     bool matins_ready_ = false;
+    bool surge_ready_ = false;
     ActiveSoul active_{};
     bool confirmed_empty_soul_ = false;
 
@@ -553,10 +554,18 @@ private:
 inline void EngineState::observe_ward_status(std::string_view fields)
 {
     std::lock_guard lock(mutex_);
-    matins_ready_ = false;
+    matins_ready_ = surge_ready_ = false;
     while (!fields.empty()) {
         const auto end = fields.find(';');
-        if (fields.substr(0, end) == "matins=1") {
+        const auto field = fields.substr(0, end);
+        if (active_.job == 16 && active_.branch == 3 && field.starts_with("surge_rem=")) {
+            // SSHD reports whole seconds remaining on Azure Surge.
+            const auto value = field.substr(10);
+            surge_ready_ = value.find_first_not_of("0123456789") == std::string_view::npos &&
+                           value.find_first_not_of('0') != std::string_view::npos;
+            break;
+        }
+        if (active_.job == 3 && active_.branch == 1 && field == "matins=1") {
             matins_ready_ = true;
             break;
         }
@@ -579,8 +588,9 @@ inline std::uint64_t EngineState::spell_menu_key() const
             return runtime.goetist.element;
         return 0;
     };
-    const bool ready = matins_ready_ && active_.job == 3 && active_.branch == 1 && active_.effective_level >= 50;
-    return (ready ? MatinsReady : 0) | generation | (std::uint64_t{dynamic_runtime_.active} << 56) |
+    const bool ready = (matins_ready_ && active_.job == 3 && active_.branch == 1 && active_.effective_level >= 50) ||
+                       (surge_ready_ && active_.job == 16 && active_.branch == 3 && active_.effective_level >= 10);
+    return (ready ? FreeCastReady : 0) | generation | (std::uint64_t{dynamic_runtime_.active} << 56) |
            (std::uint64_t{dynamic_runtime_.replace_base} << 57) | (book_key(dynamic_runtime_) << 58) |
            (std::uint64_t{active_.job} << 32) |
            (std::uint64_t{active_.branch} << 40) | (std::uint64_t{active_.effective_level} << 48);

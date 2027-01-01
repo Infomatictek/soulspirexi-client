@@ -2,6 +2,7 @@
 
 #include "state.hpp"
 #include "eight_spells.hpp"
+#include "chrysalis_spells.hpp"
 
 #include <algorithm>
 #include <array>
@@ -76,7 +77,7 @@ inline void prepare_nin_spell(MagicRow& row, const VisibilityRecord& rule,
     if (rule.branch == 3 && id == 320) timing(4, 10);
 }
 
-inline void prepare_blu_spell(MagicRow& row, const VisibilityRecord& rule, unsigned level, unsigned retail_level,
+inline void prepare_blu_spell(MagicRow& row, const VisibilityRecord& rule, unsigned level, unsigned retail_level, bool surge,
                               const auto& cost, const auto& timing)
 {
     const unsigned id = rule.action_id;
@@ -98,6 +99,22 @@ inline void prepare_blu_spell(MagicRow& row, const VisibilityRecord& rule, unsig
                 break;
             }
         }
+    } else if (rule.branch == 3) {
+        for (const auto& spell : chrysalis::catalog) {
+            if (id != spell.id || rule.min_effective_level != spell.level || level < spell.level)
+                continue;
+            cost(surge ? 0 : spell.mp);
+            // Recast hints are a byte of quarter-seconds. The server sends
+            // Last Instar's full 90-second timer with the completed cast.
+            row[12] = surge ? 0 : spell.cast_quarters;
+            row[13] = static_cast<std::uint8_t>(std::min(255u, 4u * spell.recast_seconds));
+            if (id >= 658) {
+                row[68] = 0;
+                row[70] = row[71] = 0;
+                if (id == 690) row[72] = 1; // Last Instar replaces an area heal.
+            }
+            break;
+        }
     } else if (rule.branch == 2 && level < retail_level && retail_level <= 99) {
         // Early Magus baseline spells use the original unlock and MP.
         const unsigned mp = row[10] | (row[11] << 8);
@@ -106,7 +123,7 @@ inline void prepare_blu_spell(MagicRow& row, const VisibilityRecord& rule, unsig
     }
 }
 
-inline void prepare_soul_spell(MagicRow& row, const VisibilityRecord& rule, unsigned level, bool matins = false)
+inline void prepare_soul_spell(MagicRow& row, const VisibilityRecord& rule, unsigned level, bool free_cast = false)
 {
     const unsigned id = rule.action_id;
     const auto cost = [&](unsigned mp) {
@@ -143,7 +160,7 @@ inline void prepare_soul_spell(MagicRow& row, const VisibilityRecord& rule, unsi
         row[68] = 0;
     switch (rule.job) {
     case 3: // WHM. Percentage costs are validated and charged by the server.
-        prepare_whm_spell(row, rule, level, matins, cost, timing);
+        prepare_whm_spell(row, rule, level, free_cast, cost, timing);
         break;
     case 8: // DRK
         if (rule.branch == 1) { cost(12); timing(6, 12); }
@@ -161,7 +178,7 @@ inline void prepare_soul_spell(MagicRow& row, const VisibilityRecord& rule, unsi
         }
         break;
     case 16: // BLU
-        prepare_blu_spell(row, rule, level, retail_level, cost, timing);
+        prepare_blu_spell(row, rule, level, retail_level, free_cast, cost, timing);
         break;
     case 20: // SCH
         if (rule.branch == 3 && (id == 99 || id == 159)) {
@@ -216,7 +233,7 @@ inline void apply_inherited_milestones(std::uint8_t* table, MagicOriginals& orig
 }
 
 inline void apply_soul_spells(std::uint8_t* table, MagicOriginals& originals,
-                              const std::vector<VisibilityRecord>& rules, unsigned level, bool matins = false)
+                              const std::vector<VisibilityRecord>& rules, unsigned level, bool free_cast = false)
 {
     for (const auto& rule : rules) {
         if (!table || rule.job == 0 || rule.job > 22 || !rule.action_id || rule.action_id >= 896 ||
@@ -230,7 +247,7 @@ inline void apply_soul_spells(std::uint8_t* table, MagicOriginals& originals,
             continue;
         if (!originals.emplace(rule.action_id, row).second)
             continue;
-        prepare_soul_spell(row, rule, level, matins);
+        prepare_soul_spell(row, rule, level, free_cast);
         std::memcpy(entry, row.data(), row.size());
     }
 }

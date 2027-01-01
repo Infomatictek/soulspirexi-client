@@ -1,6 +1,7 @@
 #include "state.hpp"
 #include "json_scan.hpp"
 #include "eight_spells.hpp"
+#include "chrysalis_spells.hpp"
 #include "spellbook_sync.hpp"
 
 #include <algorithm>
@@ -170,7 +171,7 @@ void EngineState::reset_all()
     registry_soul_count_ = 0;
     registry_hash_.clear();
     registry_source_ = "unloaded";
-    matins_ready_ = false;
+    matins_ready_ = surge_ready_ = false;
     active_ = {};
     confirmed_empty_soul_ = false;
     actions_.clear();
@@ -215,7 +216,7 @@ void EngineState::reset_all()
 void EngineState::reset_session(std::uint32_t local_character_id)
 {
     std::lock_guard lock(mutex_);
-    matins_ready_ = false;
+    matins_ready_ = surge_ready_ = false;
     active_ = {};
     confirmed_empty_soul_ = false;
     active_.character_id = local_character_id;
@@ -644,6 +645,8 @@ void EngineState::set_active_soul(std::uint32_t char_id, std::uint8_t job, std::
                                   std::uint64_t now_ms)
 {
     std::lock_guard lock(mutex_);
+    if (job != 16 || branch != 3 || !known || (effective_level && effective_level < 10) || (char_id && char_id != active_.character_id))
+        surge_ready_ = false;
     if (job != 3 || branch != 1 || !known || (effective_level && effective_level < 50) || (char_id && char_id != active_.character_id))
         matins_ready_ = false;
     if (char_id != 0)
@@ -664,6 +667,8 @@ void EngineState::set_active_soul(std::uint32_t char_id, std::uint8_t job, std::
 void EngineState::update_live_job_level(std::uint8_t job, std::uint8_t effective_level)
 {
     std::lock_guard lock(mutex_);
+    if ((job && job != 16) || (effective_level && effective_level < 10))
+        surge_ready_ = false;
     if ((job && job != 3) || (effective_level && effective_level < 50))
         matins_ready_ = false;
     if (job >= 1 && job <= 22) {
@@ -685,6 +690,7 @@ void EngineState::clear_active_soul(std::string_view reason)
 {
     std::lock_guard lock(mutex_);
     mastery_ = {};
+    matins_ready_ = surge_ready_ = false;
     active_.branch = 0;
     active_.known = false;
     dynamic_runtime_ = {};
@@ -1518,7 +1524,24 @@ int EngineState::resolve_classic_spell_name(std::string_view name) const
 {
     std::lock_guard lock(mutex_);
     if (!enabled() || !active_.known || active_.effective_level < 10 ||
-        (active_.job != 5 && active_.job != 7) || (dynamic_runtime_.active && dynamic_runtime_.replace_base))
+        (dynamic_runtime_.active && dynamic_runtime_.replace_base))
+        return 0;
+    if (active_.job == 16 && active_.branch == 3) {
+        const auto query = to_lower_ascii(name);
+        for (const auto& spell : chrysalis::catalog) {
+            if (active_.effective_level < spell.level || query != to_lower_ascii(spell.name))
+                continue;
+            const auto key = make_action_key(16, 3, ActionKind::Spell, spell.id);
+            const auto action = actions_.find(key);
+            const auto rule = visibility_.find(key);
+            if (action != actions_.end() && action->second.name == spell.name && rule != visibility_.end() &&
+                rule->second.action == VisibilityRuleAction::Show && rule->second.min_effective_level == spell.level &&
+                !dynamic_spells_.count(spell.id))
+                return spell.id;
+        }
+        return 0;
+    }
+    if (active_.job != 5 && active_.job != 7)
         return 0;
     const auto query = to_lower_ascii(name);
     for (const auto& spell : eight_spells::catalog) {

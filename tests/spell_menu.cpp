@@ -31,6 +31,7 @@ int main()
         p[11] = 0;
         p[68] = 1;
     }
+    ptr(690)[2] = 6; ptr(690)[3] = 0; // Blue Magic
     ptr(690)[46] = 94; ptr(690)[47] = 0; ptr(690)[10] = 145;
     ptr(109)[24] = 41; ptr(109)[25] = 0; // RDM
     ptr(109)[58] = 62; ptr(109)[59] = 0; // RUN
@@ -43,7 +44,7 @@ int main()
         saved.clear();
         unsigned level{};
         const auto rules = state.spell_menu_unlocks(level);
-        apply_soul_spells(table.data(), saved, rules, level, (state.spell_menu_key() & EngineState::MatinsReady) != 0);
+        apply_soul_spells(table.data(), saved, rules, level, (state.spell_menu_key() & EngineState::FreeCastReady) != 0);
     };
     auto activate = [&](std::uint8_t job, std::uint8_t branch, std::uint8_t level) {
         const auto before = state.spell_menu_key();
@@ -122,7 +123,7 @@ int main()
     state.update_live_job_level(1,75);
     state.update_live_job_level(3,50);
     state.set_active_soul(0,3,1,50,true,"packet_1ff",0);
-    assert(!(state.spell_menu_key() & EngineState::MatinsReady));
+    assert(!(state.spell_menu_key() & EngineState::FreeCastReady));
     state.observe_ward_status("matins=1");
     state.observe_ward_status("matins=0;solace=2");
     assert(normal == state.spell_menu_key());
@@ -173,6 +174,7 @@ int main()
     ptr(109)[0] = 0;
     refresh();
     assert(saved.empty());
+    ptr(109)[0] = 109;
     assert(state.load_dynamic_spellbooks_json(R"({
         "spellbookHash":"fixture","spellbooks":[{"canonicalKey":"necromancer",
         "jobId":4,"branchId":3,"spells":[{"spellId":715,"name":"Raise Warrior","unlockLevel":10}]}]})"));
@@ -264,6 +266,86 @@ int main()
     activate(5,2,75);
     assert(!state.dynamic_spellbook_active() && !state.observe_ssdsb_frame(thorns));
     assert(state.decide_visibility(ActionKind::Spell, 625) == VisibilityDecision::Hide);
+    std::vector<VisibilityRecord> grants;
+    std::vector<ActionRecord> names;
+    for (const auto& spell : chrysalis::catalog) {
+        grants.push_back(grant(16, 3, spell.id, spell.level));
+        ActionRecord action{};
+        action.job = 16;
+        action.branch = 3;
+        action.kind = ActionKind::Spell;
+        action.action_id = spell.id;
+        action.name = spell.name;
+        names.push_back(action);
+    }
+    grants.push_back(grant(16, 2, 690, 10));
+    grants.push_back(grant(16, 1, 597, 10));
+    grants.push_back(grant(3, 1, 109, 10));
+    state.replace_visibility(grants);
+    state.replace_actions(names);
+    for (const auto& spell : chrysalis::catalog) {
+        activate(16, 3, spell.level - 1);
+        assert(!saved.count(spell.id) && !state.resolve_classic_spell_name(spell.name));
+        activate(16, 3, spell.level);
+        const auto* p = ptr(spell.id);
+        assert(saved.count(spell.id) && state.resolve_classic_spell_name(spell.name) == spell.id);
+        assert(p[10] == spell.mp && !p[11] && p[12] == spell.cast_quarters);
+        assert(p[13] == std::min(255u, 4u * spell.recast_seconds));
+        assert(p[46] == spell.level && !p[47]);
+        for (int field : {68, 70, 71})
+            assert(p[field] == (spell.id >= 658 ? 0 : stock[spell.id * 100 + field]));
+        assert(p[72] == (spell.id == 690 ? 1 : stock[spell.id * 100 + 72]));
+    }
+    assert(ptr(517)[10] == 10 && ptr(517)[12] == 2 && ptr(517)[13] == 80);
+    assert(ptr(690)[10] == 36 && ptr(690)[13] == 255 && !ptr(690)[70] && ptr(690)[72] == 1);
+    assert(state.resolve_classic_spell_name("last instar") == 690);
+    assert(resolve_menu_spell_name(state, "Last Instar", 6, true, table.data()) == 690);
+    assert(resolve_menu_spell_name(state, "Last Instar", 0, false, table.data()) == 690);
+    assert(!resolve_menu_spell_name(state, "Last Instar", 1, true, table.data()));
+    assert(!resolve_menu_spell_name(state, "Last Instar", 6, true, nullptr));
+    const auto free_cast = [&] { return (state.spell_menu_key() & EngineState::FreeCastReady) != 0; };
+    for (const auto* invalid : {"", "00", "-1", "1s"}) {
+        state.observe_ward_status("surge_rem=12");
+        assert(free_cast());
+        state.observe_ward_status(std::string("surge_rem=") + invalid);
+        assert(!free_cast());
+    }
+    state.observe_ward_status("shell_rem=0;surge_rem=5;chitin_stacks=2");
+    assert(free_cast());
+    refresh();
+    for (const auto& spell : chrysalis::catalog) {
+        assert(!ptr(spell.id)[10] && !ptr(spell.id)[12]);
+        assert(ptr(spell.id)[13] == std::min(255u, 4u * spell.recast_seconds));
+    }
+    state.observe_ward_status("surge_rem=0");
+    refresh();
+    assert(ptr(690)[10] == 36 && ptr(690)[12] == 3);
+    state.observe_ward_status("surge_rem=6");
+    activate(16, 2, 75);
+    assert(saved.size() == 1 && ptr(690)[10] == 116 && ptr(690)[46] == 10);
+    assert(!free_cast() && !state.resolve_classic_spell_name("Last Instar"));
+    activate(16, 1, 75);
+    assert(saved.size() == 1 && ptr(597)[10] == 6);
+    activate(3, 1, 75);
+    assert(ptr(109)[10] == 40);
+    state.observe_ward_status("matins=1");
+    state.clear_active_soul("zone");
+    activate(3, 1, 75);
+    assert(!free_cast());
+    activate(16, 3, 75);
+    state.observe_ward_status("surge_rem=5");
+    state.update_live_job_level(16, 9);
+    refresh();
+    assert(table == stock && !free_cast());
+    state.update_live_job_level(16, 75);
+    assert(!free_cast());
+    state.observe_ward_status("surge_rem=5");
+    state.clear_active_soul("zone");
+    activate(16, 3, 75);
+    assert(ptr(517)[10] == 10);
+    state.clear_actions();
+    assert(!state.resolve_classic_spell_name("Rattle Fang"));
+
     MagicRow row{};
     prepare_soul_spell(row, grant(22,1,363,15), 15);
     assert(row[10] == 4);
